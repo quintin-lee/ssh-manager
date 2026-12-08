@@ -248,6 +248,7 @@ pub fn node_matches_filter(node: &Node, filter_key: &str, group_filter: Option<&
 
     let name_lc = node.name.to_lowercase();
     let host_lc = node.host.to_lowercase();
+    let group_lc = node.group.to_lowercase();
     let tags_lc: Vec<String> = node
         .tags
         .split(',')
@@ -262,6 +263,13 @@ pub fn node_matches_filter(node: &Node, filter_key: &str, group_filter: Option<&
                 continue;
             }
             if !tags_lc.iter().any(|t| t == tag) {
+                return false;
+            }
+        } else if let Some(grp) = word_lc.strip_prefix('@') {
+            if grp.is_empty() {
+                continue;
+            }
+            if !group_lc.contains(grp) {
                 return false;
             }
         } else if !name_lc.contains(&word_lc) && !host_lc.contains(&word_lc) {

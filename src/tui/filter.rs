@@ -1,7 +1,7 @@
 use crate::config::model::{node_matches_filter, Node};
 use crate::probe::ProbeStatus;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortMode {
@@ -43,16 +43,72 @@ fn status_rank(status: ProbeStatus) -> u8 {
     }
 }
 
+pub fn collect_group_counts(nodes: &[Node]) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for node in nodes {
+        *counts.entry(node.group.clone()).or_insert(0) += 1;
+    }
+    let mut groups: Vec<(String, usize)> = counts.into_iter().collect();
+    groups.sort_by(|a, b| {
+        a.0.to_lowercase()
+            .cmp(&b.0.to_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    groups
+}
+
+pub fn cycle_group_filter(nodes: &[Node], current: Option<&str>, forward: bool) -> Option<String> {
+    let groups = collect_group_counts(nodes);
+    if groups.is_empty() {
+        return None;
+    }
+    match current {
+        None => {
+            if forward {
+                Some(groups[0].0.clone())
+            } else {
+                Some(groups[groups.len() - 1].0.clone())
+            }
+        }
+        Some(cur) => {
+            let Some(pos) = groups.iter().position(|(g, _)| g == cur) else {
+                return Some(groups[0].0.clone());
+            };
+            if forward {
+                if pos + 1 < groups.len() {
+                    Some(groups[pos + 1].0.clone())
+                } else {
+                    None
+                }
+            } else if pos == 0 {
+                None
+            } else {
+                Some(groups[pos - 1].0.clone())
+            }
+        }
+    }
+}
+
 pub fn build_visible_nodes(
     nodes: &[Node],
     filter_key: &str,
     sort_mode: SortMode,
     statuses: &HashMap<usize, ProbeStatus>,
 ) -> Vec<VisibleNode> {
+    build_visible_nodes_in_group(nodes, filter_key, None, sort_mode, statuses)
+}
+
+pub fn build_visible_nodes_in_group(
+    nodes: &[Node],
+    filter_key: &str,
+    group_filter: Option<&str>,
+    sort_mode: SortMode,
+    statuses: &HashMap<usize, ProbeStatus>,
+) -> Vec<VisibleNode> {
     let mut visible: Vec<VisibleNode> = nodes
         .iter()
         .enumerate()
-        .filter(|(_, n)| node_matches_filter(n, filter_key, None))
+        .filter(|(_, n)| node_matches_filter(n, filter_key, group_filter))
         .map(|(idx, n)| VisibleNode {
             original_id: idx + 1,
             node: n.clone(),

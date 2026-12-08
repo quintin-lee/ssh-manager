@@ -64,8 +64,9 @@ Options:
   --format <fmt>        Output format: text (default), json
 
 Interactive keys:
-  ↑↓ / g G / Home End   Navigate     Enter / 1-9   Connect
-  type / ←→ / Ctrl+U    Filter       ESC / Ctrl+C  Exit delete / Clear filter
+  ↑↓ / jk / Home End    Navigate     Enter / 1-9   Connect
+  / or Ctrl+F           Search       Tab / [ ]     Switch group filter
+  ESC / Ctrl+C          Exit delete / Clear filter
   a Add    e Edit       c Clone      d Delete      u Undo
   p Preview  s Sort     F5 Refresh   r Recent      t Theme
   x Export   i Import   h Help       q Quit

@@ -4,15 +4,18 @@ use ratatui::Terminal;
 use ssh_manager::config::model::{AuthType, ConfigFile, Node, ProbeMode};
 use ssh_manager::history::HistoryEntry;
 use ssh_manager::probe::ProbeStatus;
-use ssh_manager::tui::filter::{build_visible_nodes, highlight_byte_ranges, SortMode};
+use ssh_manager::tui::filter::{
+    build_visible_nodes, build_visible_nodes_in_group, collect_group_counts, cycle_group_filter,
+    highlight_byte_ranges, SortMode,
+};
 use ssh_manager::tui::form::{FormField, NodeFormState};
 use ssh_manager::tui::input::TextInput;
 use ssh_manager::tui::render::{
     format_relative_time, pad_to_display_width, render_app, truncate_display_width, AppView,
     RenderContext,
 };
-use ssh_manager::tui::resolve_history_node;
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
+use ssh_manager::tui::{handle_list_key_event, resolve_history_node, ListCommand, ListUiState};
 use std::collections::HashMap;
 use tempfile::TempDir;
 
@@ -211,6 +214,8 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             scroll_offset: 0,
             filter_key: "",
             filter_cursor: 0,
+            group_filter: None,
+            searching: false,
             delete_mode: false,
             sort_mode: SortMode::Group,
             theme: &theme,
@@ -270,6 +275,8 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         scroll_offset: 0,
         filter_key: "",
         filter_cursor: 0,
+        group_filter: None,
+        searching: false,
         delete_mode: false,
         sort_mode: SortMode::Group,
         theme: &theme,
@@ -456,6 +463,8 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         scroll_offset: 0,
         filter_key: "",
         filter_cursor: 0,
+        group_filter: None,
+        searching: false,
         delete_mode: false,
         sort_mode: SortMode::Group,
         theme: &theme,
@@ -476,4 +485,242 @@ fn test_history_lookup_and_interactive_modal_rendering() {
     assert!(rendered.contains("最近连接"));
     assert!(rendered.contains("5分钟前"));
     assert!(rendered.contains("直连"));
+}
+
+#[test]
+fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
+    let mut state = ListUiState::default();
+
+    // Normal mode: shortcut letters trigger commands instead of mutating filter.
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        3,
+        Some(1),
+    );
+    assert_eq!(cmd, ListCommand::OpenPreview);
+    assert!(state.filter.is_empty());
+
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        3,
+        Some(1),
+    );
+    assert_eq!(cmd, ListCommand::None);
+    assert_eq!(state.selected_idx, 1);
+
+    // Enter search mode with '/'.
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        3,
+        Some(2),
+    );
+    assert_eq!(cmd, ListCommand::None);
+    assert!(state.searching);
+
+    // Typing shortcut letters ('p', 'r', 'q', 'd', '1') goes strictly into filter text.
+    for ch in ['p', 'r', 'o', 'd', '1', 'q'] {
+        let (cmd, _) = handle_list_key_event(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            3,
+            Some(2),
+        );
+        assert_eq!(cmd, ListCommand::None);
+    }
+    assert_eq!(state.filter.as_str(), "prod1q");
+    assert!(state.searching);
+
+    // Enter locks the filter and returns to normal mode.
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        2,
+        Some(2),
+    );
+    assert_eq!(cmd, ListCommand::None);
+    assert!(!state.searching);
+    assert_eq!(state.filter.as_str(), "prod1q");
+
+    // In normal mode WITH active filter, shortcuts still work on the filtered list!
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+        2,
+        Some(2),
+    );
+    assert_eq!(cmd, ListCommand::OpenEdit);
+
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        2,
+        Some(2),
+    );
+    assert_eq!(cmd, ListCommand::ConnectIndex(0));
+
+    // Ctrl+F re-enters search mode without losing existing filter; Esc clears and exits.
+    handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
+        2,
+        Some(2),
+    );
+    assert!(state.searching);
+    handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        2,
+        Some(2),
+    );
+    assert!(!state.searching);
+    assert!(state.filter.is_empty());
+}
+
+#[test]
+fn test_search_mode_rendering_header_and_footer() {
+    let nodes = vec![mk_node("prod-api", "Prod", "10.0.0.10", "prod", None)];
+    let statuses = HashMap::new();
+    let visible = build_visible_nodes(&nodes, "prod", SortMode::Group, &statuses);
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let cfg = ConfigFile {
+        nodes: nodes.clone(),
+    };
+
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        selected_idx: 0,
+        scroll_offset: 0,
+        filter_key: "prod",
+        filter_cursor: 4,
+        group_filter: None,
+        searching: true,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        status_message: None,
+        total_nodes: nodes.len(),
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("搜索:"));
+    assert!(rendered.contains("锁定筛选"));
+}
+
+#[test]
+fn test_group_counts_cycling_and_list_group_rendering() {
+    let nodes = vec![
+        mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
+        mk_node("prod-web", "Prod", "10.0.0.10", "prod,web", Some("bastion")),
+        mk_node("prod-db", "Prod", "10.0.0.11", "prod,db", Some("bastion")),
+    ];
+    let counts = collect_group_counts(&nodes);
+    assert_eq!(
+        counts,
+        vec![("Infra".to_string(), 1), ("Prod".to_string(), 2)]
+    );
+
+    // Cycle forward: None -> Infra -> Prod -> None
+    let g1 = cycle_group_filter(&nodes, None, true);
+    assert_eq!(g1.as_deref(), Some("Infra"));
+    let g2 = cycle_group_filter(&nodes, g1.as_deref(), true);
+    assert_eq!(g2.as_deref(), Some("Prod"));
+    let g3 = cycle_group_filter(&nodes, g2.as_deref(), true);
+    assert_eq!(g3, None);
+    // Cycle backward from None -> Prod
+    let gb = cycle_group_filter(&nodes, None, false);
+    assert_eq!(gb.as_deref(), Some("Prod"));
+
+    let mut statuses = HashMap::new();
+    statuses.insert(1usize, ProbeStatus::Up);
+    statuses.insert(2usize, ProbeStatus::Up);
+    statuses.insert(3usize, ProbeStatus::Down);
+
+    // @group search token matches group
+    let at_prod = build_visible_nodes(&nodes, "@prod", SortMode::Group, &statuses);
+    assert_eq!(at_prod.len(), 2);
+
+    // Group filter narrows visible nodes
+    let prod_only =
+        build_visible_nodes_in_group(&nodes, "", Some("Prod"), SortMode::Group, &statuses);
+    assert_eq!(prod_only.len(), 2);
+    assert!(prod_only.iter().all(|v| v.node.group == "Prod"));
+
+    // Tab / [ / ] trigger CycleGroup commands and Esc clears group_filter
+    let mut state = ListUiState::default();
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        3,
+        Some(1),
+    );
+    assert_eq!(cmd, ListCommand::CycleGroup(true));
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE),
+        3,
+        Some(1),
+    );
+    assert_eq!(cmd, ListCommand::CycleGroup(false));
+    state.group_filter = Some("Prod".to_string());
+    handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        2,
+        Some(2),
+    );
+    assert_eq!(state.group_filter, None);
+
+    // Render list and verify group tabs, row group badges, bottom summary, and footer group label
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let cfg = ConfigFile {
+        nodes: nodes.clone(),
+    };
+    let backend = TestBackend::new(110, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &prod_only,
+        selected_idx: 0,
+        scroll_offset: 0,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: Some("Prod"),
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        status_message: None,
+        total_nodes: nodes.len(),
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("全部 3"));
+    assert!(rendered.contains("Infra 1"));
+    assert!(rendered.contains("Prod 2"));
+    assert!(rendered.contains("[Prod]"));
+    assert!(rendered.contains("分组: Prod (1/2 在线)"));
 }

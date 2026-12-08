@@ -2,7 +2,7 @@ use crate::config::model::ConfigFile;
 use crate::error::VERSION;
 use crate::history::HistoryEntry;
 use crate::probe::ProbeStatus;
-use crate::tui::filter::{highlight_byte_ranges, SortMode, VisibleNode};
+use crate::tui::filter::{collect_group_counts, highlight_byte_ranges, SortMode, VisibleNode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::clamp_char_boundary;
 use crate::tui::theme::{ThemePalette, THEME_NAMES};
@@ -56,6 +56,8 @@ pub struct RenderContext<'a> {
     pub scroll_offset: usize,
     pub filter_key: &'a str,
     pub filter_cursor: usize,
+    pub group_filter: Option<&'a str>,
+    pub searching: bool,
     pub delete_mode: bool,
     pub sort_mode: SortMode,
     pub theme: &'a ThemePalette,
@@ -342,25 +344,39 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         Span::styled("  │ ", Style::default().fg(theme.border)),
     ];
 
-    if ctx.filter_key.is_empty() {
-        title_spans.push(Span::styled(
-            " ⌕ 输入关键字或 #tag 过滤 ",
-            Style::default().fg(theme.muted),
-        ));
-    } else {
-        let filter_style = Style::default()
-            .fg(theme.yellow)
-            .bg(theme.badge_bg)
+    if ctx.searching {
+        let search_style = Style::default()
+            .fg(theme.bold)
+            .bg(theme.sel_bg)
             .add_modifier(Modifier::BOLD);
-        title_spans.push(Span::styled(" ⌕ ", filter_style));
+        title_spans.push(Span::styled(
+            " ⌕ 搜索: ",
+            Style::default()
+                .fg(theme.accent)
+                .bg(theme.sel_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
         title_spans.extend(text_with_cursor_spans(
             ctx.filter_key,
             ctx.filter_cursor,
-            filter_style,
+            search_style,
             theme.accent,
             theme.bg,
         ));
-        title_spans.push(Span::styled(" ", filter_style));
+        title_spans.push(Span::styled(" ", search_style));
+    } else if ctx.filter_key.is_empty() {
+        title_spans.push(Span::styled(
+            " ⌕ 按 / 或 Ctrl+F 搜索 (#tag / @分组) ",
+            Style::default().fg(theme.muted),
+        ));
+    } else {
+        title_spans.push(Span::styled(
+            format!(" ⌕ 过滤: {} (ESC清除 · /修改) ", ctx.filter_key),
+            Style::default()
+                .fg(theme.yellow)
+                .bg(theme.badge_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
     }
 
     let title_line = Line::from(title_spans);
@@ -385,20 +401,120 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
     frame.render_widget(Paragraph::new(title_line).block(block), area);
 }
 
+fn group_badge_color(group: &str, theme: &ThemePalette) -> Color {
+    let palette = [
+        theme.blue,
+        theme.cyan,
+        theme.magenta,
+        theme.yellow,
+        theme.green,
+    ];
+    let hash = group.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
+    palette[hash % palette.len()]
+}
+
+fn build_list_group_title<'a>(
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+    max_width: usize,
+) -> Line<'a> {
+    let mut spans = vec![Span::styled(
+        " 节点列表 ",
+        Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+    )];
+
+    let groups = collect_group_counts(&ctx.cfg.nodes);
+    if groups.is_empty() {
+        return Line::from(spans);
+    }
+
+    let mut used = UnicodeWidthStr::width(" 节点列表 ") + 2;
+    let mut tabs: Vec<(Option<String>, String, bool)> = Vec::with_capacity(groups.len() + 1);
+    tabs.push((
+        None,
+        format!("全部 {}", ctx.total_nodes),
+        ctx.group_filter.is_none(),
+    ));
+    for (g, count) in &groups {
+        let active = ctx.group_filter == Some(g.as_str());
+        tabs.push((Some(g.clone()), format!("{g} {count}"), active));
+    }
+
+    spans.push(Span::styled("─ ", Style::default().fg(theme.border)));
+    used += 2;
+
+    for (idx, (_key, label, active)) in tabs.iter().enumerate() {
+        let pill_text = format!(" {label} ");
+        let pill_w = UnicodeWidthStr::width(pill_text.as_str()) + 1;
+        if idx > 0 && !*active && used + pill_w + 2 > max_width {
+            if used + 2 <= max_width {
+                spans.push(Span::styled("… ", Style::default().fg(theme.muted)));
+            }
+            break;
+        }
+        let style = if *active {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted).bg(theme.badge_bg)
+        };
+        spans.push(Span::styled(pill_text, style));
+        spans.push(Span::styled(" ", Style::default().fg(theme.border)));
+        used += pill_w;
+    }
+
+    Line::from(spans)
+}
+
+fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) -> Line<'a> {
+    let groups = collect_group_counts(&ctx.cfg.nodes);
+    let mut spans = Vec::new();
+    if let Some(v) = ctx.visible.get(ctx.selected_idx) {
+        let grp = &v.node.group;
+        let mut grp_total = 0usize;
+        let mut grp_up = 0usize;
+        for (idx, n) in ctx.cfg.nodes.iter().enumerate() {
+            if &n.group == grp {
+                grp_total += 1;
+                if ctx.statuses.get(&(idx + 1)) == Some(&ProbeStatus::Up) {
+                    grp_up += 1;
+                }
+            }
+        }
+        spans.push(Span::styled(
+            format!(" 分组: {grp} ({grp_up}/{grp_total} 在线) "),
+            Style::default()
+                .fg(group_badge_color(grp, theme))
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        spans.push(Span::styled(
+            format!(" 共 {} 个分组 ", groups.len()),
+            Style::default().fg(theme.muted),
+        ));
+    }
+    spans.push(Span::styled("│", Style::default().fg(theme.border)));
+    spans.push(Span::styled(
+        format!(" 主题: {} ", theme.label),
+        Style::default().fg(theme.muted),
+    ));
+    Line::from(spans)
+}
+
 fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme: &ThemePalette) {
+    let title_top = build_list_group_title(ctx, theme, area.width.saturating_sub(2) as usize);
+    let title_bottom = build_list_bottom_title(ctx, theme);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border).bg(theme.bg))
         .style(Style::default().bg(theme.bg))
-        .title(Span::styled(
-            " 节点列表 ",
-            Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::from(vec![Span::styled(
-            format!(" 主题: {} ", theme.label),
-            Style::default().fg(theme.muted),
-        )]));
+        .title(title_top)
+        .title_bottom(title_bottom);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -406,7 +522,7 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
         let msg = if ctx.total_nodes == 0 {
             "暂无节点 — 按 'a' 添加节点，或使用 --import-ssh-config 导入"
         } else {
-            "无匹配节点 — 按 ESC 清除当前过滤条件"
+            "无匹配节点 — 按 ESC 清除过滤与分组筛选"
         };
         let p = Paragraph::new(vec![
             Line::from(""),
@@ -426,7 +542,7 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
 
     let width = inner.width as usize;
     let name_w = (width / 5).clamp(14, 24);
-    let group_w = (width / 7).clamp(10, 16);
+    let group_w = (width / 6).clamp(12, 18);
     let addr_w = (width / 4).clamp(18, 28);
 
     let items: Vec<ListItem<'_>> = ctx.visible[start..end]
@@ -435,6 +551,8 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
         .map(|(rel_idx, v)| {
             let abs_idx = start + rel_idx;
             let selected = abs_idx == ctx.selected_idx;
+            let is_group_head = ctx.sort_mode == SortMode::Group
+                && (abs_idx == 0 || ctx.visible[abs_idx - 1].node.group != v.node.group);
             let status = ctx
                 .statuses
                 .get(&v.original_id)
@@ -471,7 +589,18 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
 
             let name_padded = pad_to_display_width(&v.node.name, name_w);
-            let group_padded = pad_to_display_width(&v.node.group, group_w);
+            let group_tag = format!(
+                "[{}]",
+                truncate_display_width(&v.node.group, group_w.saturating_sub(2))
+            );
+            let group_padded = pad_to_display_width(&group_tag, group_w);
+            let mut group_style = Style::default()
+                .fg(group_badge_color(&v.node.group, theme))
+                .bg(pill_bg);
+            if is_group_head || selected {
+                group_style = group_style.add_modifier(Modifier::BOLD);
+            }
+
             let addr_str = format!("{}@{}:{}", v.node.user, v.node.host, v.node.port);
             let addr_padded = pad_to_display_width(&addr_str, addr_w);
 
@@ -507,10 +636,7 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
                 hl_style,
             ));
             spans.push(Span::styled(" ", base_style));
-            spans.push(Span::styled(
-                group_padded,
-                Style::default().fg(theme.blue).bg(row_bg),
-            ));
+            spans.push(Span::styled(group_padded, group_style));
             spans.push(Span::styled(" ", base_style));
             spans.extend(highlighted_spans(
                 &addr_padded,
@@ -590,7 +716,10 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             (
                 dot,
                 color,
-                format!("{} ({}:{}){jump}", v.node.name, v.node.host, v.node.port),
+                format!(
+                    "[{}] {} ({}:{}){jump}",
+                    v.node.group, v.node.name, v.node.host, v.node.port
+                ),
             )
         })
         .unwrap_or(("○", theme.muted, "无选中节点".to_string()));
@@ -619,8 +748,29 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 .bg(theme.badge_bg)
                 .add_modifier(Modifier::BOLD),
         ));
+    } else if ctx.searching {
+        let hints = [
+            ("Enter", "锁定筛选"),
+            ("↑↓", "选择"),
+            ("←→/Ctrl+U", "编辑"),
+            ("ESC", "清除退出"),
+        ];
+        let mut cur_w = 0usize;
+        for (idx, (key, label)) in hints.iter().enumerate() {
+            let item_w = UnicodeWidthStr::width(*key) + 2 + UnicodeWidthStr::width(*label) + 2;
+            if idx > 0 && cur_w + item_w > avail {
+                if cur_w + 2 <= avail {
+                    spans.push(Span::styled("…", Style::default().fg(theme.muted)));
+                }
+                break;
+            }
+            spans.extend(keycap_spans(key, label, theme));
+            cur_w += item_w;
+        }
     } else {
         let hints = [
+            ("/", "搜索"),
+            ("Tab/[]", "分组"),
             ("Enter/1-9", "连接"),
             ("a", "添加"),
             ("e", "编辑"),
@@ -804,16 +954,22 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
         )),
         help_row(
-            "↑ ↓ / PgUp PgDn",
+            "↑↓ / jk / PgUp",
             "选择节点",
             "g G / Home End",
             "跳到首/尾",
             theme,
         ),
-        help_row("Enter / 1-9", "连接节点", "直接输入", "过滤 (#tag)", theme),
         help_row(
-            "← → / Ctrl+U",
-            "光标移动 / 清空",
+            "Enter / 1-9",
+            "连接节点",
+            "/ / Ctrl+F",
+            "搜索 (#tag/@分组)",
+            theme,
+        ),
+        help_row(
+            "Tab / [ ]",
+            "切换分组过滤",
             "ESC / Ctrl+C",
             "退出删除/清过滤",
             theme,
