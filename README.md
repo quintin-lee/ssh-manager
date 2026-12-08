@@ -28,17 +28,17 @@ sudo ./ssh-manager-1.0.0.run
 
 ```bash
 # Debian/Ubuntu
-sudo dpkg -i ssh-manager_1.0.0-1_all.deb
+sudo dpkg -i ssh-manager_1.0.0-1_amd64.deb
 
 # RHEL/Fedora
-sudo rpm -ivh ssh-manager-1.0.0-1.noarch.rpm
+sudo rpm -ivh ssh-manager-1.0.0-1.x86_64.rpm
 
 # Arch Linux
-sudo pacman -U ssh-manager-1.0.0-4-any.pkg.tar.zst
+sudo pacman -U ssh-manager-1.0.0-1-x86_64.pkg.tar.zst
 
 # 通用 tarball
-tar xzf ssh-manager-1.0.0.tar.gz
-cd ssh-manager-1.0.0 && sudo ./install.sh
+tar xzf ssh-manager-1.0.0-linux-x86_64.tar.gz
+cd ssh-manager-1.0.0-linux-x86_64 && sudo ./install.sh
 ```
 
 ### 从源码构建包
@@ -63,22 +63,23 @@ sshm
 
 | 操作 | 按键 |
 |------|------|
-| 选择节点 | `↑` `↓` |
-| 连接选中节点 | `Enter` / `1-9` |
-| 实时过滤 | 直接输入关键词（支持 `#tag`） |
-| 清除过滤 | `ESC` |
-| 跳到顶部/底部 | `g` / `G` |
-| 排序切换 | `s`（按组→按名→按状态） |
-| 添加节点 | `a`（表单模式，数字键改字段，Enter 保存） |
-| 删除 / 撤销删除 | `d`（再按退出删除模式）/ `u` |
-| 编辑/预览节点 | `e` / `p` |
-| 导出/导入配置 | `x` / `i` |
-| 连接历史 / 主题 | `r` / `t` |
-| 帮助 | `h` |
-| 退出 | `q` |
-| 优雅中断 | `Ctrl+C`（清过滤回顶部，不退出） |
+| 选择节点 / 树导航 | `↑` `↓` / `j` `k` / `PgUp` `PgDn` / `g` `G` / `Home` `End` |
+| 折叠 / 展开分组 | `←` `→` / `Space` / 分组行 `Enter` |
+| 切换分组过滤 | `Tab` / `[` `]` |
+| 打开会话 Tab / 直连 | `Enter` / `1-9`（宽屏开启标签页，`o` / `F4` 原生全屏 PTY） |
+| 侧边栏 ↔ 终端焦点 | `F2` / `Ctrl+B`（无标签页时 `\` / `Ctrl+B` 显隐侧边栏） |
+| 切换标签页 / 分屏 | `Alt+1-9` / `Alt+←→` · `F3`（单窗/左右/上下分屏）· `Alt+P` 切窗格 |
+| 命令广播栏 / 关 Tab | `F6` / `Alt+B` · `Ctrl+W` · `Alt+0` 切回详情拓扑 |
+| 进入搜索模式 | `/` 或 `Ctrl+F`（支持 `#tag`、`@分组`，`Enter` 锁定筛选，`ESC` 清除） |
+| 添加 / 编辑 / 克隆 | `a` / `e` / `c`（表单：`↑↓/Tab` 切字段，`←→/Enter` 切选项或编辑，`Ctrl+S` 保存） |
+| 删除 / 撤销删除 | `d`（`Enter` 确认，`ESC` 退出删除模式）/ `u` |
+| 预览 / 排序 / 探活 | `p` / `s`（按组→按名→按状态）/ `F5`（`Ctrl+R` 刷新探活） |
+| 导出 / 导入配置 | `x` / `i`（Base64 或 YAML 文件） |
+| 最近连接 / 主题 | `r`（支持选中重连）/ `t`（12 套 TrueColor 主题实时预览） |
+| 帮助 / 退出 | `h` / `q` |
+| 优雅重置 | `Ctrl+C`（清过滤、退出搜索与删除模式） |
 
-底部栏实时显示选中节点的 `名称@主机`。`g` 跳顶部，`G` 跳底部。
+宽屏终端（≥90 列）默认采用 Xshell 风格双栏布局：左侧为可折叠分组会话树，右侧未连接时展示属性、跳板链路拓扑与最近连接，连接后支持多标签页终端与分屏操作。
 
 ### 命令行直连
 
@@ -114,20 +115,24 @@ sshm --export-ssh-config     # 导出为 SSH config 格式
 
 ```yaml
 nodes:
+  - name: bastion
+    group: Infra
+    host: bastion.example.com
+    port: 22
+    user: jumper
+    type: key
+    keypath: "~/.ssh/bastion_key"
+    tags: "jump"
   - name: 生产服务器
     group: Production
     host: 192.168.1.100
     port: 22
     user: admin
     type: pass
-    pass: "password"
-  - name: AWS 节点
-    group: Cloud
-    host: 10.0.0.5
-    port: 22
-    user: ec2-user
-    type: key
-    keypath: "/home/user/.ssh/my-key.pem"
+    pass: "(env:PROD_SSH_PASS)"
+    jump: "bastion"
+    probe: tcp
+    tags: "prod,web"
 ```
 
 ### SSH config 互转
@@ -172,10 +177,10 @@ tag `v*` 触发 Release 自动构建 Linux（`x86_64`/`aarch64`）与 macOS（`x
 ## 安全
 
 - 配置文件权限自动设为 `600`
-- 所有修改操作前自动备份（`config.yaml.bak.<timestamp>`）
-- 主机/用户名字段拒绝 shell 特殊字符
-- `set -o pipefail` 防止管道静默失败
-- 推荐使用 SSH 密钥认证
+- 所有修改操作前自动备份并保留最近 5 份（`config.yaml.bak.<timestamp>`）
+- 校验 `known_hosts` 主机密钥，密钥变更时中止连接并返回退出码 `5`
+- 支持 `(env:VAR)` / `${VAR}` 环境变量引用密码，避免明文落盘
+- 推荐使用 SSH 密钥认证或跳板机配置
 
 ### 密码存储警告
 

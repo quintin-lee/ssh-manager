@@ -12,14 +12,14 @@
 
 | 模块 | 文件 | 说明 |
 |------|------|------|
-| 入口点 | [`bin/sshm.sh`](../bin/sshm.sh) | CLI 参数解析，TUI/CLI 模式调度 |
-| TUI 界面 | [`lib/tui.sh`](../lib/tui.sh) | 全屏终端列表、预览、输入表单 |
-| 节点操作 | [`lib/node_cmd.sh`](../lib/node_cmd.sh) | 添加/编辑/删除/克隆节点 |
-| SSH 连接 | [`lib/ssh.sh`](../lib/ssh.sh) | 凭据解析、expect 自动登录 |
-| 配置加载 | [`lib/config.sh`](../lib/config.sh) | 配置文件路径解析、版本载入 |
-| YAML 解析 | [`lib/yaml_parser.sh`](../lib/yaml_parser.sh) | 配置文件 YAML → 全局数组 |
-| YAML 生成 | [`lib/yaml_ops.sh`](../lib/yaml_ops.sh) | 节点 YAML 块序列化 |
-| 工具函数 | [`lib/util.sh`](../lib/util.sh) | 终端尺寸、文本填充、连接历史 |
+| 程序入口 | [`src/main.rs`](../src/main.rs) / [`src/lib.rs`](../src/lib.rs) | CLI 参数解析、直连与 TUI 调度 |
+| CLI 定义 | [`src/cli.rs`](../src/cli.rs) | `clap` 参数解析与帮助文本 |
+| 错误与退出码 | [`src/error.rs`](../src/error.rs) | 结构化错误与 SSH 退出码映射 |
+| TUI 工作区 | [`src/tui/mod.rs`](../src/tui/mod.rs) | Xshell 双栏布局、树形分组、VT100 多标签终端、分屏、主题与表单 |
+| SSH 协议栈 | [`src/ssh/mod.rs`](../src/ssh/mod.rs) | `russh` 会话、密钥/密码/2FA 认证、`known_hosts`、跳板机隧道、PTY |
+| 异步探活 | [`src/probe/mod.rs`](../src/probe/mod.rs) | 30s TTL 缓存异步 TCP 探活与首跳探测 |
+| 配置管理 | [`src/config/mod.rs`](../src/config/mod.rs) | 路径优先级、注释保留 YAML 读写、备份轮转、环境变量凭据 |
+| 导入导出 & 历史 | [`src/import_export.rs`](../src/import_export.rs) / [`src/history.rs`](../src/history.rs) | OpenSSH config / Base64 互转与最近连接记录 |
 
 ## 脚本参考
 

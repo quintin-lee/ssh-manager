@@ -1,6 +1,6 @@
 # Maintainer: quintin <quintin@example.com>
 pkgname="ssh-manager"
-pkgver="$(cat VERSION 2>/dev/null || echo "0.5.5")"
+pkgver="$(cat VERSION 2>/dev/null || echo "1.0.0")"
 pkgrel=1
 pkgdesc="Interactive SSH connection manager with pure-Rust SSH, jump hosts, and TCP probing"
 arch=("x86_64" "aarch64")

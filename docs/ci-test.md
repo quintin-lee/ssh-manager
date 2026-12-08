@@ -18,14 +18,16 @@ graph LR
 
 ### 1. lint-and-test（双平台）
 
-在 **Ubuntu** 和 **macOS** 上并行运行：
+在 **Ubuntu** 和 **macOS** 上并行运行 `./scripts/ci-check.sh`：
 
 | 步骤 | 检查项 |
 |------|--------|
-| ShellCheck | 对 `bin/sshm.sh`、`scripts/*.sh`、`lib/*.sh` 做静态分析 |
-| Bats 测试 | 运行 `tests/` 下的全部单元测试（当前 99 个） |
-| Syntax check | `bash -n` 验证所有 shell 脚本语法 |
-| 版本一致性 | 检查 `VERSION` 文件与 `bin/sshm.sh` 中嵌入的版本号是否一致 |
+| ShellCheck | 对 `scripts/*.sh`、`completions/sshm.bash` 做语法检查与静态分析 |
+| Rust fmt | `cargo fmt --check` 检查代码格式 |
+| Rust clippy | `cargo clippy --all-targets -- -D warnings` 静态 lint |
+| Rust tests | 运行全部单元、Mock SSH 集成、TUI 渲染与 CLI 兼容测试 |
+| 版本一致性 | 检查 `VERSION` 文件与 `sshm --version` 输出一致 |
+| Bats 黑盒测试 | 运行 `tests/*.bats` 对编译产物进行 CLI 黑盒验证 |
 
 ### 2. package-verify（五种包格式）
 

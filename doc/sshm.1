@@ -5,54 +5,66 @@ sshm \- SSH connection manager with interactive TUI
 .B sshm
 [\fIOPTIONS\fR] [\fIkeyword\fR]
 .SH DESCRIPTION
-SSH Manager is a terminal-based SSH connection management tool.
-It wraps \fBexpect\fR(1) to automate password and key-based authentication.
+SSH Manager is a pure-Rust terminal-based SSH connection management tool built on \fBrussh\fR and \fBratatui\fR.
+It supports password, public-key, SSH agent, keyboard-interactive/2FA authentication, \fBProxyJump\fR multi-hop tunneling, async TCP probing, and an Xshell-style split-pane TUI with multi-tab terminal sessions.
 .SH USAGE
 .SS Interactive mode
 .PP
-Run \fBsshm\fR without arguments to enter the interactive list view.
+Run \fBsshm\fR without arguments to enter the interactive workspace.
 .TP
-.B \(ua \(da / g G
-Navigate between nodes or jump to top / bottom
+.B \(ua \(da / j k / g G / Home End
+Navigate between group headers and nodes or jump to top / bottom
 .TP
-.B Enter / 1\-9
-Connect to the selected node or quick-connect by index
+.B \(<- \(-> / Space
+Collapse or expand the selected group in tree view
 .TP
-.B Type
-Filter nodes in real-time by name, host, or \fB#tag\fR
+.B Tab / [ ]
+Cycle active group filter
+.TP
+.B Enter / o / F4 / 1\-9
+Open node in an embedded terminal tab (wide screens) or native fullscreen PTY (\fBo\fR/\fBF4\fR), or quick-connect by index
+.TP
+.B / or Ctrl+F
+Enter search mode (supports \fB#tag\fR and \fB@group\fR; \fBEnter\fR locks filter, \fBESC\fR clears)
+.TP
+.B \e / F2 / Ctrl+B
+Toggle sidebar visibility or switch focus between sidebar and terminal tabs
+.TP
+.B Alt+1\-9 / Alt+\(<- \(-> / Alt+0
+Switch terminal tabs or toggle the inspector view
+.TP
+.B F3 / Alt+P / F6 / Ctrl+W
+Cycle split-pane layout, switch split pane focus, open command broadcast bar, or close current tab
 .TP
 .B ESC
-Clear current filter
+Exit delete mode or clear current search and group filters
 .TP
 .B s
 Cycle sort mode: by group, by name, by status
 .TP
-.B a / e
-Add a new node or edit the selected node
+.B a / e / c
+Add a new node, edit the selected node, or clone it
 .TP
 .B d / u
 Toggle delete mode (Enter confirms) or undo last deletion
 .TP
-.B p
-Preview selected node details
+.B p / F5
+Preview selected node details or refresh TCP health probes
 .TP
 .B x / i
 Export/import configuration (Base64 or file)
 .TP
 .B r
-Show recent connections history
+Show recent connections history (supports interactive reconnect)
 .TP
 .B t
-Switch TUI color theme
+Switch TUI color theme (12 TrueColor themes)
 .TP
-.B h
-Show help
-.TP
-.B q
-Quit
+.B h / q
+Show help or quit
 .TP
 .B Ctrl+C
-Clear filter and return to top of list
+Clear search/group filter and return to top of list
 .SS Command-line direct connect
 .PP
 \fBsshm \fIkeyword\fR
@@ -141,7 +153,7 @@ Zsh:  automatically loaded from \fB/usr/share/zsh/site-functions/_sshm\fP
 Fish: automatically loaded from \fB/usr/share/fish/vendor_completions.d/sshm.fish\fP
 .SH SEE ALSO
 .BR ssh (1),
-.BR expect (1),
+.BR ssh_config (5),
 .BR ssh\-keygen (1)
 .SH LICENSE
 MIT

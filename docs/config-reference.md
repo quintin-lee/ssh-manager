@@ -15,14 +15,16 @@
 ```yaml
 nodes:
   - name: <string>        # 节点显示名称（必填）
-    group: <string>       # 分组名，影响 TUI 排序（必填）
+    group: <string>       # 分组名，默认 Default
     host: <string>        # 主机名或 IP 地址（必填）
     port: <integer>       # SSH 端口，默认 22
-    user: <string>        # 登录用户名（必填）
-    type: <string>        # 认证类型：pass | key（必填）
-    pass: <string>        # 密码或环境变量引用（type=pass 时必填，type=key 时可选用于解密密钥）
-    keypath: <string>     # SSH 私钥路径（type=key 时必填）
-    tags: <string>        # 逗号分隔的标签（可选，TUI 中显示）
+    user: <string>        # 登录用户名，默认 root
+    type: <string>        # 认证类型：pass（默认） | key
+    pass: <string>        # 密码、环境变量引用或密钥口令（可选）
+    keypath: <string>     # SSH 私钥路径（type=key 时指定，留空则尝试 agent/默认密钥）
+    tags: <string>        # 逗号分隔的标签（可选，TUI 中显示并支持 #tag 搜索）
+    jump: <string>        # 跳板机（可选，支持配置内节点名、user@host:port 或逗号多跳）
+    probe: <string>       # 探活模式：tcp | icmp（兼容别名） | none，留空自动（有 jump 时测首跳）
 ```
 
 ### type 字段详解
