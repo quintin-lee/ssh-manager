@@ -2,6 +2,8 @@ pub mod filter;
 pub mod form;
 pub mod input;
 pub mod render;
+pub mod session;
+pub mod terminal;
 pub mod theme;
 pub mod tree;
 
@@ -24,7 +26,13 @@ use crate::ssh::{connect_node, default_known_hosts_path, TtyPrompter};
 use crate::tui::filter::{build_visible_nodes_in_group, cycle_group_filter, SortMode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
-use crate::tui::render::{render_app, AppView, IoInputMode, IoPromptState, RenderContext};
+use crate::tui::render::{
+    compute_terminal_pane_sizes, render_app, AppView, IoInputMode, IoPromptState, RenderContext,
+};
+use crate::tui::session::{
+    open_ssh_channel_for_tab, spawn_tab_channel_task, SessionManager, TabStatus, WorkspaceFocus,
+};
+use crate::tui::terminal::encode_key_event;
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use crate::tui::tree::{
     build_tree_rows, find_group_header_row, find_row_for_node, nth_shortcut_node,
@@ -39,6 +47,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
 use ratatui::Terminal;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -115,6 +124,7 @@ pub enum ListCommand {
     RefreshProbes,
     CycleGroup(bool),
     ConnectSelected,
+    ConnectNativeSelected,
     ConnectIndex(usize),
     DeleteSelected,
     UndoDelete,
@@ -345,6 +355,10 @@ pub fn handle_list_key_event(
             ListCommand::ConnectIndex((c as usize) - ('1' as usize)),
             None,
         ),
+        KeyCode::Char('o' | 'O') | KeyCode::F(4) => {
+            state.delete_mode = false;
+            (ListCommand::ConnectNativeSelected, None)
+        }
         KeyCode::Char('s' | 'S') => {
             state.pending_select_id =
                 visible_node_at_row(tree_rows, state.selected_idx).map(|v| v.original_id);
@@ -507,6 +521,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
 
     let mut view = AppView::List;
     let mut list_state = ListUiState::default();
+    let mut session_mgr = SessionManager::new();
     let mut mutation_state = TuiMutationState::default();
     let mut form: Option<NodeFormState> = None;
     let mut io_prompt: Option<IoPromptState> = None;
@@ -519,6 +534,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         if terminate_requested.load(Ordering::Relaxed) {
             return Ok(0);
         }
+        session_mgr.poll_events();
+
         let targets: Vec<_> = cfg
             .nodes
             .iter()
@@ -582,6 +599,18 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             }
         }
 
+        let term_area = terminal
+            .size()
+            .map(|s| Rect::new(0, 0, s.width, s.height))
+            .unwrap_or_else(|_| Rect::new(0, 0, 100, 30));
+        let (p_size, s_size) = compute_terminal_pane_sizes(
+            term_area,
+            list_state.sidebar_visible,
+            session_mgr.split_mode,
+            session_mgr.tabs.len(),
+        );
+        session_mgr.resize_visible_tabs(p_size, s_size);
+
         let now_ts = current_unix_ts();
         let cfg_display = resolved.path.display().to_string();
         terminal.draw(|f| {
@@ -606,6 +635,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 theme_cursor,
                 form: form.as_ref(),
                 io_prompt: io_prompt.as_ref(),
+                sessions: Some(&session_mgr),
                 status_message: status_message.as_deref(),
                 total_nodes: cfg.nodes.len(),
                 config_path: &cfg_display,
@@ -614,7 +644,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             render_app(f, &ctx);
         })?;
 
-        let poll_timeout = if probe_mgr.has_pending() {
+        let poll_timeout = if session_mgr.has_tabs() {
+            Duration::from_millis(30)
+        } else if probe_mgr.has_pending() {
             Duration::from_millis(200)
         } else {
             Duration::from_millis(500)
@@ -656,13 +688,31 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                 }
-                AppView::List => {
-                    list_state.delete_mode = false;
-                    list_state.searching = true;
-                    list_state.filter.insert_str(cleaned);
-                    list_state.selected_idx = 0;
-                    list_state.scroll_offset = 0;
-                }
+                AppView::List => match session_mgr.focus {
+                    WorkspaceFocus::ComposeBar => {
+                        session_mgr.compose_input.insert_str(cleaned);
+                    }
+                    WorkspaceFocus::Terminal if session_mgr.is_showing_terminal() => {
+                        if let Some(tab) = session_mgr.focused_tab() {
+                            if tab.screen.bracketed_paste {
+                                let mut payload = Vec::with_capacity(pasted.len() + 12);
+                                payload.extend_from_slice(b"\x1b[200~");
+                                payload.extend_from_slice(pasted.as_bytes());
+                                payload.extend_from_slice(b"\x1b[201~");
+                                session_mgr.send_bytes_to_focused(&payload);
+                            } else {
+                                session_mgr.send_bytes_to_focused(pasted.as_bytes());
+                            }
+                        }
+                    }
+                    _ => {
+                        list_state.delete_mode = false;
+                        list_state.searching = true;
+                        list_state.filter.insert_str(cleaned);
+                        list_state.selected_idx = 0;
+                        list_state.scroll_offset = 0;
+                    }
+                },
                 _ => {}
             }
             continue;
@@ -825,6 +875,88 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 );
             }
             AppView::List => {
+                if handle_workspace_global_key(
+                    key,
+                    &mut list_state,
+                    &mut session_mgr,
+                    &mut status_message,
+                ) {
+                    continue;
+                }
+
+                if session_mgr.focus == WorkspaceFocus::ComposeBar {
+                    match key.code {
+                        KeyCode::Esc => {
+                            session_mgr.focus = if session_mgr.is_showing_terminal() {
+                                WorkspaceFocus::Terminal
+                            } else {
+                                WorkspaceFocus::Sidebar
+                            };
+                        }
+                        KeyCode::Enter => {
+                            let cmd_text = session_mgr.compose_input.as_str().trim().to_string();
+                            if !cmd_text.is_empty() {
+                                let sent = session_mgr.broadcast_command(&cmd_text);
+                                session_mgr.compose_input.clear();
+                                status_message = Some(format!("已广播命令到 {sent} 个活跃会话"));
+                            }
+                        }
+                        _ => {
+                            session_mgr.compose_input.handle_edit_key(key);
+                        }
+                    }
+                    continue;
+                }
+
+                if session_mgr.focus == WorkspaceFocus::Terminal
+                    && session_mgr.is_showing_terminal()
+                {
+                    let tab_status = session_mgr.focused_tab().map(|t| t.status.clone());
+                    match tab_status {
+                        Some(TabStatus::Active) => {
+                            let app_cursor = session_mgr
+                                .focused_tab()
+                                .is_some_and(|t| t.screen.application_cursor_keys);
+                            let bytes = encode_key_event(key, app_cursor);
+                            session_mgr.send_bytes_to_focused(&bytes);
+                        }
+                        Some(TabStatus::Exited(_) | TabStatus::Error(_)) => match key.code {
+                            KeyCode::Enter => {
+                                if let Some(node) =
+                                    session_mgr.focused_tab().map(|t| t.node.clone())
+                                {
+                                    session_mgr.close_focused_tab();
+                                    open_tab_from_tui(
+                                        &rt,
+                                        &mut screen,
+                                        &mut terminal,
+                                        &cfg,
+                                        &node,
+                                        &known_hosts_path,
+                                        &history_path,
+                                        &mut history,
+                                        &mut probe_mgr,
+                                        &mut session_mgr,
+                                        term_area,
+                                        list_state.sidebar_visible,
+                                        &mut status_message,
+                                    )?;
+                                }
+                            }
+                            KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+                                if let Some(closed) = session_mgr.close_focused_tab() {
+                                    status_message = Some(format!("已关闭标签页: {closed}"));
+                                }
+                            }
+                            _ => {}
+                        },
+                        None => {
+                            session_mgr.focus = WorkspaceFocus::Sidebar;
+                        }
+                    }
+                    continue;
+                }
+
                 let (cmd, msg) = handle_list_key_event(&mut list_state, key, &tree_rows);
                 if msg.is_some() {
                     status_message = msg;
@@ -851,6 +983,40 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     ListCommand::ConnectSelected => {
                         if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
+                            if term_area.width >= 90 {
+                                open_tab_from_tui(
+                                    &rt,
+                                    &mut screen,
+                                    &mut terminal,
+                                    &cfg,
+                                    &v.node,
+                                    &known_hosts_path,
+                                    &history_path,
+                                    &mut history,
+                                    &mut probe_mgr,
+                                    &mut session_mgr,
+                                    term_area,
+                                    list_state.sidebar_visible,
+                                    &mut status_message,
+                                )?;
+                            } else {
+                                launch_ssh_from_tui(
+                                    &rt,
+                                    &mut screen,
+                                    &mut terminal,
+                                    &cfg,
+                                    &v.node,
+                                    &known_hosts_path,
+                                    &history_path,
+                                    &mut history,
+                                    &mut probe_mgr,
+                                    &mut status_message,
+                                )?;
+                            }
+                        }
+                    }
+                    ListCommand::ConnectNativeSelected => {
+                        if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
                             launch_ssh_from_tui(
                                 &rt,
                                 &mut screen,
@@ -867,18 +1033,36 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     ListCommand::ConnectIndex(idx) => {
                         if let Some(v) = nth_shortcut_node(&tree_rows, idx) {
-                            launch_ssh_from_tui(
-                                &rt,
-                                &mut screen,
-                                &mut terminal,
-                                &cfg,
-                                &v.node,
-                                &known_hosts_path,
-                                &history_path,
-                                &mut history,
-                                &mut probe_mgr,
-                                &mut status_message,
-                            )?;
+                            if term_area.width >= 90 {
+                                open_tab_from_tui(
+                                    &rt,
+                                    &mut screen,
+                                    &mut terminal,
+                                    &cfg,
+                                    &v.node,
+                                    &known_hosts_path,
+                                    &history_path,
+                                    &mut history,
+                                    &mut probe_mgr,
+                                    &mut session_mgr,
+                                    term_area,
+                                    list_state.sidebar_visible,
+                                    &mut status_message,
+                                )?;
+                            } else {
+                                launch_ssh_from_tui(
+                                    &rt,
+                                    &mut screen,
+                                    &mut terminal,
+                                    &cfg,
+                                    &v.node,
+                                    &known_hosts_path,
+                                    &history_path,
+                                    &mut history,
+                                    &mut probe_mgr,
+                                    &mut status_message,
+                                )?;
+                            }
                         }
                     }
                     ListCommand::DeleteSelected => {
@@ -1012,6 +1196,180 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_tab_from_tui(
+    rt: &tokio::runtime::Runtime,
+    screen: &mut TuiScreenGuard,
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    cfg: &ConfigFile,
+    node: &Node,
+    known_hosts_path: &std::path::Path,
+    history_path: &std::path::Path,
+    history: &mut Vec<HistoryEntry>,
+    probe_mgr: &mut ProbeManager,
+    session_mgr: &mut SessionManager,
+    term_area: Rect,
+    sidebar_visible: bool,
+    status_message: &mut Option<String>,
+) -> Result<(), AppError> {
+    let ((cols, rows), _) = compute_terminal_pane_sizes(
+        term_area,
+        sidebar_visible,
+        session_mgr.split_mode,
+        session_mgr.tabs.len() + 1,
+    );
+
+    screen.suspend();
+    println!(">>> 建立标签页会话: {} ({})...", node.name, node.host);
+
+    let ts = current_unix_ts();
+    let _ = record_connection(history_path, &node.name, &node.host, ts);
+    *history = load_recent_connections(history_path, 10);
+
+    let res = rt.block_on(open_ssh_channel_for_tab(
+        cfg,
+        node,
+        known_hosts_path,
+        &TtyPrompter,
+        cols,
+        rows,
+    ));
+
+    let probe_key = resolve_probe_target(cfg, node).key;
+    probe_mgr.invalidate(&probe_key);
+
+    screen.resume()?;
+    terminal.clear()?;
+
+    match res {
+        Ok((chain, channel)) => {
+            let tab_id = session_mgr.allocate_id();
+            let cmd_tx = spawn_tab_channel_task(
+                rt.handle(),
+                tab_id,
+                chain,
+                channel,
+                session_mgr.event_sender(),
+            );
+            session_mgr.add_tab_with_id(tab_id, node.clone(), cols, rows, cmd_tx);
+            *status_message = Some(format!(
+                "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
+                node.name
+            ));
+        }
+        Err(err) => {
+            *status_message = Some(format!("连接失败 (退出码 {}): {err}", err.exit_code()));
+        }
+    }
+    Ok(())
+}
+
+pub fn handle_workspace_global_key(
+    key: KeyEvent,
+    list_state: &mut ListUiState,
+    session_mgr: &mut SessionManager,
+    status_message: &mut Option<String>,
+) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+    if key.code == KeyCode::F(2) || (ctrl && matches!(key.code, KeyCode::Char('b' | 'B'))) {
+        if session_mgr.has_tabs() {
+            if session_mgr.focus == WorkspaceFocus::Sidebar {
+                session_mgr.show_inspector = false;
+                session_mgr.focus = WorkspaceFocus::Terminal;
+            } else {
+                list_state.sidebar_visible = true;
+                session_mgr.focus = WorkspaceFocus::Sidebar;
+            }
+        } else {
+            list_state.sidebar_visible = !list_state.sidebar_visible;
+            *status_message = Some(if list_state.sidebar_visible {
+                "已显示左侧会话树".to_string()
+            } else {
+                "已隐藏左侧会话树 (按 \\ 或 Ctrl+B 恢复)".to_string()
+            });
+        }
+        return true;
+    }
+
+    if key.code == KeyCode::F(3) || (ctrl && key.code == KeyCode::Char('\\')) {
+        match session_mgr.cycle_split_mode() {
+            Ok(mode) => {
+                *status_message = Some(format!("视图布局: {}", mode.label()));
+            }
+            Err(msg) => {
+                *status_message = Some(msg.to_string());
+            }
+        }
+        return true;
+    }
+
+    if key.code == KeyCode::F(6) || (alt && matches!(key.code, KeyCode::Char('b' | 'B'))) {
+        if !session_mgr.has_tabs() {
+            *status_message = Some("请先打开至少一个会话标签页".to_string());
+        } else if session_mgr.focus == WorkspaceFocus::ComposeBar {
+            session_mgr.focus = if session_mgr.is_showing_terminal() {
+                WorkspaceFocus::Terminal
+            } else {
+                WorkspaceFocus::Sidebar
+            };
+        } else {
+            session_mgr.focus = WorkspaceFocus::ComposeBar;
+        }
+        return true;
+    }
+
+    if ctrl && matches!(key.code, KeyCode::Char('w' | 'W')) && session_mgr.has_tabs() {
+        if let Some(closed) = session_mgr.close_focused_tab() {
+            *status_message = Some(format!("已关闭标签页: {closed}"));
+        }
+        return true;
+    }
+
+    if alt {
+        match key.code {
+            KeyCode::Left => {
+                if session_mgr.has_tabs() {
+                    session_mgr.cycle_tab(false);
+                }
+                return true;
+            }
+            KeyCode::Right => {
+                if session_mgr.has_tabs() {
+                    session_mgr.cycle_tab(true);
+                }
+                return true;
+            }
+            KeyCode::Char('0') => {
+                if session_mgr.has_tabs() {
+                    session_mgr.show_inspector = !session_mgr.show_inspector;
+                    if session_mgr.show_inspector {
+                        session_mgr.focus = WorkspaceFocus::Sidebar;
+                    } else {
+                        session_mgr.focus = WorkspaceFocus::Terminal;
+                    }
+                }
+                return true;
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                let idx = (c as usize) - ('1' as usize);
+                if idx < session_mgr.tabs.len() {
+                    session_mgr.select_tab(idx);
+                }
+                return true;
+            }
+            KeyCode::Char('p' | 'P') => {
+                session_mgr.toggle_split_pane_focus();
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    false
 }
 
 #[allow(clippy::too_many_arguments)]

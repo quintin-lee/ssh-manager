@@ -14,11 +14,19 @@ use ssh_manager::tui::render::{
     format_relative_time, pad_to_display_width, render_app, truncate_display_width, AppView,
     RenderContext,
 };
+use ssh_manager::tui::session::{
+    SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
+};
+use ssh_manager::tui::terminal::{encode_key_event, TermScreen};
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
-use ssh_manager::tui::{handle_list_key_event, resolve_history_node, ListCommand, ListUiState};
+use ssh_manager::tui::{
+    handle_list_key_event, handle_workspace_global_key, resolve_history_node, ListCommand,
+    ListUiState,
+};
 use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
+use tokio::sync::mpsc;
 
 fn mk_node(name: &str, group: &str, host: &str, tags: &str, jump: Option<&str>) -> Node {
     Node {
@@ -230,6 +238,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             theme_cursor: 0,
             form: None,
             io_prompt: None,
+            sessions: None,
             status_message: None,
             total_nodes: nodes.len(),
             config_path: "~/.config/ssh-manager/config.yaml",
@@ -295,6 +304,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         theme_cursor: 0,
         form: None,
         io_prompt: None,
+        sessions: None,
         status_message: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
@@ -486,6 +496,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         theme_cursor: 0,
         form: None,
         io_prompt: None,
+        sessions: None,
         status_message: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
@@ -623,6 +634,7 @@ fn test_search_mode_rendering_header_and_footer() {
         theme_cursor: 0,
         form: None,
         io_prompt: None,
+        sessions: None,
         status_message: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
@@ -731,6 +743,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         theme_cursor: 0,
         form: None,
         io_prompt: None,
+        sessions: None,
         status_message: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
@@ -828,6 +841,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         theme_cursor: 0,
         form: None,
         io_prompt: None,
+        sessions: None,
         status_message: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
@@ -839,4 +853,219 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
     assert!(wide_text.contains("连接链路拓扑"));
     assert!(wide_text.contains("bastion(1.2.3.4:22)"));
     assert!(wide_text.contains("2分钟前"));
+}
+
+#[test]
+fn test_term_screen_ansi_colors_cjk_alt_screen_and_resize() {
+    let mut term = TermScreen::new(30, 8);
+    // Test TrueColor SGR, 256-color SGR, CJK wide chars, and OSC title
+    term.feed_bytes(
+        b"\x1b]0;prod-shell\x07\x1b[38;2;255;100;50m\xe7\x94\x9f\xe4\xba\xa7\x1b[0m OK\r\n",
+    );
+    assert_eq!(term.title, "prod-shell");
+    let text = term.visible_text();
+    assert!(text.contains("生产 OK"));
+    let first = term.cell_at(0, 0).unwrap();
+    assert_eq!(first.ch, '生');
+    assert_eq!(first.width, 2);
+    assert_eq!(first.fg, ratatui::style::Color::Rgb(255, 100, 50));
+    let cont = term.cell_at(1, 0).unwrap();
+    assert_eq!(cont.width, 0);
+
+    // Alternate screen preserves primary screen contents
+    term.feed_bytes(b"\x1b[?1049h\x1b[2J\x1b[1;1HAltMode");
+    assert!(term.visible_text().contains("AltMode"));
+    assert!(!term.visible_text().contains("生产 OK"));
+    term.feed_bytes(b"\x1b[?1049l");
+    assert!(term.visible_text().contains("生产 OK"));
+
+    // Fragmented UTF-8 across chunks + resize
+    term.feed_bytes(&[0xE4, 0xB8]);
+    term.feed_bytes(&[0xAD]);
+    assert!(term.visible_text().contains("中"));
+    term.resize(20, 6);
+    assert_eq!(term.size(), (20, 6));
+
+    // Key encoding checks
+    assert_eq!(
+        encode_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), false),
+        b"\r"
+    );
+    assert_eq!(
+        encode_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), false),
+        b"\x1b[A"
+    );
+    assert_eq!(
+        encode_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), true),
+        b"\x1bOA"
+    );
+    assert_eq!(
+        encode_key_event(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            false
+        ),
+        vec![0x03]
+    );
+}
+
+#[test]
+fn test_session_manager_tabs_split_broadcast_and_unread() {
+    let mut mgr = SessionManager::new();
+    let tx_event = mgr.event_sender();
+    let (cmd_tx1, mut cmd_rx1) = mpsc::unbounded_channel::<SessionCmd>();
+    let (cmd_tx2, mut cmd_rx2) = mpsc::unbounded_channel::<SessionCmd>();
+
+    let n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    let n2 = mk_node("db-1", "Prod", "10.0.0.2", "db", None);
+    let id1 = mgr.add_tab(n1, 60, 20, cmd_tx1);
+    let id2 = mgr.add_tab(n2, 60, 20, cmd_tx2);
+
+    assert_eq!(mgr.tabs.len(), 2);
+    assert_eq!(mgr.active_tab, 1); // newest tab focused
+    assert_eq!(mgr.focus, WorkspaceFocus::Terminal);
+
+    // Output to inactive tab id1 marks unread
+    tx_event
+        .send(SessionEvent::Output {
+            id: id1,
+            bytes: b"nginx ok\r\n".to_vec(),
+        })
+        .unwrap();
+    tx_event
+        .send(SessionEvent::Output {
+            id: id2,
+            bytes: b"postgres ready\r\n".to_vec(),
+        })
+        .unwrap();
+    assert!(mgr.poll_events());
+    assert!(mgr.tabs[0].unread);
+    assert!(!mgr.tabs[1].unread);
+
+    // Split mode activates both panes and clears unread on secondary
+    let mode = mgr.cycle_split_mode().unwrap();
+    assert_eq!(mode, SplitMode::Horizontal);
+    assert_eq!(mgr.secondary_tab, 0);
+    assert!(!mgr.tabs[0].unread);
+
+    // Broadcast command sends to both active tabs
+    let sent = mgr.broadcast_command("uptime");
+    assert_eq!(sent, 2);
+    assert_eq!(
+        cmd_rx1.try_recv().unwrap(),
+        SessionCmd::Data(b"uptime\r".to_vec())
+    );
+    assert_eq!(
+        cmd_rx2.try_recv().unwrap(),
+        SessionCmd::Data(b"uptime\r".to_vec())
+    );
+
+    // Global keys toggle Sidebar <-> Terminal and switch panes
+    let mut list_state = ListUiState::default();
+    let mut msg = None;
+    assert!(handle_workspace_global_key(
+        KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE),
+        &mut list_state,
+        &mut mgr,
+        &mut msg,
+    ));
+    assert_eq!(mgr.focus, WorkspaceFocus::Sidebar);
+    assert!(handle_workspace_global_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT),
+        &mut list_state,
+        &mut mgr,
+        &mut msg,
+    ));
+    assert_eq!(mgr.active_pane, SplitPane::Secondary);
+
+    // Close focused tab cleanly notifies channel and falls back to Single mode
+    let closed = mgr.close_focused_tab();
+    assert_eq!(closed.as_deref(), Some("web-1"));
+    assert_eq!(cmd_rx1.try_recv().unwrap(), SessionCmd::Close);
+    assert_eq!(mgr.split_mode, SplitMode::Single);
+    assert_eq!(mgr.tabs.len(), 1);
+
+    // Exited event updates remaining tab status
+    tx_event
+        .send(SessionEvent::Exited { id: id2, code: 0 })
+        .unwrap();
+    assert!(mgr.poll_events());
+    assert_eq!(mgr.tabs[0].status, TabStatus::Exited(0));
+}
+
+#[test]
+fn test_xshell_multi_tab_and_split_pane_rendering() {
+    let n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    let n2 = mk_node("db-1", "Prod", "10.0.0.2", "db", None);
+    let nodes = vec![n1.clone(), n2.clone()];
+    let mut statuses = HashMap::new();
+    statuses.insert(1usize, ProbeStatus::Up);
+    statuses.insert(2usize, ProbeStatus::Up);
+
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, false);
+
+    let mut mgr = SessionManager::new();
+    let tx_event = mgr.event_sender();
+    let (cmd_tx1, _rx1) = mpsc::unbounded_channel();
+    let (cmd_tx2, _rx2) = mpsc::unbounded_channel();
+    let id1 = mgr.add_tab(n1, 40, 16, cmd_tx1);
+    let id2 = mgr.add_tab(n2, 40, 16, cmd_tx2);
+
+    tx_event
+        .send(SessionEvent::Output {
+            id: id1,
+            bytes: b"root@web-1:~# ".to_vec(),
+        })
+        .unwrap();
+    tx_event
+        .send(SessionEvent::Output {
+            id: id2,
+            bytes: b"root@db-1:~# ".to_vec(),
+        })
+        .unwrap();
+    mgr.poll_events();
+    mgr.cycle_split_mode().unwrap();
+    mgr.focus = WorkspaceFocus::ComposeBar;
+    mgr.compose_input.set("df -h");
+
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let cfg = ConfigFile { nodes };
+    let backend = TestBackend::new(120, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: Some(&mgr),
+        status_message: None,
+        total_nodes: 2,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("1: web-1"));
+    assert!(rendered.contains("2: db-1"));
+    assert!(rendered.contains("[左右分屏]"));
+    assert!(rendered.contains("root@web-1"));
+    assert!(rendered.contains("root@db-1"));
+    assert!(rendered.contains("命令广播栏"));
+    assert!(rendered.contains("df -h"));
 }

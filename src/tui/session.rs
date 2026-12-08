@@ -1,0 +1,506 @@
+use crate::config::model::{ConfigFile, Node};
+use crate::error::AppError;
+use crate::ssh::jump::{connect_session_chain, ConnectedChain};
+use crate::ssh::{ConnectOptions, InteractionPrompt};
+use crate::tui::input::TextInput;
+use crate::tui::terminal::TermScreen;
+use russh::client as russh_client;
+use russh::client::Msg;
+use russh::{Channel, ChannelMsg};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabStatus {
+    Active,
+    Exited(i32),
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitMode {
+    Single,
+    Horizontal,
+    Vertical,
+}
+
+impl SplitMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Single => Self::Horizontal,
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Single,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "单窗",
+            Self::Horizontal => "左右分屏",
+            Self::Vertical => "上下分屏",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitPane {
+    Primary,
+    Secondary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceFocus {
+    Sidebar,
+    Terminal,
+    ComposeBar,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionCmd {
+    Data(Vec<u8>),
+    Resize { cols: u16, rows: u16 },
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    Output { id: usize, bytes: Vec<u8> },
+    Exited { id: usize, code: i32 },
+    Error { id: usize, message: String },
+}
+
+pub struct SessionTab {
+    pub id: usize,
+    pub node: Node,
+    pub screen: TermScreen,
+    pub status: TabStatus,
+    pub unread: bool,
+    pub cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+}
+
+pub struct SessionManager {
+    next_id: usize,
+    pub tabs: Vec<SessionTab>,
+    pub active_tab: usize,
+    pub secondary_tab: usize,
+    pub split_mode: SplitMode,
+    pub active_pane: SplitPane,
+    pub show_inspector: bool,
+    pub focus: WorkspaceFocus,
+    pub compose_input: TextInput,
+    event_tx: mpsc::UnboundedSender<SessionEvent>,
+    event_rx: mpsc::UnboundedReceiver<SessionEvent>,
+}
+
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionManager {
+    pub fn new() -> Self {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        Self {
+            next_id: 1,
+            tabs: Vec::new(),
+            active_tab: 0,
+            secondary_tab: 0,
+            split_mode: SplitMode::Single,
+            active_pane: SplitPane::Primary,
+            show_inspector: true,
+            focus: WorkspaceFocus::Sidebar,
+            compose_input: TextInput::default(),
+            event_tx,
+            event_rx,
+        }
+    }
+
+    pub fn has_tabs(&self) -> bool {
+        !self.tabs.is_empty()
+    }
+
+    pub fn is_showing_terminal(&self) -> bool {
+        !self.tabs.is_empty() && !self.show_inspector
+    }
+
+    pub fn event_sender(&self) -> mpsc::UnboundedSender<SessionEvent> {
+        self.event_tx.clone()
+    }
+
+    pub fn allocate_id(&mut self) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn add_tab_with_id(
+        &mut self,
+        id: usize,
+        node: Node,
+        cols: u16,
+        rows: u16,
+        cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+    ) {
+        let tab = SessionTab {
+            id,
+            node,
+            screen: TermScreen::new(cols, rows),
+            status: TabStatus::Active,
+            unread: false,
+            cmd_tx,
+        };
+        self.tabs.push(tab);
+        let new_idx = self.tabs.len() - 1;
+        match (self.split_mode, self.active_pane) {
+            (SplitMode::Single, _) | (_, SplitPane::Primary) => {
+                self.active_tab = new_idx;
+            }
+            (_, SplitPane::Secondary) => {
+                self.secondary_tab = new_idx;
+            }
+        }
+        self.show_inspector = false;
+        self.focus = WorkspaceFocus::Terminal;
+    }
+
+    pub fn add_tab(
+        &mut self,
+        node: Node,
+        cols: u16,
+        rows: u16,
+        cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+    ) -> usize {
+        let id = self.allocate_id();
+        self.add_tab_with_id(id, node, cols, rows, cmd_tx);
+        id
+    }
+
+    pub fn focused_tab_index(&self) -> Option<usize> {
+        if self.tabs.is_empty() {
+            return None;
+        }
+        let idx = match (self.split_mode, self.active_pane) {
+            (SplitMode::Single, _) | (_, SplitPane::Primary) => self.active_tab,
+            (_, SplitPane::Secondary) => self.secondary_tab,
+        };
+        Some(idx.min(self.tabs.len() - 1))
+    }
+
+    pub fn focused_tab(&self) -> Option<&SessionTab> {
+        self.focused_tab_index().and_then(|i| self.tabs.get(i))
+    }
+
+    pub fn focused_tab_mut(&mut self) -> Option<&mut SessionTab> {
+        self.focused_tab_index().and_then(|i| self.tabs.get_mut(i))
+    }
+
+    fn visible_tab_indices(&self) -> (Option<usize>, Option<usize>) {
+        if !self.is_showing_terminal() {
+            return (None, None);
+        }
+        let primary = Some(self.active_tab.min(self.tabs.len() - 1));
+        let secondary = if self.split_mode != SplitMode::Single && self.tabs.len() >= 2 {
+            Some(self.secondary_tab.min(self.tabs.len() - 1))
+        } else {
+            None
+        };
+        (primary, secondary)
+    }
+
+    pub fn poll_events(&mut self) -> bool {
+        let mut changed = false;
+        let (vis_p, vis_s) = self.visible_tab_indices();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            changed = true;
+            match ev {
+                SessionEvent::Output { id, bytes } => {
+                    if let Some((idx, tab)) =
+                        self.tabs.iter_mut().enumerate().find(|(_, t)| t.id == id)
+                    {
+                        tab.screen.feed_bytes(&bytes);
+                        let is_visible = Some(idx) == vis_p || Some(idx) == vis_s;
+                        if !is_visible {
+                            tab.unread = true;
+                        }
+                    }
+                }
+                SessionEvent::Exited { id, code } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.status = TabStatus::Exited(code);
+                    }
+                }
+                SessionEvent::Error { id, message } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.status = TabStatus::Error(message);
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn send_bytes_to_focused(&self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() {
+            return false;
+        }
+        let Some(tab) = self.focused_tab() else {
+            return false;
+        };
+        if tab.status != TabStatus::Active {
+            return false;
+        }
+        tab.cmd_tx.send(SessionCmd::Data(bytes.to_vec())).is_ok()
+    }
+
+    pub fn broadcast_command(&mut self, cmd: &str) -> usize {
+        let mut payload = cmd.as_bytes().to_vec();
+        if !payload.ends_with(b"\r") && !payload.ends_with(b"\n") {
+            payload.push(b'\r');
+        }
+        let mut sent = 0usize;
+        for tab in &self.tabs {
+            if tab.status == TabStatus::Active
+                && tab.cmd_tx.send(SessionCmd::Data(payload.clone())).is_ok()
+            {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
+    pub fn select_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.show_inspector = false;
+        match (self.split_mode, self.active_pane) {
+            (SplitMode::Single, _) | (_, SplitPane::Primary) => {
+                self.active_tab = idx;
+            }
+            (_, SplitPane::Secondary) => {
+                self.secondary_tab = idx;
+            }
+        }
+        self.tabs[idx].unread = false;
+        self.focus = WorkspaceFocus::Terminal;
+    }
+
+    pub fn cycle_tab(&mut self, forward: bool) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let cur = self.focused_tab_index().unwrap_or(0);
+        let next = if forward {
+            (cur + 1) % self.tabs.len()
+        } else if cur == 0 {
+            self.tabs.len() - 1
+        } else {
+            cur - 1
+        };
+        self.select_tab(next);
+    }
+
+    pub fn cycle_split_mode(&mut self) -> Result<SplitMode, &'static str> {
+        if self.tabs.len() < 2 {
+            self.split_mode = SplitMode::Single;
+            self.active_pane = SplitPane::Primary;
+            return Err("至少打开 2 个会话标签页后才可分屏");
+        }
+        self.split_mode = self.split_mode.next();
+        self.show_inspector = false;
+        if self.split_mode == SplitMode::Single {
+            self.active_pane = SplitPane::Primary;
+        } else {
+            if self.secondary_tab >= self.tabs.len() || self.secondary_tab == self.active_tab {
+                self.secondary_tab = (self.active_tab + 1) % self.tabs.len();
+            }
+            if let Some(tab) = self.tabs.get_mut(self.secondary_tab) {
+                tab.unread = false;
+            }
+        }
+        Ok(self.split_mode)
+    }
+
+    pub fn toggle_split_pane_focus(&mut self) {
+        if self.split_mode != SplitMode::Single && self.tabs.len() >= 2 {
+            self.active_pane = match self.active_pane {
+                SplitPane::Primary => SplitPane::Secondary,
+                SplitPane::Secondary => SplitPane::Primary,
+            };
+            if let Some(tab) = self.focused_tab_mut() {
+                tab.unread = false;
+            }
+        }
+    }
+
+    pub fn close_focused_tab(&mut self) -> Option<String> {
+        let idx = self.focused_tab_index()?;
+        let removed = self.tabs.remove(idx);
+        let _ = removed.cmd_tx.send(SessionCmd::Close);
+
+        if self.tabs.is_empty() {
+            self.active_tab = 0;
+            self.secondary_tab = 0;
+            self.split_mode = SplitMode::Single;
+            self.active_pane = SplitPane::Primary;
+            self.show_inspector = true;
+            self.focus = WorkspaceFocus::Sidebar;
+        } else {
+            if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            }
+            if self.secondary_tab >= self.tabs.len() {
+                self.secondary_tab = self.tabs.len() - 1;
+            }
+            if self.tabs.len() < 2 {
+                self.split_mode = SplitMode::Single;
+                self.active_pane = SplitPane::Primary;
+            }
+            if let Some(tab) = self.focused_tab_mut() {
+                tab.unread = false;
+            }
+        }
+        Some(removed.node.name)
+    }
+
+    pub fn resize_visible_tabs(
+        &mut self,
+        primary_size: (u16, u16),
+        secondary_size: Option<(u16, u16)>,
+    ) {
+        if !self.is_showing_terminal() {
+            return;
+        }
+        let primary_idx = self.active_tab.min(self.tabs.len() - 1);
+        Self::resize_tab(&mut self.tabs[primary_idx], primary_size);
+
+        if let Some(sec_size) = secondary_size {
+            if self.split_mode != SplitMode::Single && self.tabs.len() >= 2 {
+                let sec_idx = self.secondary_tab.min(self.tabs.len() - 1);
+                if sec_idx != primary_idx {
+                    Self::resize_tab(&mut self.tabs[sec_idx], sec_size);
+                }
+            }
+        }
+    }
+
+    fn resize_tab(tab: &mut SessionTab, size: (u16, u16)) {
+        let cols = size.0.max(10);
+        let rows = size.1.max(4);
+        if tab.screen.size() != (cols, rows) {
+            tab.screen.resize(cols, rows);
+            if tab.status == TabStatus::Active {
+                let _ = tab.cmd_tx.send(SessionCmd::Resize { cols, rows });
+            }
+        }
+    }
+}
+
+pub async fn open_ssh_channel_for_tab(
+    cfg: &ConfigFile,
+    node: &Node,
+    known_hosts_path: &Path,
+    prompter: &dyn InteractionPrompt,
+    cols: u16,
+    rows: u16,
+) -> Result<(ConnectedChain, Channel<Msg>), AppError> {
+    let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+    let opts = ConnectOptions::default();
+    let russh_cfg = Arc::new(russh_client::Config {
+        keepalive_interval: opts.keepalive_interval,
+        keepalive_max: opts.keepalive_max,
+        inactivity_timeout: None,
+        ..Default::default()
+    });
+
+    let chain = connect_session_chain(
+        cfg,
+        node,
+        known_hosts_path,
+        &home,
+        prompter,
+        russh_cfg,
+        opts.connect_timeout,
+    )
+    .await?;
+
+    let channel = chain.target_handle.channel_open_session().await?;
+    let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
+    channel
+        .request_pty(false, &term, cols as u32, rows as u32, 0, 0, &[])
+        .await?;
+    channel.request_shell(true).await?;
+    Ok((chain, channel))
+}
+
+pub fn spawn_tab_channel_task(
+    rt: &Handle,
+    tab_id: usize,
+    chain: ConnectedChain,
+    mut channel: Channel<Msg>,
+    event_tx: mpsc::UnboundedSender<SessionEvent>,
+) -> mpsc::UnboundedSender<SessionCmd> {
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCmd>();
+    rt.spawn(async move {
+        let _chain = chain;
+        let mut exit_code: i32 = 0;
+
+        loop {
+            tokio::select! {
+                cmd = cmd_rx.recv() => {
+                    match cmd {
+                        Some(SessionCmd::Data(bytes)) => {
+                            if channel.data(&bytes[..]).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(SessionCmd::Resize { cols, rows }) => {
+                            let _ = channel.window_change(cols as u32, rows as u32, 0, 0).await;
+                        }
+                        Some(SessionCmd::Close) | None => {
+                            let _ = channel.close().await;
+                            break;
+                        }
+                    }
+                }
+                msg = channel.wait() => {
+                    match msg {
+                        Some(ChannelMsg::Data { data }) => {
+                            let _ = event_tx.send(SessionEvent::Output {
+                                id: tab_id,
+                                bytes: data.to_vec(),
+                            });
+                        }
+                        Some(ChannelMsg::ExtendedData { data, .. }) => {
+                            let _ = event_tx.send(SessionEvent::Output {
+                                id: tab_id,
+                                bytes: data.to_vec(),
+                            });
+                        }
+                        Some(ChannelMsg::ExitStatus { exit_status }) => {
+                            exit_code = exit_status as i32;
+                        }
+                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let _ = _chain
+            .target_handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        let _ = event_tx.send(SessionEvent::Exited {
+            id: tab_id,
+            code: exit_code,
+        });
+    });
+
+    cmd_tx
+}

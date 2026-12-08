@@ -64,12 +64,14 @@ Options:
   --format <fmt>        Output format: text (default), json
 
 Interactive keys:
-  ↑↓ / jk / Home End    Navigate     Enter / 1-9   Connect
-  / or Ctrl+F           Search       Tab / [ ]     Switch group filter
-  ← → / Space           Fold group   \\ / Ctrl+B   Toggle sidebar
+  ↑↓ / jk / Home End    Navigate     Enter / o / 1-9 Tab / Native PTY / Quick
+  / or Ctrl+F           Search       Tab / [ ]       Switch group filter
+  ← → / Space           Fold group   \\ / F2 / Ctrl+B Focus Sidebar ↔ Terminal
+  Alt+1-9 / Alt+←→      Switch Tab   F3 / Alt+P      Split pane / Switch pane
+  F6 / Alt+B            Broadcast    Ctrl+W / Alt+0  Close Tab / Toggle details
   ESC / Ctrl+C          Exit delete / Clear filter
-  a Add    e Edit       c Clone      d Delete      u Undo
-  p Preview  s Sort     F5 Refresh   r Recent      t Theme
+  a Add    e Edit       c Clone      d Delete        u Undo
+  p Preview  s Sort     F5 Refresh   r Recent        t Theme
   x Export   i Import   h Help       q Quit
 
 Environment:

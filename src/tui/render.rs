@@ -6,6 +6,8 @@ use crate::ssh::jump::resolve_jump_chain;
 use crate::tui::filter::{collect_group_counts, highlight_byte_ranges, SortMode, VisibleNode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::clamp_char_boundary;
+use crate::tui::session::{SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus};
+use crate::tui::terminal::render_term_screen;
 use crate::tui::theme::{ThemePalette, THEME_NAMES};
 use crate::tui::tree::{visible_node_at_row, TreeRow};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -72,6 +74,7 @@ pub struct RenderContext<'a> {
     pub theme_cursor: usize,
     pub form: Option<&'a NodeFormState>,
     pub io_prompt: Option<&'a IoPromptState>,
+    pub sessions: Option<&'a SessionManager>,
     pub status_message: Option<&'a str>,
     pub total_nodes: usize,
     pub config_path: &'a str,
@@ -260,6 +263,68 @@ fn status_symbol_and_color(status: ProbeStatus, theme: &ThemePalette) -> (&'stat
     }
 }
 
+pub fn compute_terminal_pane_sizes(
+    area: Rect,
+    sidebar_visible: bool,
+    split_mode: SplitMode,
+    tab_count: usize,
+) -> ((u16, u16), Option<(u16, u16)>) {
+    let body_h = area.height.saturating_sub(6);
+    let right_w = if area.width >= 90 && sidebar_visible {
+        let sidebar_w = ((area.width as u32 * 34) / 100).clamp(30, 44) as u16;
+        area.width.saturating_sub(sidebar_w)
+    } else {
+        area.width
+    };
+    let term_h = body_h.saturating_sub(1);
+    if split_mode == SplitMode::Single || tab_count < 2 {
+        return (
+            (
+                right_w.saturating_sub(2).max(10),
+                term_h.saturating_sub(2).max(4),
+            ),
+            None,
+        );
+    }
+    match split_mode {
+        SplitMode::Single => (
+            (
+                right_w.saturating_sub(2).max(10),
+                term_h.saturating_sub(2).max(4),
+            ),
+            None,
+        ),
+        SplitMode::Horizontal => {
+            let left_w = right_w / 2;
+            let sec_w = right_w.saturating_sub(left_w);
+            (
+                (
+                    left_w.saturating_sub(2).max(10),
+                    term_h.saturating_sub(2).max(4),
+                ),
+                Some((
+                    sec_w.saturating_sub(2).max(10),
+                    term_h.saturating_sub(2).max(4),
+                )),
+            )
+        }
+        SplitMode::Vertical => {
+            let top_h = term_h / 2;
+            let bot_h = term_h.saturating_sub(top_h);
+            (
+                (
+                    right_w.saturating_sub(2).max(10),
+                    top_h.saturating_sub(2).max(4),
+                ),
+                Some((
+                    right_w.saturating_sub(2).max(10),
+                    bot_h.saturating_sub(2).max(4),
+                )),
+            )
+        }
+    }
+}
+
 pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
     let area = frame.area();
     let theme = if ctx.view == AppView::ThemePicker {
@@ -281,6 +346,7 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         .split(area);
 
     render_header(frame, chunks[0], ctx, &theme);
+    let has_open_tabs = ctx.sessions.is_some_and(|s| s.has_tabs());
     if area.width >= 90 {
         if ctx.sidebar_visible {
             let sidebar_w = ((area.width as u32 * 34) / 100).clamp(30, 44) as u16;
@@ -289,10 +355,12 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
                 .constraints([Constraint::Length(sidebar_w), Constraint::Min(40)])
                 .split(chunks[1]);
             render_list(frame, body[0], ctx, &theme, true);
-            render_inspector(frame, body[1], ctx, &theme);
+            render_right_workspace(frame, body[1], ctx, &theme);
         } else {
-            render_inspector(frame, chunks[1], ctx, &theme);
+            render_right_workspace(frame, chunks[1], ctx, &theme);
         }
+    } else if has_open_tabs && ctx.sessions.is_some_and(|s| !s.show_inspector) {
+        render_right_workspace(frame, chunks[1], ctx, &theme);
     } else {
         render_list(frame, chunks[1], ctx, &theme, false);
     }
@@ -808,6 +876,208 @@ fn render_list(
     }
 }
 
+fn render_right_workspace(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let Some(sessions) = ctx.sessions.filter(|s| s.has_tabs()) else {
+        render_inspector(frame, area, ctx, theme);
+        return;
+    };
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(3)])
+        .split(area);
+
+    render_tab_bar(frame, chunks[0], sessions, theme);
+
+    if sessions.show_inspector {
+        render_inspector(frame, chunks[1], ctx, theme);
+        return;
+    }
+
+    let term_focused = sessions.focus == WorkspaceFocus::Terminal && ctx.view == AppView::List;
+    if sessions.split_mode != SplitMode::Single && sessions.tabs.len() >= 2 {
+        let dir = match sessions.split_mode {
+            SplitMode::Horizontal => Direction::Horizontal,
+            SplitMode::Vertical | SplitMode::Single => Direction::Vertical,
+        };
+        let panes = Layout::default()
+            .direction(dir)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(chunks[1]);
+        let primary_idx = sessions.active_tab.min(sessions.tabs.len() - 1);
+        let sec_idx = sessions.secondary_tab.min(sessions.tabs.len() - 1);
+        render_terminal_pane(
+            frame,
+            panes[0],
+            &sessions.tabs[primary_idx],
+            term_focused && sessions.active_pane == SplitPane::Primary,
+            "P1",
+            theme,
+        );
+        render_terminal_pane(
+            frame,
+            panes[1],
+            &sessions.tabs[sec_idx],
+            term_focused && sessions.active_pane == SplitPane::Secondary,
+            "P2",
+            theme,
+        );
+    } else {
+        let primary_idx = sessions.active_tab.min(sessions.tabs.len() - 1);
+        render_terminal_pane(
+            frame,
+            chunks[1],
+            &sessions.tabs[primary_idx],
+            term_focused,
+            "Tab",
+            theme,
+        );
+    }
+}
+
+fn render_tab_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    sessions: &SessionManager,
+    theme: &ThemePalette,
+) {
+    let mut spans = Vec::new();
+    let focused_idx = sessions.focused_tab_index();
+    let sec_idx = if sessions.split_mode != SplitMode::Single && sessions.tabs.len() >= 2 {
+        Some(sessions.secondary_tab.min(sessions.tabs.len() - 1))
+    } else {
+        None
+    };
+
+    let insp_style = if sessions.show_inspector {
+        Style::default()
+            .fg(theme.bg)
+            .bg(theme.accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.muted).bg(theme.badge_bg)
+    };
+    spans.push(Span::styled(" 0:详情 ", insp_style));
+    spans.push(Span::styled(" ", Style::default().bg(theme.surface)));
+
+    for (idx, tab) in sessions.tabs.iter().enumerate() {
+        let is_focused = !sessions.show_inspector && focused_idx == Some(idx);
+        let is_visible =
+            !sessions.show_inspector && (sessions.active_tab == idx || sec_idx == Some(idx));
+        let (status_dot, dot_color) = match &tab.status {
+            TabStatus::Active => ("●", theme.green),
+            TabStatus::Exited(0) => ("○", theme.muted),
+            TabStatus::Exited(_) | TabStatus::Error(_) => ("●", theme.red),
+        };
+        let unread_mark = if tab.unread { "*" } else { "" };
+        let tab_bg = if is_focused {
+            theme.accent
+        } else if is_visible {
+            theme.sel_bg
+        } else {
+            theme.badge_bg
+        };
+        let tab_fg = if is_focused {
+            theme.bg
+        } else if is_visible {
+            theme.bold
+        } else {
+            theme.white
+        };
+        spans.push(Span::styled(" ", Style::default().bg(tab_bg)));
+        spans.push(Span::styled(
+            status_dot,
+            Style::default()
+                .fg(if is_focused { theme.bg } else { dot_color })
+                .bg(tab_bg),
+        ));
+        spans.push(Span::styled(
+            format!(" {}: {}{} ", idx + 1, tab.node.name, unread_mark),
+            Style::default()
+                .fg(tab_fg)
+                .bg(tab_bg)
+                .add_modifier(if is_focused {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ));
+        spans.push(Span::styled(" ", Style::default().bg(theme.surface)));
+    }
+
+    if sessions.split_mode != SplitMode::Single && sessions.tabs.len() >= 2 {
+        spans.push(Span::styled(
+            format!(" [{}] ", sessions.split_mode.label()),
+            Style::default().fg(theme.cyan).bg(theme.surface),
+        ));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.surface)),
+        area,
+    );
+}
+
+fn render_terminal_pane(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    tab: &crate::tui::session::SessionTab,
+    focused: bool,
+    pane_tag: &str,
+    theme: &ThemePalette,
+) {
+    let border_color = if focused { theme.accent } else { theme.border };
+    let status_note = match &tab.status {
+        TabStatus::Active => "在线".to_string(),
+        TabStatus::Exited(code) => format!("已退出({code}) · Enter重连 · Ctrl+W关闭"),
+        TabStatus::Error(err) => format!("错误: {err}"),
+    };
+    let title_str = if tab.screen.title.is_empty() {
+        format!(
+            " [{pane_tag}] {} ({}@{}:{}) · {} ",
+            tab.node.name, tab.node.user, tab.node.host, tab.node.port, status_note
+        )
+    } else {
+        format!(
+            " [{pane_tag}] {} — {} · {} ",
+            tab.node.name, tab.screen.title, status_note
+        )
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border_color).bg(theme.bg))
+        .style(Style::default().bg(theme.bg))
+        .title(Span::styled(
+            title_str,
+            Style::default()
+                .fg(if focused { theme.accent } else { theme.muted })
+                .add_modifier(if focused {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    render_term_screen(
+        frame,
+        inner,
+        &tab.screen,
+        focused,
+        theme.white,
+        theme.bg,
+        theme.accent,
+    );
+}
+
 fn render_inspector(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1107,6 +1377,45 @@ fn render_inspector(
 }
 
 fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme: &ThemePalette) {
+    if let Some(sessions) = ctx.sessions {
+        if sessions.focus == WorkspaceFocus::ComposeBar {
+            let active_cnt = sessions
+                .tabs
+                .iter()
+                .filter(|t| t.status == TabStatus::Active)
+                .count();
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(theme.accent).bg(theme.surface))
+                .style(Style::default().bg(theme.surface))
+                .title(Span::styled(
+                    format!(" 命令广播栏 (将发送到 {active_cnt} 个活跃会话) "),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            let mut spans = vec![Span::styled(
+                " ❯ ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )];
+            spans.extend(text_with_cursor_spans(
+                sessions.compose_input.as_str(),
+                sessions.compose_input.clamped_cursor(),
+                Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+                theme.accent,
+                theme.bg,
+            ));
+            spans.push(Span::styled("  │ ", Style::default().fg(theme.border)));
+            spans.extend(keycap_spans("Enter", "广播", theme));
+            spans.extend(keycap_spans("ESC", "退出广播", theme));
+            frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
+            return;
+        }
+    }
+
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -1114,44 +1423,67 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         .style(Style::default().bg(theme.surface));
     let inner = block.inner(area);
 
-    let (selected_dot, dot_color, selected_info) = match ctx.tree_rows.get(ctx.selected_idx) {
-        Some(TreeRow::GroupHeader {
-            group,
-            total,
-            up_count,
-            collapsed,
-        }) => {
-            let icon = if *collapsed { "▸" } else { "▾" };
-            (
-                icon,
-                group_badge_color(group, theme),
-                format!("分组 {group} ({up_count}/{total} 在线)"),
-            )
-        }
-        Some(TreeRow::Node { visible: v, .. }) => {
-            let status = ctx
-                .statuses
-                .get(&v.original_id)
-                .copied()
-                .unwrap_or(ProbeStatus::Checking);
-            let (dot, color) = status_symbol_and_color(status, theme);
-            let jump = v
-                .node
-                .jump
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|j| format!(" ↦ {j}"))
-                .unwrap_or_default();
+    let is_terminal_focus = ctx
+        .sessions
+        .is_some_and(|s| s.focus == WorkspaceFocus::Terminal && s.is_showing_terminal());
+
+    let (selected_dot, dot_color, selected_info) = if is_terminal_focus {
+        if let Some(tab) = ctx.sessions.and_then(|s| s.focused_tab()) {
+            let (dot, color) = match &tab.status {
+                TabStatus::Active => ("●", theme.green),
+                TabStatus::Exited(_) | TabStatus::Error(_) => ("●", theme.red),
+            };
             (
                 dot,
                 color,
                 format!(
-                    "[{}] {} ({}:{}){jump}",
-                    v.node.group, v.node.name, v.node.host, v.node.port
+                    "[终端焦点] {} ({}:{})",
+                    tab.node.name, tab.node.host, tab.node.port
                 ),
             )
+        } else {
+            ("○", theme.muted, "无活跃终端".to_string())
         }
-        None => ("○", theme.muted, "无选中节点".to_string()),
+    } else {
+        match ctx.tree_rows.get(ctx.selected_idx) {
+            Some(TreeRow::GroupHeader {
+                group,
+                total,
+                up_count,
+                collapsed,
+            }) => {
+                let icon = if *collapsed { "▸" } else { "▾" };
+                (
+                    icon,
+                    group_badge_color(group, theme),
+                    format!("分组 {group} ({up_count}/{total} 在线)"),
+                )
+            }
+            Some(TreeRow::Node { visible: v, .. }) => {
+                let status = ctx
+                    .statuses
+                    .get(&v.original_id)
+                    .copied()
+                    .unwrap_or(ProbeStatus::Checking);
+                let (dot, color) = status_symbol_and_color(status, theme);
+                let jump = v
+                    .node
+                    .jump
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|j| format!(" ↦ {j}"))
+                    .unwrap_or_default();
+                (
+                    dot,
+                    color,
+                    format!(
+                        "[{}] {} ({}:{}){jump}",
+                        v.node.group, v.node.name, v.node.host, v.node.port
+                    ),
+                )
+            }
+            None => ("○", theme.muted, "无选中节点".to_string()),
+        }
     };
 
     let mut spans = vec![
@@ -1197,22 +1529,42 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             spans.extend(keycap_spans(key, label, theme));
             cur_w += item_w;
         }
+    } else if is_terminal_focus {
+        let hints = [
+            ("F2/Ctrl+B", "侧边栏"),
+            ("Alt+1-9/←→", "切Tab"),
+            ("F3", "分屏"),
+            ("Alt+P", "切窗格"),
+            ("F6", "广播"),
+            ("Ctrl+W", "关Tab"),
+            ("Alt+0", "详情"),
+        ];
+        let mut cur_w = 0usize;
+        for (idx, (key, label)) in hints.iter().enumerate() {
+            let item_w = UnicodeWidthStr::width(*key) + 2 + UnicodeWidthStr::width(*label) + 2;
+            if idx > 0 && cur_w + item_w > avail {
+                if cur_w + 2 <= avail {
+                    spans.push(Span::styled("…", Style::default().fg(theme.muted)));
+                }
+                break;
+            }
+            spans.extend(keycap_spans(key, label, theme));
+            cur_w += item_w;
+        }
     } else {
         let hints = [
             ("/", "搜索"),
             ("Tab/[]", "分组"),
-            ("Enter/1-9", "连接"),
+            ("Enter", "连接"),
+            ("o", "原生PTY"),
             ("a", "添加"),
             ("e", "编辑"),
             ("c", "克隆"),
             ("d", "删除"),
-            ("p", "预览"),
             ("s", "排序"),
             ("r", "历史"),
             ("F5", "探活"),
             ("t", "主题"),
-            ("x/i", "导出入"),
-            ("u", "撤销"),
             ("h", "帮助"),
             ("q", "退出"),
         ];
@@ -1391,8 +1743,8 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             theme,
         ),
         help_row(
-            "Enter / 1-9",
-            "连接节点",
+            "Enter / o / 1-9",
+            "Tab连接/原生/直连",
             "/ / Ctrl+F",
             "搜索 (#tag/@分组)",
             theme,
@@ -1405,8 +1757,22 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             theme,
         ),
         help_row(
-            "\\ / Ctrl+B",
-            "显隐侧边栏",
+            "\\ / F2 / Ctrl+B",
+            "侧边栏 ↔ 终端焦点",
+            "Alt+1-9 / ←→",
+            "切换会话标签页",
+            theme,
+        ),
+        help_row(
+            "F3 / Alt+P",
+            "分屏模式 / 切窗格",
+            "F6 / Ctrl+W",
+            "命令广播 / 关Tab",
+            theme,
+        ),
+        help_row(
+            "Alt+0 / F4",
+            "详情页 / 原生PTY",
             "ESC / Ctrl+C",
             "退出删除/清过滤",
             theme,
