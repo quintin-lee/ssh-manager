@@ -5,34 +5,34 @@ load test_helper
 @test "sshm --version exits 0" {
     local expected
     expected="SSH Manager v$(cat "${TEST_DIR}/../VERSION")"
-    run bash "${TEST_DIR}/../bin/sshm.sh" --version
+    run "${SSHM_BIN}" --version
     [[ "$status" -eq 0 ]]
     [[ "$output" == "$expected" ]]
 }
 
 @test "sshm --help exits 0" {
-    run bash "${TEST_DIR}/../bin/sshm.sh" --help
+    run "${SSHM_BIN}" --help
     [[ "$status" -eq 0 ]]
     [[ "$output" == *"SSH Manager"* ]]
 }
 
 @test "sshm -h exits 0" {
-    run bash "${TEST_DIR}/../bin/sshm.sh" -h
+    run "${SSHM_BIN}" -h
     [[ "$status" -eq 0 ]]
 }
 
 @test "sshm -v exits 0" {
-    run bash "${TEST_DIR}/../bin/sshm.sh" -v
+    run "${SSHM_BIN}" -v
     [[ "$status" -eq 0 ]]
 }
 
 @test "sshm --unknown exits 1" {
-    run bash "${TEST_DIR}/../bin/sshm.sh" --unknown
+    run "${SSHM_BIN}" --unknown
     [[ "$status" -eq 1 ]]
 }
 
 @test "sshm --config without value exits 1" {
-    run bash "${TEST_DIR}/../bin/sshm.sh" --config
+    run "${SSHM_BIN}" --config
     [[ "$status" -eq 1 ]]
 }
 
@@ -40,7 +40,7 @@ load test_helper
     local config_file
     config_file="$(load_test_fixture sample_config.yaml)"
 
-    run bash "${TEST_DIR}/../bin/sshm.sh" --config "$config_file" --version
+    run "${SSHM_BIN}" --config "$config_file" --version
     [[ "$status" -eq 0 ]]
 }
 
@@ -48,7 +48,7 @@ load test_helper
     local config_file
     config_file="$(load_test_fixture sample_config.yaml)"
 
-    run bash "${TEST_DIR}/../bin/sshm.sh" --config "$config_file" --format json --list
+    run "${SSHM_BIN}" --config "$config_file" --format json --list
     [[ "$status" -eq 0 ]]
     [[ "$output" == *'"name":"server1"'* ]]
 }
@@ -57,7 +57,7 @@ load test_helper
     local config_file
     config_file="$(load_test_fixture sample_config.yaml)"
 
-    run bash "${TEST_DIR}/../bin/sshm.sh" --config "$config_file" --list --format xml
+    run "${SSHM_BIN}" --config "$config_file" --list --format xml
     [[ "$status" -eq 1 ]]
 }
 
@@ -88,14 +88,17 @@ Host existing
 Host fresh
     hostname 10.0.0.2
 EOF
-    run bash "${TEST_DIR}/../bin/sshm.sh" --config "$cfg" --import-ssh-config "$ssh_cfg"
+    run "${SSHM_BIN}" --config "$cfg" --import-ssh-config "$ssh_cfg"
     [[ "$status" -eq 0 ]]
-    source "${TEST_DIR}/../bin/sshm.sh"
-    get_all_nodes "$cfg"
-    [[ ${#NODES_ARRAY[@]} -eq 2 ]]
-    read_node_info "$cfg" 2
-    [[ "$NODE_NAME" == "fresh" ]]
-    [[ "$NODE_USER" == "ops" ]]
-    [[ "$NODE_PORT" == "2200" ]]
+
+    run "${SSHM_BIN}" --config "$cfg" --list --format json
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *'"name":"existing"'* ]]
+    [[ "$output" == *'"name":"fresh"'* ]]
+    [[ "$output" == *'"port":2200'* ]]
+
+    run "${SSHM_BIN}" --config "$cfg" --export-ssh-config
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"User ops"* ]]
     rm -rf "$work"
 }

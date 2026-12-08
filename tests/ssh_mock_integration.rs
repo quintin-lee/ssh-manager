@@ -1,0 +1,659 @@
+use async_trait::async_trait;
+use russh::server::{self, Auth, Msg, Server as _, Session};
+use russh::{Channel, ChannelId};
+use ssh_key::private::Ed25519Keypair;
+use ssh_key::{PrivateKey, PublicKey};
+use ssh_manager::config::model::{AuthType, ConfigFile, Node};
+use ssh_manager::error::AppError;
+use ssh_manager::ssh::{connect_node_with_options, ConnectOptions, InteractionPrompt, SessionIo};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::fs;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+#[derive(Clone)]
+enum MockAuthMode {
+    Password(String),
+    PublicKey(PublicKey),
+    KeyboardInteractive2FA {
+        expected_pass: String,
+        expected_otp: String,
+    },
+}
+
+#[derive(Clone)]
+struct MockSshServer {
+    auth_mode: MockAuthMode,
+    allow_direct_tcpip: bool,
+    kbi_stage: Arc<Mutex<HashMap<usize, u8>>>,
+    next_id: Arc<Mutex<usize>>,
+}
+
+impl MockSshServer {
+    fn new(auth_mode: MockAuthMode, allow_direct_tcpip: bool) -> Self {
+        Self {
+            auth_mode,
+            allow_direct_tcpip,
+            kbi_stage: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(Mutex::new(1)),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MockServerHandler {
+    id: usize,
+    auth_mode: MockAuthMode,
+    allow_direct_tcpip: bool,
+    kbi_stage: Arc<Mutex<HashMap<usize, u8>>>,
+    session_channels: Arc<Mutex<std::collections::HashSet<ChannelId>>>,
+}
+
+impl server::Server for MockSshServer {
+    type Handler = MockServerHandler;
+
+    fn new_client(&mut self, _peer: Option<SocketAddr>) -> Self::Handler {
+        let mut guard = self.next_id.lock().unwrap();
+        let id = *guard;
+        *guard += 1;
+        MockServerHandler {
+            id,
+            auth_mode: self.auth_mode.clone(),
+            allow_direct_tcpip: self.allow_direct_tcpip,
+            kbi_stage: Arc::clone(&self.kbi_stage),
+            session_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        }
+    }
+}
+
+#[async_trait]
+impl server::Handler for MockServerHandler {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+        match &self.auth_mode {
+            MockAuthMode::Password(expected) if password == expected => Ok(Auth::Accept),
+            _ => Ok(Auth::Reject {
+                proceed_with_methods: None,
+            }),
+        }
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        public_key: &PublicKey,
+    ) -> Result<Auth, Self::Error> {
+        match &self.auth_mode {
+            MockAuthMode::PublicKey(expected) if expected == public_key => Ok(Auth::Accept),
+            _ => Ok(Auth::Reject {
+                proceed_with_methods: None,
+            }),
+        }
+    }
+
+    async fn auth_keyboard_interactive(
+        &mut self,
+        _user: &str,
+        _submethods: &str,
+        response: Option<server::Response<'async_trait>>,
+    ) -> Result<Auth, Self::Error> {
+        let MockAuthMode::KeyboardInteractive2FA {
+            expected_pass,
+            expected_otp,
+        } = &self.auth_mode
+        else {
+            return Ok(Auth::Reject {
+                proceed_with_methods: None,
+            });
+        };
+
+        let stage = *self.kbi_stage.lock().unwrap().get(&self.id).unwrap_or(&0);
+        match (stage, response) {
+            (0, None) => {
+                self.kbi_stage.lock().unwrap().insert(self.id, 1);
+                Ok(Auth::Partial {
+                    name: Cow::Borrowed("Auth"),
+                    instructions: Cow::Borrowed(""),
+                    prompts: Cow::Owned(vec![(Cow::Borrowed("Password: "), false)]),
+                })
+            }
+            (1, Some(mut resp)) => {
+                let first = resp.next().unwrap_or_default();
+                if first.as_ref() != expected_pass.as_bytes() {
+                    return Ok(Auth::Reject {
+                        proceed_with_methods: None,
+                    });
+                }
+                self.kbi_stage.lock().unwrap().insert(self.id, 2);
+                Ok(Auth::Partial {
+                    name: Cow::Borrowed("2FA"),
+                    instructions: Cow::Borrowed("Enter OTP"),
+                    prompts: Cow::Owned(vec![(Cow::Borrowed("Verification code: "), true)]),
+                })
+            }
+            (2, Some(mut resp)) => {
+                let otp = resp.next().unwrap_or_default();
+                if otp.as_ref() == expected_otp.as_bytes() {
+                    Ok(Auth::Accept)
+                } else {
+                    Ok(Auth::Reject {
+                        proceed_with_methods: None,
+                    })
+                }
+            }
+            _ => Ok(Auth::Reject {
+                proceed_with_methods: None,
+            }),
+        }
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        self.session_channels.lock().unwrap().insert(channel.id());
+        Ok(true)
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if !self.session_channels.lock().unwrap().contains(&channel) {
+            return Ok(());
+        }
+        if data == b"exit\n" || data == b"exit" || data.ends_with(b"exit\n") {
+            let prefix = data.strip_suffix(b"exit\n").unwrap_or(&[]);
+            if !prefix.is_empty() {
+                let mut reply = b"ECHO:".to_vec();
+                reply.extend_from_slice(prefix);
+                session.data(channel, reply.into())?;
+            }
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        } else {
+            let mut reply = b"ECHO:".to_vec();
+            reply.extend_from_slice(data);
+            session.data(channel, reply.into())?;
+        }
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if !self.allow_direct_tcpip {
+            return Ok(false);
+        }
+        let target_addr = format!("{host_to_connect}:{port_to_connect}");
+        let Ok(mut tcp) = tokio::net::TcpStream::connect(&target_addr).await else {
+            return Ok(false);
+        };
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+        });
+        Ok(true)
+    }
+}
+
+async fn spawn_mock_server(seed: u8, mode: MockAuthMode, allow_tcpip: bool) -> SocketAddr {
+    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
+    let cfg = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        auth_rejection_time: Duration::from_millis(50),
+        auth_rejection_time_initial: Some(Duration::from_millis(0)),
+        keys: vec![key],
+        ..Default::default()
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut srv = MockSshServer::new(mode, allow_tcpip);
+    tokio::spawn(async move {
+        let _ = srv.run_on_socket(cfg, &listener).await;
+    });
+    addr
+}
+
+struct ScriptedPrompter {
+    answer: String,
+    calls: Mutex<Vec<String>>,
+}
+
+impl ScriptedPrompter {
+    fn new(answer: &str) -> Self {
+        Self {
+            answer: answer.to_string(),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl InteractionPrompt for ScriptedPrompter {
+    fn prompt_secret(&self, prompt: &str) -> Result<String, AppError> {
+        self.calls.lock().unwrap().push(prompt.to_string());
+        Ok(self.answer.clone())
+    }
+
+    fn prompt_text(&self, prompt: &str) -> Result<String, AppError> {
+        self.calls.lock().unwrap().push(prompt.to_string());
+        Ok(self.answer.clone())
+    }
+}
+
+fn make_node(name: &str, addr: SocketAddr, auth_type: AuthType, pass: &str) -> Node {
+    Node {
+        name: name.to_string(),
+        group: "Test".to_string(),
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        user: "alice".to_string(),
+        auth_type,
+        pass: pass.to_string(),
+        keypath: String::new(),
+        tags: String::new(),
+        jump: None,
+        probe: None,
+    }
+}
+
+fn piped_io(input: &[u8]) -> (SessionIo, Arc<Mutex<Vec<u8>>>) {
+    let (mut in_w, in_r) = tokio::io::duplex(4096);
+    let bytes = input.to_vec();
+    tokio::spawn(async move {
+        let _ = in_w.write_all(&bytes).await;
+        let _ = in_w.shutdown().await;
+    });
+    let (out_w, mut out_r) = tokio::io::duplex(4096);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured);
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1024];
+        while let Ok(n) = out_r.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            cap_clone.lock().unwrap().extend_from_slice(&buf[..n]);
+        }
+    });
+    (
+        SessionIo::Piped {
+            stdin: Box::new(in_r),
+            stdout: Box::new(out_w),
+            cols: 80,
+            rows: 24,
+        },
+        captured,
+    )
+}
+
+#[tokio::test]
+async fn test_password_auth_with_special_chars_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let pw = r#"p$ss[1]"2\"#;
+    let addr = spawn_mock_server(1, MockAuthMode::Password(pw.to_string()), false).await;
+
+    let node = make_node("srv", addr, AuthType::Pass, pw);
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let (io, out) = piped_io(b"hello\nexit\n");
+    let code = connect_node_with_options(
+        &cfg,
+        &node,
+        &known,
+        &ScriptedPrompter::new(""),
+        io,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let text = String::from_utf8_lossy(&out.lock().unwrap()).to_string();
+    assert!(text.contains("ECHO:hello"));
+}
+
+#[tokio::test]
+async fn test_wrong_password_returns_exit_code_2() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let addr = spawn_mock_server(2, MockAuthMode::Password("good".to_string()), false).await;
+
+    let node = make_node("srv", addr, AuthType::Pass, "bad");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let (io, _) = piped_io(b"");
+    let err = connect_node_with_options(
+        &cfg,
+        &node,
+        &known,
+        &ScriptedPrompter::new(""),
+        io,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.exit_code(), 2);
+}
+
+#[tokio::test]
+async fn test_public_key_with_passphrase_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let key_path = tmp.path().join("id_ed25519");
+
+    let client_key = PrivateKey::from(Ed25519Keypair::from_seed(&[9u8; 32]));
+    let pubkey = client_key.public_key().clone();
+    let encrypted = client_key
+        .encrypt(&mut ssh_key::rand_core::OsRng, "my-phrase")
+        .unwrap();
+    fs::write(
+        &key_path,
+        encrypted.to_openssh(ssh_key::LineEnding::LF).unwrap(),
+    )
+    .unwrap();
+
+    let addr = spawn_mock_server(3, MockAuthMode::PublicKey(pubkey), false).await;
+    let mut node = make_node("srv-key", addr, AuthType::Key, "my-phrase");
+    node.keypath = key_path.to_str().unwrap().to_string();
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let (io, out) = piped_io(b"keyok\nexit\n");
+    let code = connect_node_with_options(
+        &cfg,
+        &node,
+        &known,
+        &ScriptedPrompter::new(""),
+        io,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("ECHO:keyok"));
+}
+
+#[tokio::test]
+async fn test_keyboard_interactive_and_2fa_prompt_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let addr = spawn_mock_server(
+        4,
+        MockAuthMode::KeyboardInteractive2FA {
+            expected_pass: "first-pw".to_string(),
+            expected_otp: "654321".to_string(),
+        },
+        false,
+    )
+    .await;
+
+    let node = make_node("srv-2fa", addr, AuthType::Pass, "first-pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("654321");
+    let (io, out) = piped_io(b"otp\nexit\n");
+    let code = tokio::time::timeout(
+        Duration::from_secs(3),
+        connect_node_with_options(
+            &cfg,
+            &node,
+            &known,
+            &prompter,
+            io,
+            ConnectOptions::default(),
+        ),
+    )
+    .await
+    .expect("2FA test timed out")
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(prompter.calls.lock().unwrap().len(), 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("ECHO:otp"));
+}
+
+#[tokio::test]
+async fn test_known_hosts_accept_new_and_mismatch_returns_5() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let addr = spawn_mock_server(5, MockAuthMode::Password("pw".to_string()), false).await;
+    let node = make_node("srv-kh", addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let (io1, _) = piped_io(b"exit\n");
+    let code = connect_node_with_options(
+        &cfg,
+        &node,
+        &known,
+        &ScriptedPrompter::new(""),
+        io1,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    let recorded_before = fs::read_to_string(&known).unwrap();
+    assert!(!recorded_before.trim().is_empty());
+
+    // Start a second server with a different host key at the exact same known_hosts entry
+    let addr2 = spawn_mock_server(6, MockAuthMode::Password("pw".to_string()), false).await;
+    // Rewrite known_hosts port from addr.port() to addr2.port() to simulate key mismatch at same host:port
+    let rewritten = recorded_before.replace(&addr.port().to_string(), &addr2.port().to_string());
+    fs::write(&known, &rewritten).unwrap();
+
+    let node2 = make_node("srv-kh", addr2, AuthType::Pass, "pw");
+    let cfg2 = ConfigFile {
+        nodes: vec![node2.clone()],
+    };
+    let (io2, _) = piped_io(b"");
+    let err = connect_node_with_options(
+        &cfg2,
+        &node2,
+        &known,
+        &ScriptedPrompter::new(""),
+        io2,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.exit_code(), 5);
+    assert_eq!(fs::read_to_string(&known).unwrap(), rewritten);
+}
+
+#[tokio::test]
+async fn test_jump_host_direct_tcpip_forwarding() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let bastion_addr =
+        spawn_mock_server(7, MockAuthMode::Password("jump-pw".to_string()), true).await;
+    let target_addr =
+        spawn_mock_server(8, MockAuthMode::Password("app-pw".to_string()), false).await;
+
+    let bastion = make_node("bastion", bastion_addr, AuthType::Pass, "jump-pw");
+    let mut target = make_node("app", target_addr, AuthType::Pass, "app-pw");
+    target.jump = Some("bastion".to_string());
+
+    let cfg = ConfigFile {
+        nodes: vec![bastion, target.clone()],
+    };
+    let (io, out) = piped_io(b"viajump\nexit\n");
+    let code = connect_node_with_options(
+        &cfg,
+        &target,
+        &known,
+        &ScriptedPrompter::new(""),
+        io,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("ECHO:viajump"));
+}
+
+#[tokio::test]
+async fn test_connection_refused_returns_3_and_timeout_returns_1() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    // Bind then drop immediately to guarantee an unused refused port
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refused_addr = l.local_addr().unwrap();
+    drop(l);
+
+    let refused_node = make_node("refused", refused_addr, AuthType::Pass, "pw");
+    let cfg1 = ConfigFile {
+        nodes: vec![refused_node.clone()],
+    };
+    let (io1, _) = piped_io(b"");
+    let err_refused = connect_node_with_options(
+        &cfg1,
+        &refused_node,
+        &known,
+        &ScriptedPrompter::new(""),
+        io1,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_refused.exit_code(), 3);
+
+    // Silent listener that accepts TCP but never sends SSH banner -> triggers connect timeout
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let _accept_task = tokio::spawn(async move {
+        let (_sock, _) = silent.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+
+    let timeout_node = make_node("slow", silent_addr, AuthType::Pass, "pw");
+    let cfg2 = ConfigFile {
+        nodes: vec![timeout_node.clone()],
+    };
+    let (io2, _) = piped_io(b"");
+    let err_timeout = connect_node_with_options(
+        &cfg2,
+        &timeout_node,
+        &known,
+        &ScriptedPrompter::new(""),
+        io2,
+        ConnectOptions {
+            connect_timeout: Duration::from_millis(150),
+            keepalive_interval: Some(Duration::from_secs(30)),
+            keepalive_max: 2,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_timeout.exit_code(), 1);
+}
+
+#[tokio::test]
+async fn test_auth_error_mappings_and_inline_jump_password_fallback() {
+    assert_eq!(AppError::Ssh(russh::Error::NoAuthMethod).exit_code(), 2);
+
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let bastion_addr =
+        spawn_mock_server(11, MockAuthMode::Password("bastion-pw".to_string()), true).await;
+    let target_addr =
+        spawn_mock_server(12, MockAuthMode::Password("app-pw".to_string()), false).await;
+
+    let mut target = make_node("app", target_addr, AuthType::Pass, "app-pw");
+    target.jump = Some(format!(
+        "alice@{}:{}",
+        bastion_addr.ip(),
+        bastion_addr.port()
+    ));
+
+    let cfg = ConfigFile {
+        nodes: vec![target.clone()],
+    };
+    let (io, out) = piped_io(b"inline\nexit\n");
+    let prompter = ScriptedPrompter::new("bastion-pw");
+    let code = connect_node_with_options(
+        &cfg,
+        &target,
+        &known,
+        &prompter,
+        io,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(prompter.calls.lock().unwrap().len(), 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("ECHO:inline"));
+}
+
+#[tokio::test]
+async fn test_nonblocking_fd_reader_cancels_cleanly_without_orphan_thread() {
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    let (a, b) = UnixStream::pair().unwrap();
+    let fd = a.as_raw_fd();
+    let mut reader = ssh_manager::ssh::pty::AsyncFdReader::new(fd).unwrap();
+    let mut buf = [0u8; 16];
+    let fut = tokio::io::AsyncReadExt::read(&mut reader, &mut buf);
+    let timed = tokio::time::timeout(Duration::from_millis(40), fut).await;
+    assert!(timed.is_err());
+    drop(reader);
+    // Original fd blocking flag must be restored on Drop
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert_eq!(flags & libc::O_NONBLOCK, 0);
+    drop(a);
+    drop(b);
+}

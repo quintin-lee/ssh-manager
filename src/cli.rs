@@ -1,0 +1,75 @@
+use crate::error::VERSION;
+use clap::{Parser, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "sshm", disable_help_flag = true, disable_version_flag = true)]
+pub struct CliArgs {
+    #[arg(short = 'h', long = "help")]
+    pub help: bool,
+
+    #[arg(short = 'v', long = "version")]
+    pub version: bool,
+
+    #[arg(long = "config", value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
+    #[arg(long = "validate")]
+    pub validate: bool,
+
+    #[arg(
+        long = "import-ssh-config",
+        value_name = "FILE",
+        num_args = 0..=1,
+        default_missing_value = ""
+    )]
+    pub import_ssh_config: Option<String>,
+
+    #[arg(long = "export-ssh-config")]
+    pub export_ssh_config: bool,
+
+    #[arg(long = "list")]
+    pub list: bool,
+
+    #[arg(long = "format", value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+
+    #[arg(value_name = "KEYWORD")]
+    pub keyword: Option<String>,
+}
+
+pub fn print_help() {
+    println!(
+        "\
+SSH Manager v{VERSION} - SSH connection management tool
+
+Usage:
+  sshm [keyword]        Search & connect directly
+  sshm                  Interactive mode (arrow keys, real-time filter)
+
+Options:
+  --help, -h            Show this help message
+  --version, -v         Show version information
+  --config <path>       Use specified config file
+  --validate            Validate config file syntax
+  --import-ssh-config f Import Host entries from SSH config
+  --export-ssh-config   Export nodes to SSH config format
+  --list                List nodes (use --format json for machine-readable output)
+  --format <fmt>        Output format: text (default), json
+
+Interactive keys:
+  ↑↓ / g G Navigate   Enter / 1-9 Connect   type Filter (ESC clear)
+  a Add    e Edit     d Delete   u Undo     p Preview
+  s Sort   r Recent   t Theme    x Export   i Import
+  h Help   q Quit
+
+Environment:
+  SSH_MANAGER_CONFIG    Path to config file"
+    );
+}

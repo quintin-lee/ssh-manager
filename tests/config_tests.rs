@@ -1,0 +1,240 @@
+use ssh_manager::config::model::{
+    parse_config_str, validate_config, validate_config_str, AuthType, ConfigFile, EffectiveProbe,
+    ProbeMode,
+};
+use ssh_manager::config::secret::{expand_tilde, resolve_password, SecretResult};
+use ssh_manager::config::{
+    backup_config, enforce_permissions_600, init_config_with_etc, resolve_existing_config_with_etc,
+};
+use ssh_manager::error::AppError;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+#[test]
+fn test_config_priority_chain() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("cwd");
+    let etc = tmp.path().join("etc/ssh-manager/config.yaml");
+    let user_cfg = home.join(".config/ssh-manager/config.yaml");
+    let cwd_cfg = cwd.join("config.yaml");
+    let env_cfg = tmp.path().join("env.yaml");
+    let cli_cfg = tmp.path().join("cli.yaml");
+
+    for p in [&etc, &user_cfg, &cwd_cfg, &env_cfg, &cli_cfg] {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "nodes:\n").unwrap();
+    }
+
+    assert_eq!(
+        resolve_existing_config_with_etc(
+            Some(&cli_cfg),
+            Some(env_cfg.to_str().unwrap()),
+            &home,
+            &cwd,
+            &etc
+        ),
+        Some(cli_cfg.clone())
+    );
+    assert_eq!(
+        resolve_existing_config_with_etc(None, Some(env_cfg.to_str().unwrap()), &home, &cwd, &etc),
+        Some(env_cfg.clone())
+    );
+    assert_eq!(
+        resolve_existing_config_with_etc(None, None, &home, &cwd, &etc),
+        Some(user_cfg.clone())
+    );
+
+    fs::remove_file(&user_cfg).unwrap();
+    assert_eq!(
+        resolve_existing_config_with_etc(None, None, &home, &cwd, &etc),
+        Some(etc.clone())
+    );
+
+    fs::remove_file(&etc).unwrap();
+    assert_eq!(
+        resolve_existing_config_with_etc(None, None, &home, &cwd, &etc),
+        Some(cwd_cfg.clone())
+    );
+
+    fs::remove_file(&cwd_cfg).unwrap();
+    assert_eq!(
+        resolve_existing_config_with_etc(None, None, &home, &cwd, &etc),
+        None
+    );
+}
+
+#[test]
+fn test_validate_does_not_create_missing_file_and_init_creates_with_600() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("cwd");
+    let etc = tmp.path().join("etc/ssh-manager/config.yaml");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+
+    assert_eq!(
+        resolve_existing_config_with_etc(None, None, &home, &cwd, &etc),
+        None
+    );
+    let expected_default = home.join(".config/ssh-manager/config.yaml");
+    assert!(!expected_default.exists());
+
+    let resolved = init_config_with_etc(None, None, &home, &cwd, &etc).unwrap();
+    assert_eq!(resolved.path, expected_default);
+    assert!(resolved.path.exists());
+    let mode = fs::metadata(&resolved.path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(fs::read_to_string(&resolved.path).unwrap(), "nodes:\n");
+}
+
+#[test]
+fn test_init_copies_etc_config_to_user_dir() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("cwd");
+    let etc = tmp.path().join("etc/ssh-manager/config.yaml");
+    fs::create_dir_all(etc.parent().unwrap()).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(
+        &etc,
+        "nodes:\n  - name: demo\n    host: 10.0.0.1\n    user: ops\n",
+    )
+    .unwrap();
+
+    let resolved = init_config_with_etc(None, None, &home, &cwd, &etc).unwrap();
+    let user_cfg = home.join(".config/ssh-manager/config.yaml");
+    assert_eq!(resolved.path, user_cfg);
+    assert!(!resolved.read_only);
+    assert!(fs::read_to_string(&user_cfg).unwrap().contains("demo"));
+    let mode = fs::metadata(&user_cfg).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn test_parse_legacy_omitted_fields_and_null_nodes() {
+    let empty_cfg = parse_config_str("").unwrap();
+    assert!(empty_cfg.nodes.is_empty());
+
+    let null_nodes = parse_config_str("nodes:\n").unwrap();
+    assert!(null_nodes.nodes.is_empty());
+    assert!(validate_config_str("nodes:\n").is_ok());
+
+    let missing_hdr = validate_config_str("something: else\n");
+    assert!(matches!(missing_hdr, Err(AppError::MissingNodesHeader)));
+
+    let minimal_yaml = r#"
+nodes:
+  - name: legacy
+    host: 192.168.1.10
+    keypath: /nonexistent/path/id_rsa
+    pass: "(env:UNSET_VAR_FOR_TEST)"
+"#;
+    let parsed: ConfigFile = parse_config_str(minimal_yaml).unwrap();
+    assert_eq!(parsed.nodes.len(), 1);
+    let n = &parsed.nodes[0];
+    assert_eq!(n.group, "Default");
+    assert_eq!(n.port, 22);
+    assert_eq!(n.user, "root");
+    assert_eq!(n.auth_type, AuthType::Pass);
+    assert_eq!(n.tags, "");
+    assert_eq!(
+        ProbeMode::effective_for(n.probe, n.jump.is_some()),
+        EffectiveProbe::TcpTarget
+    );
+    assert_eq!(
+        ProbeMode::effective_for(Some(ProbeMode::Icmp), false),
+        EffectiveProbe::TcpTarget
+    );
+    assert_eq!(
+        ProbeMode::effective_for(None, true),
+        EffectiveProbe::TcpFirstJump
+    );
+    assert!(validate_config(&parsed).is_ok());
+}
+
+#[test]
+fn test_invalid_port_and_type_rejected() {
+    let zero_port = "nodes:\n  - name: a\n    host: 127.0.0.1\n    port: 0\n";
+    let cfg = parse_config_str(zero_port).unwrap();
+    assert!(validate_config(&cfg).is_err());
+
+    let big_port = "nodes:\n  - name: a\n    host: 127.0.0.1\n    port: 70000\n";
+    assert!(parse_config_str(big_port).is_err());
+
+    let bad_type = "nodes:\n  - name: a\n    host: 127.0.0.1\n    type: token\n";
+    assert!(parse_config_str(bad_type).is_err());
+}
+
+#[test]
+fn test_backup_rotates_to_max_5() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = tmp.path().join("config.yaml");
+    fs::write(&cfg, "nodes:\n").unwrap();
+    enforce_permissions_600(&cfg).unwrap();
+
+    for i in 1..=7 {
+        fs::write(
+            &cfg,
+            format!("nodes:\n  - name: n{i}\n    host: 1.1.1.{i}\n"),
+        )
+        .unwrap();
+        backup_config(&cfg).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let baks: Vec<PathBuf> = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.starts_with("config.yaml.bak."))
+                .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(baks.len(), 5);
+    for bak in baks {
+        let mode = fs::metadata(&bak).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn test_resolve_password_env_variants_and_tilde() {
+    let lookup = |k: &str| match k {
+        "MY_PASS" => Some("s3cr3t!".to_string()),
+        _ => None,
+    };
+
+    assert_eq!(
+        resolve_password("(env:MY_PASS)", lookup),
+        SecretResult::Resolved("s3cr3t!".to_string())
+    );
+    assert_eq!(
+        resolve_password("${MY_PASS}", lookup),
+        SecretResult::Resolved("s3cr3t!".to_string())
+    );
+    assert_eq!(
+        resolve_password("literal-pw", lookup),
+        SecretResult::Resolved("literal-pw".to_string())
+    );
+    assert_eq!(
+        resolve_password("(env:MISSING_VAR)", lookup),
+        SecretResult::MissingEnv("MISSING_VAR".to_string())
+    );
+
+    let home = PathBuf::from("/home/alice");
+    assert_eq!(expand_tilde("~", &home), PathBuf::from("/home/alice"));
+    assert_eq!(
+        expand_tilde("~/.ssh/id_ed25519", &home),
+        PathBuf::from("/home/alice/.ssh/id_ed25519")
+    );
+    assert_eq!(
+        expand_tilde("/etc/ssh/key", &home),
+        PathBuf::from("/etc/ssh/key")
+    );
+}

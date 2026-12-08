@@ -4,7 +4,13 @@ load test_helper
 
 setup() {
     TEST_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)"
-    SSH_MANAGER_SCRIPT="${TEST_DIR}/../bin/sshm.sh"
+    if [[ -n "${SSHM_BIN:-}" && -x "${SSHM_BIN}" ]]; then
+        :
+    elif [[ -x "${TEST_DIR}/../target/release/sshm" ]]; then
+        SSHM_BIN="${TEST_DIR}/../target/release/sshm"
+    else
+        SSHM_BIN="${TEST_DIR}/../target/debug/sshm"
+    fi
     WORK_DIR="${BATS_TMPDIR}/sshm-test-$$"
     mkdir -p "$WORK_DIR"
 }
@@ -21,11 +27,8 @@ nodes:
     host: 127.0.0.1
     user: root
 EOF
-
-    grep -q "^nodes:" "$config"
-    grep -q "name:" "$config"
-    grep -q "host:" "$config"
-    grep -q "user:" "$config"
+    run "${SSHM_BIN}" --config "$config" --validate
+    [[ "$status" -eq 0 ]]
 }
 
 @test "empty nodes section is still valid config" {
@@ -33,8 +36,8 @@ EOF
     cat > "$config" << 'EOF'
 nodes:
 EOF
-
-    grep -q "^nodes:" "$config"
+    run "${SSHM_BIN}" --config "$config" --validate
+    [[ "$status" -eq 0 ]]
 }
 
 @test "missing nodes header is invalid" {
@@ -43,12 +46,8 @@ EOF
   - name: test
     host: 127.0.0.1
 EOF
-
-    if grep -q "^nodes:" "$config"; then
-        false
-    else
-        true
-    fi
+    run "${SSHM_BIN}" --config "$config" --validate
+    [[ "$status" -eq 1 ]]
 }
 
 @test "config with trailing whitespace parses correctly" {
@@ -64,55 +63,45 @@ nodes:
     pass: "secret"   
     keypath: ""   
 EOF
-
-    grep -q "name: test" "$config"
-    grep -q "host: 127.0.0.1" "$config"
+    run "${SSHM_BIN}" --config "$config" --validate
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"1 个节点"* ]]
 }
 
-@test "port validation rejects non-numeric values" {
-    local port="abc"
-    if [[ "$port" =~ ^[0-9]+$ ]]; then
-        false
-    else
-        true
-    fi
+@test "port validation rejects invalid values" {
+    local cfg_zero="${WORK_DIR}/zero_port.yaml"
+    cat > "$cfg_zero" << 'EOF'
+nodes:
+  - name: test
+    host: 127.0.0.1
+    port: 0
+EOF
+    run "${SSHM_BIN}" --config "$cfg_zero" --validate
+    [[ "$status" -eq 1 ]]
+
+    local cfg_big="${WORK_DIR}/big_port.yaml"
+    cat > "$cfg_big" << 'EOF'
+nodes:
+  - name: test
+    host: 127.0.0.1
+    port: 99999
+EOF
+    run "${SSHM_BIN}" --config "$cfg_big" --validate
+    [[ "$status" -eq 1 ]]
 }
 
-@test "port validation rejects out-of-range values" {
-    local port=99999
-    if [[ "$port" -ge 1 && "$port" -le 65535 ]]; then
-        false
-    else
-        true
-    fi
-}
+@test "list returns empty JSON array for empty or header-only config" {
+    local empty_cfg="${WORK_DIR}/empty.yaml"
+    echo "" > "$empty_cfg"
+    run "${SSHM_BIN}" --config "$empty_cfg" --list --format json
+    [[ "$status" -eq 0 ]]
+    [[ "$output" != *'"id":'* ]]
 
-@test "port validation accepts valid port" {
-    local port=2222
-    [[ "$port" -ge 1 && "$port" -le 65535 ]]
-}
-
-@test "get_all_nodes returns 0 nodes for empty config" {
-    local config="${WORK_DIR}/empty.yaml"
-    echo "" > "$config"
-    source "${TEST_DIR}/../lib/yaml_parser.sh"
-    get_all_nodes "$config"
-    [[ ${#NODES_ARRAY[@]} -eq 0 ]]
-}
-
-@test "get_all_nodes returns 0 nodes for config with only nodes header" {
-    local config="${WORK_DIR}/only_header.yaml"
-    echo "nodes:" > "$config"
-    source "${TEST_DIR}/../lib/yaml_parser.sh"
-    get_all_nodes "$config"
-    [[ ${#NODES_ARRAY[@]} -eq 0 ]]
-}
-
-@test "get_all_nodes returns 0 nodes for missing file" {
-    local config="${WORK_DIR}/nonexistent.yaml"
-    source "${TEST_DIR}/../lib/yaml_parser.sh"
-    get_all_nodes "$config"
-    [[ ${#NODES_ARRAY[@]} -eq 0 ]]
+    local hdr_cfg="${WORK_DIR}/only_header.yaml"
+    echo "nodes:" > "$hdr_cfg"
+    run "${SSHM_BIN}" --config "$hdr_cfg" --list --format json
+    [[ "$status" -eq 0 ]]
+    [[ "$output" != *'"id":'* ]]
 }
 
 @test "sshm --validate exits 0 for valid config" {
@@ -123,23 +112,23 @@ nodes:
     host: 127.0.0.1
     user: root
 EOF
-    run bash -c "SSH_MANAGER_CONFIG='${config}' '${SSH_MANAGER_SCRIPT}' --validate"
+    run env SSH_MANAGER_CONFIG="${config}" "${SSHM_BIN}" --validate
     [[ "$status" -eq 0 ]]
     [[ "$output" =~ "配置有效" ]]
 }
 
 @test "sshm --validate exits 1 for missing file" {
     local config="${WORK_DIR}/missing.yaml"
-    run bash -c "SSH_MANAGER_CONFIG='${config}' '${SSH_MANAGER_SCRIPT}' --validate"
+    run env SSH_MANAGER_CONFIG="${config}" "${SSHM_BIN}" --validate
     [[ "$status" -eq 1 ]]
     [[ "$output" =~ "配置文件不存在" ]]
+    [[ ! -f "$config" ]]
 }
 
 @test "sshm --validate exits 1 for config missing nodes header" {
     local config="${WORK_DIR}/no_header.yaml"
     echo "something: else" > "$config"
-    run bash -c "SSH_MANAGER_CONFIG='${config}' '${SSH_MANAGER_SCRIPT}' --validate"
+    run env SSH_MANAGER_CONFIG="${config}" "${SSHM_BIN}" --validate
     [[ "$status" -eq 1 ]]
     [[ "$output" =~ "缺少 nodes: 头部" ]]
 }
-

@@ -10,255 +10,155 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            musl_target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            musl_target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.musl_target }}
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Set version
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           VERSION="${TAG#v}"
+          if [[ -n "$VERSION" && "$VERSION" != "master" && "$VERSION" != "main" ]]; then
+            echo "$VERSION" > VERSION
+          else
+            VERSION="$(cat VERSION)"
+          fi
           echo "VERSION=$VERSION" >> $GITHUB_ENV
-          echo "$VERSION" > VERSION
 
-      - name: Update README with version
-        run: |
-          sed -i "s/ssh-manager-[0-9.]*\.run/ssh-manager-${VERSION}.run/g" README.md
-          sed -i "s/ssh-manager_[0-9.]*-[0-9]*_all\.deb/ssh-manager_${VERSION}-1_all.deb/g" README.md
-          sed -i "s/ssh-manager-[0-9.]*-[0-9]*\.noarch\.rpm/ssh-manager-${VERSION}-1.noarch.rpm/g" README.md
-          sed -i "s/ssh-manager-[0-9.]*-[0-9]*-any\.pkg\.tar\.zst/ssh-manager-${VERSION}-4-any.pkg.tar.zst/g" README.md
-          sed -i "s/ssh-manager-[0-9.]*\.tar\.gz/ssh-manager-${VERSION}.tar.gz/g" README.md
-          sed -i "s/ssh-manager-[0-9.]*\//ssh-manager-${VERSION}\//g" README.md
-          git diff README.md || true
-
-      - name: Commit README version update
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add README.md VERSION
-          git diff --cached --quiet || git commit -m "chore: update README and VERSION to ${VERSION}"
-          git push || true
-
-      - name: Install build deps
+      - name: Install packaging deps
         run: |
           sudo apt-get update -qq || true
-          sudo apt-get install -y -qq rpm makeself
+          sudo apt-get install -y -qq rpm musl-tools
+          git clone --depth 1 https://github.com/megastep/makeself.git /tmp/makeself
+          sudo cp /tmp/makeself/makeself.sh /usr/local/bin/makeself
+          sudo cp /tmp/makeself/makeself-header.sh /usr/local/bin/makeself-header.sh
+          sudo chmod +x /usr/local/bin/makeself
 
-      - name: Build deb + tarball
+      - name: Build static musl binary and native packages
         run: |
+          cargo build --release --locked --target ${{ matrix.musl_target }}
+          export SSHM_BIN="$PWD/target/${{ matrix.musl_target }}/release/sshm"
           ./scripts/package.sh
+          ./scripts/build_makeself.sh
           mkdir -p dist-save
-          cp dist/*.deb dist/*.tar.gz dist-save/ 2>/dev/null || true
+          cp dist/* ssh-manager-*.run dist-save/ 2>/dev/null || true
 
       - name: Build RPM (Fedora)
         continue-on-error: true
         run: |
           docker run --rm -v "$PWD":/workspace -w /workspace fedora:latest bash -c '
             dnf install -y rpm-build
-            ./scripts/package.sh
+            SSHM_BIN="/workspace/target/${{ matrix.musl_target }}/release/sshm" ./scripts/package.sh
           '
           cp dist/*.rpm dist-save/ 2>/dev/null || true
-          sudo chown -R "$(id -u):$(id -g)" build dist
-
-      - name: Build .run installer
-        run: |
-          ./scripts/build_makeself.sh
-          cp ssh-manager-*.run dist-save/ 2>/dev/null || true
 
       - name: Build Arch package
         continue-on-error: true
         run: |
           docker run --rm -v "$PWD":/workspace -w /workspace archlinux:latest bash -c '
-            pacman -Sy --noconfirm base-devel expect sudo
+            pacman -Sy --noconfirm base-devel sudo
             useradd -m build -s /bin/bash
             echo "build ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
             chown -R build:build .
-            su build -c "cd /workspace && makepkg -f --noconfirm"
-            chown -R root:root .
-            ls -la *.pkg.tar.zst || echo "NO PKG FILES"
+            su build -c "cd /workspace && SSHM_BIN=/workspace/target/${{ matrix.musl_target }}/release/sshm makepkg -fd --noconfirm"
           '
-          ls -la *.pkg.tar.zst 2>/dev/null || echo "NO PKG ON HOST"
           mv *.pkg.tar.zst dist-save/ 2>/dev/null || true
 
-      - name: Upload artifacts
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: packages
-          path: |
-            dist-save/*.deb
-            dist-save/*.rpm
-            dist-save/*.tar.gz
-            dist-save/*.pkg.tar.zst
-            dist-save/ssh-manager-*.run
+          name: packages-linux-${{ matrix.arch }}
+          path: dist-save/*
 
-  verify:
-    needs: build
-    runs-on: ubuntu-latest
+  build-macos:
     strategy:
       fail-fast: false
       matrix:
-        format: [deb, rpm, run, tarball, arch]
+        include:
+          - arch: x86_64
+            target: x86_64-apple-darwin
+          - arch: aarch64
+            target: aarch64-apple-darwin
+    runs-on: macos-latest
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download packages
-        uses: actions/download-artifact@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: packages
-          path: .
+          targets: ${{ matrix.target }}
 
-      - name: Install deps
-        run: |
-          sudo apt-get update -qq || true
-          sudo apt-get install -y -qq expect
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Verify .deb
-        if: matrix.format == 'deb'
+      - name: Set version
         run: |
-          sudo dpkg -i ssh-manager_*.deb
-          hash -r
-          sshm --version && sshm --help
-          printf 'nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n' > /tmp/test-config.yaml
-          sshm --config /tmp/test-config.yaml --validate
-          test -f /usr/share/bash-completion/completions/sshm && echo "bash: OK"
-          test -f /usr/share/zsh/site-functions/_sshm && echo "zsh: OK"
-          sudo apt remove -y ssh-manager || sudo dpkg -r ssh-manager
-
-      - name: Verify .rpm
-        if: matrix.format == 'rpm'
-        run: |
-          docker run --rm -v "$PWD":/workspace -w /workspace fedora:latest bash -c '
-            dnf install -y expect iputils openssh-clients
-            rpm -ivh --nosignature ssh-manager-*.noarch.rpm
-            sshm --version && sshm --help
-            printf "nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n" > /tmp/test-config.yaml
-            sshm --config /tmp/test-config.yaml --validate
-            test -f /usr/share/bash-completion/completions/sshm && echo "bash: OK"
-            test -f /usr/share/zsh/site-functions/_sshm && echo "zsh: OK"
-            rpm -e ssh-manager
-          '
-
-      - name: Verify .run
-        if: matrix.format == 'run'
-        run: |
-          sudo apt-get install -y -qq expect
-          chmod +x ssh-manager-*.run
-          sudo ./ssh-manager-*.run
-          hash -r
-          sshm --version && sshm --help
-          printf 'nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n' > /tmp/test-config.yaml
-          sshm --config /tmp/test-config.yaml --validate
-          test -f /usr/share/bash-completion/completions/sshm && echo "bash: OK"
-          test -f /usr/share/zsh/site-functions/_sshm && echo "zsh: OK"
-          sudo sshm-uninstall || true
-
-      - name: Verify tarball
-        if: matrix.format == 'tarball'
-        run: |
-          TARBALL=$(echo ssh-manager-*.tar.gz)
-          tar xzf "$TARBALL"
-          TARDIR=$(echo ssh-manager-*/)
-          cd "$TARDIR"
-          chmod +x install.sh
-          sudo ./install.sh
-          hash -r
-          sshm --version && sshm --help
-          printf 'nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n' > /tmp/test-config.yaml
-          sshm --config /tmp/test-config.yaml --validate
-          sudo sshm-uninstall || true
-
-      - name: Verify Arch
-        if: matrix.format == 'arch'
-        run: |
-          if ! ls ssh-manager-*.pkg.tar.zst >/dev/null 2>&1; then
-            echo "SKIP: no Arch package found"
-            exit 0
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+          if [[ -n "$VERSION" && "$VERSION" != "master" && "$VERSION" != "main" ]]; then
+            echo "$VERSION" > VERSION
+          else
+            VERSION="$(cat VERSION)"
           fi
-          docker run --rm -v "$PWD":/workspace -w /workspace archlinux:latest bash -c '
-            pacman -Sy --noconfirm expect iputils
-            pacman -U --noconfirm ssh-manager-*.pkg.tar.zst
-            sshm --version && sshm --help
-            printf "nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n" > /tmp/test-config.yaml
-            sshm --config /tmp/test-config.yaml --validate
-            test -f /usr/share/bash-completion/completions/sshm && echo "bash: OK"
-            test -f /usr/share/zsh/site-functions/_sshm && echo "zsh: OK"
-            pacman -R --noconfirm ssh-manager
-          '
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+
+      - name: Build macOS tarball
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          SSHM_TARGET_ARCH="${{ matrix.arch }}" SSHM_BIN="$PWD/target/${{ matrix.target }}/release/sshm" ./scripts/package.sh
+          mkdir -p dist-save
+          cp dist/*.tar.gz "dist-save/ssh-manager-${{ env.VERSION }}-darwin-${{ matrix.arch }}.tar.gz"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-macos-${{ matrix.arch }}
+          path: dist-save/*.tar.gz
 
   release:
-    needs: verify
+    needs: [build-linux, build-macos]
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Set version
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+        run: echo "VERSION=$(cat VERSION)" >> $GITHUB_ENV
 
       - name: Download packages
         uses: actions/download-artifact@v4
         with:
-          name: packages
-          path: .
+          path: artifacts
 
-      - name: Generate checksums
+      - name: Collect & checksum
         run: |
-          > SHA256SUMS
-          for f in *.deb *.rpm *.tar.gz *.pkg.tar.zst; do
-            [[ -f "$f" ]] && sha256sum "$f" >> SHA256SUMS
-          done
-          for f in ssh-manager-*.run; do
-            [[ -f "$f" ]] && sha256sum "$f" >> SHA256SUMS
-          done
+          mkdir -p release-files
+          find artifacts -type f -exec cp {} release-files/ \;
+          cd release-files
+          sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           name: "SSH Manager v${{ env.VERSION }}"
-          body: |
-            ## SSH Manager v${{ env.VERSION }}
-
-            ### Installation
-
-            **Self-extracting (all Linux):**
-            ```bash
-            sudo ./ssh-manager-${{ env.VERSION }}.run
-            ```
-
-            **Debian/Ubuntu:**
-            ```bash
-            sudo dpkg -i ssh-manager_${{ env.VERSION }}-1_all.deb
-            ```
-
-            **RHEL/Fedora:**
-            ```bash
-            sudo rpm -ivh ssh-manager-${{ env.VERSION }}-1.noarch.rpm
-            ```
-
-            **Arch Linux:**
-            ```bash
-            sudo pacman -U ssh-manager-${{ env.VERSION }}-*-x86_64.pkg.tar.zst
-            ```
-
-            **Tarball (any Linux):**
-            ```bash
-            tar xzf ssh-manager-${{ env.VERSION }}.tar.gz
-            cd ssh-manager-${{ env.VERSION }} && sudo ./install.sh
-            ```
-          files: |
-            *.deb
-            *.rpm
-            *.tar.gz
-            *.pkg.tar.zst
-            SHA256SUMS
-            ssh-manager-*.run
+          files: release-files/*
           draft: false
           prerelease: false

@@ -24,3 +24,4 @@ config.yaml
 .codegraph/
 .worktrees/
 .superpowers/
+target/

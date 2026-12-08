@@ -1,0 +1,202 @@
+use crate::config::model::{AuthType, Node, ProbeMode};
+use crate::error::AppError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormField {
+    Name,
+    Group,
+    Host,
+    Port,
+    User,
+    AuthType,
+    Pass,
+    Keypath,
+    Tags,
+    Jump,
+    Probe,
+}
+
+impl FormField {
+    pub const ALL: [FormField; 11] = [
+        Self::Name,
+        Self::Group,
+        Self::Host,
+        Self::Port,
+        Self::User,
+        Self::AuthType,
+        Self::Pass,
+        Self::Keypath,
+        Self::Tags,
+        Self::Jump,
+        Self::Probe,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "名称",
+            Self::Group => "分组",
+            Self::Host => "主机",
+            Self::Port => "端口",
+            Self::User => "用户",
+            Self::AuthType => "认证",
+            Self::Pass => "密码/口令",
+            Self::Keypath => "私钥路径",
+            Self::Tags => "标签",
+            Self::Jump => "跳板机",
+            Self::Probe => "探活",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeFormState {
+    pub edit_id: Option<usize>,
+    pub focused: usize,
+    pub editing: bool,
+    pub values: [String; 11],
+    pub error: Option<String>,
+}
+
+impl NodeFormState {
+    pub fn new_add() -> Self {
+        Self {
+            edit_id: None,
+            focused: 0,
+            editing: false,
+            values: [
+                String::new(),
+                "Default".to_string(),
+                String::new(),
+                "22".to_string(),
+                "root".to_string(),
+                "pass".to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ],
+            error: None,
+        }
+    }
+
+    pub fn from_node(one_based_id: usize, node: &Node) -> Self {
+        Self {
+            edit_id: Some(one_based_id),
+            focused: 0,
+            editing: false,
+            values: [
+                node.name.clone(),
+                node.group.clone(),
+                node.host.clone(),
+                node.port.to_string(),
+                node.user.clone(),
+                node.auth_type.as_str().to_string(),
+                node.pass.clone(),
+                node.keypath.clone(),
+                node.tags.clone(),
+                node.jump.clone().unwrap_or_default(),
+                node.probe
+                    .map(|p| p.as_str().to_string())
+                    .unwrap_or_default(),
+            ],
+            error: None,
+        }
+    }
+
+    pub fn field_index(field: FormField) -> usize {
+        FormField::ALL.iter().position(|&f| f == field).unwrap_or(0)
+    }
+
+    pub fn get_field(&self, field: FormField) -> &str {
+        &self.values[Self::field_index(field)]
+    }
+
+    pub fn set_field(&mut self, field: FormField, value: &str) {
+        self.values[Self::field_index(field)] = value.to_string();
+    }
+
+    pub fn active_field(&self) -> FormField {
+        FormField::ALL[self.focused]
+    }
+
+    pub fn to_node(&self) -> Result<Node, AppError> {
+        let name = self.get_field(FormField::Name).trim();
+        let host = self.get_field(FormField::Host).trim();
+        if name.is_empty() {
+            return Err(AppError::ConfigValidation("名称不能为空".to_string()));
+        }
+        if host.is_empty() {
+            return Err(AppError::ConfigValidation("主机不能为空".to_string()));
+        }
+
+        let port_raw = self.get_field(FormField::Port).trim();
+        let port: u16 = if port_raw.is_empty() {
+            22
+        } else {
+            port_raw
+                .parse::<u16>()
+                .map_err(|_| AppError::ConfigValidation(format!("无效端口号: {port_raw}")))?
+        };
+        if port == 0 {
+            return Err(AppError::ConfigValidation(
+                "端口必须在 1-65535 之间".to_string(),
+            ));
+        }
+
+        let group = self.get_field(FormField::Group).trim();
+        let group = if group.is_empty() { "Default" } else { group }.to_string();
+        let user = self.get_field(FormField::User).trim();
+        let user = if user.is_empty() { "root" } else { user }.to_string();
+
+        let auth_raw = self
+            .get_field(FormField::AuthType)
+            .trim()
+            .to_ascii_lowercase();
+        let auth_type = match auth_raw.as_str() {
+            "" | "pass" => AuthType::Pass,
+            "key" => AuthType::Key,
+            other => {
+                return Err(AppError::ConfigValidation(format!(
+                    "认证类型必须为 pass 或 key，当前: {other}"
+                )))
+            }
+        };
+
+        let jump = {
+            let j = self.get_field(FormField::Jump).trim();
+            if j.is_empty() {
+                None
+            } else {
+                Some(j.to_string())
+            }
+        };
+
+        let probe_raw = self.get_field(FormField::Probe).trim().to_ascii_lowercase();
+        let probe = match probe_raw.as_str() {
+            "" => None,
+            "tcp" => Some(ProbeMode::Tcp),
+            "icmp" => Some(ProbeMode::Icmp),
+            "none" => Some(ProbeMode::None),
+            other => {
+                return Err(AppError::ConfigValidation(format!(
+                    "探活模式必须为 tcp / none（或留空），当前: {other}"
+                )))
+            }
+        };
+
+        Ok(Node {
+            name: name.to_string(),
+            group,
+            host: host.to_string(),
+            port,
+            user,
+            auth_type,
+            pass: self.get_field(FormField::Pass).to_string(),
+            keypath: self.get_field(FormField::Keypath).trim().to_string(),
+            tags: self.get_field(FormField::Tags).trim().to_string(),
+            jump,
+            probe,
+        })
+    }
+}
