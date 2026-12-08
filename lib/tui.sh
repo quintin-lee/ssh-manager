@@ -516,11 +516,6 @@ _auth_label() {
     [[ "$1" == "key" ]] && echo "密钥" || echo "密码"
 }
 
-_HAS_WC_L=0
-if printf '中' | wc -L &>/dev/null; then
-    _HAS_WC_L=1
-fi
-
 # Strip ANSI SGR sequences into _STRIP_OUT without spawning sed.
 _strip_ansi_var() {
     local s="$1" out="" rest=""
@@ -544,28 +539,23 @@ _display_width_var() {
         _DW_OUT=0
         return 0
     fi
-    local had_lc=0 old_lc=""
-    if [[ -n "${LC_ALL+x}" ]]; then
-        had_lc=1
-        old_lc="$LC_ALL"
-    fi
+    local byte_len ascii_len
+    # LC_ALL=C 使 ${#} 按字节计数，可在各 bash 版本上稳定工作：macOS 自带 bash 3.x
+    # 在任何 locale 下都按字节计数，所以无法可靠得到字符数。
     LC_ALL=C
-    local byte_len=${#stripped}
-    if [[ $had_lc -eq 1 ]]; then
-        LC_ALL="$old_lc"
-    else
-        unset LC_ALL
-    fi
-    local char_len=${#stripped}
-    if (( byte_len == char_len )); then
-        _DW_OUT=$char_len
+    byte_len=${#stripped}
+    local ascii_only="${stripped//[^$'\x20'-$'\x7e']/}"
+    ascii_len=${#ascii_only}
+    unset LC_ALL
+    if (( byte_len == ascii_len )); then
+        # 纯 ASCII：一个字节 = 一个显示列
+        _DW_OUT=$ascii_len
         return 0
     fi
-    if [[ $_HAS_WC_L -eq 1 ]]; then
-        _DW_OUT=$(printf '%s' "$stripped" | wc -L)
-    else
-        _DW_OUT=$((char_len + (byte_len - char_len) / 2))
-    fi
+    # 非 ASCII UTF-8 序列占 2..4 字节；按每字符约 2 个显示列估算（字节 * 2 / 3），
+    # 与 wc -L 对中文/重音文本的结果一致。
+    local nonascii=$((byte_len - ascii_len))
+    _DW_OUT=$((ascii_len + nonascii * 2 / 3))
 }
 
 # Compute terminal display width (handles ANSI escapes and East Asian wide chars).

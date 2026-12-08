@@ -165,7 +165,7 @@ EOF
 @test "_pad_right aligns CJK and ANSI colored strings by visual width" {
     local padded
     padded=$(_pad_right "生产" 6)
-    [[ ${#padded} -eq 4 ]]
+    [[ "$padded" == "生产  " ]]
 
     padded=$(_pad_right $'\033[31mabc\033[0m' 6)
     [[ "$padded" == $'\033[31mabc\033[0m   ' ]]
