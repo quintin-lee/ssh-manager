@@ -23,7 +23,7 @@ graph LR
 | 步骤 | 检查项 |
 |------|--------|
 | ShellCheck | 对 `bin/sshm.sh`、`scripts/*.sh`、`lib/*.sh` 做静态分析 |
-| Bats 测试 | 运行 `tests/` 下的全部单元测试（当前 98 个） |
+| Bats 测试 | 运行 `tests/` 下的全部单元测试（当前 99 个） |
 | Syntax check | `bash -n` 验证所有 shell 脚本语法 |
 | 版本一致性 | 检查 `VERSION` 文件与 `bin/sshm.sh` 中嵌入的版本号是否一致 |
 

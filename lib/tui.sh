@@ -421,8 +421,8 @@ _read_key() {
     local timeout="${1:-}"
     local key="" seq="" ch="" rc=0
     if [[ -n "$timeout" ]]; then
-        if ! IFS= read -r -s -n 1 -t "$timeout" key; then
-            rc=$?
+        IFS= read -r -s -n 1 -t "$timeout" key || rc=$?
+        if (( rc != 0 )); then
             if (( rc > 128 )); then
                 echo "TIMEOUT"
             else
@@ -431,7 +431,8 @@ _read_key() {
             return 0
         fi
     else
-        if ! IFS= read -r -s -n 1 key; then
+        IFS= read -r -s -n 1 key || rc=$?
+        if (( rc != 0 )); then
             echo "EOF"
             return 0
         fi

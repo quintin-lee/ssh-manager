@@ -14,6 +14,12 @@ load test_helper
     [[ "$result" == "EOF" ]]
 }
 
+@test "_read_key returns TIMEOUT rather than EOF when timed out" {
+    source "${TEST_DIR}/../bin/sshm.sh"
+    result=$(sleep 0.4 | _read_key 0.1)
+    [[ "$result" == "TIMEOUT" ]]
+}
+
 @test "_read_key consumes CSI PGUP and Delete without leaking tilde" {
     source "${TEST_DIR}/../bin/sshm.sh"
     result=$(printf '\033[5~' | _read_key)
