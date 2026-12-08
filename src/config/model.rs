@@ -230,5 +230,6 @@ pub fn validate_config(cfg: &ConfigFile) -> Result<(), AppError> {
             )));
         }
     }
+    crate::ssh::jump::validate_jump_graph(cfg)?;
     Ok(())
 }

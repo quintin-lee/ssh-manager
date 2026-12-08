@@ -1,0 +1,176 @@
+use ssh_manager::config::model::{parse_config_str, validate_config, AuthType, ConfigFile, Node};
+use ssh_manager::import_export::{
+    decode_config_base64, encode_config_base64, export_ssh_config_str, import_ssh_config_str,
+};
+use ssh_manager::ssh::jump::{parse_jump_list, resolve_jump_chain, validate_jump_graph, JumpSpec};
+
+fn mk_node(name: &str, host: &str, jump: Option<&str>) -> Node {
+    Node {
+        name: name.to_string(),
+        group: "Default".to_string(),
+        host: host.to_string(),
+        port: 22,
+        user: "root".to_string(),
+        auth_type: AuthType::Pass,
+        pass: String::new(),
+        keypath: String::new(),
+        tags: String::new(),
+        jump: jump.map(str::to_string),
+        probe: None,
+    }
+}
+
+#[test]
+fn test_jump_spec_bare_string_is_strictly_node_ref() {
+    assert_eq!(
+        parse_jump_list("bastion").unwrap(),
+        vec![JumpSpec::NodeRef("bastion".to_string())]
+    );
+    assert_eq!(
+        parse_jump_list("jump.internal").unwrap(),
+        vec![JumpSpec::NodeRef("jump.internal".to_string())]
+    );
+
+    let cfg = ConfigFile {
+        nodes: vec![mk_node("app", "10.0.0.2", Some("bastion-typo"))],
+    };
+    assert!(validate_jump_graph(&cfg).is_err());
+    assert!(validate_config(&cfg).is_err());
+}
+
+#[test]
+fn test_jump_spec_inline_formats_including_ipv4_and_ipv6() {
+    assert_eq!(
+        parse_jump_list("ops@10.0.1.1:2222").unwrap(),
+        vec![JumpSpec::Inline {
+            user: Some("ops".to_string()),
+            host: "10.0.1.1".to_string(),
+            port: 2222,
+        }]
+    );
+    assert_eq!(
+        parse_jump_list("10.0.1.1").unwrap(),
+        vec![JumpSpec::Inline {
+            user: None,
+            host: "10.0.1.1".to_string(),
+            port: 22,
+        }]
+    );
+    assert_eq!(
+        parse_jump_list("[::1]:2222").unwrap(),
+        vec![JumpSpec::Inline {
+            user: None,
+            host: "::1".to_string(),
+            port: 2222,
+        }]
+    );
+    assert_eq!(
+        parse_jump_list("ops@[2001:db8::1]").unwrap(),
+        vec![JumpSpec::Inline {
+            user: Some("ops".to_string()),
+            host: "2001:db8::1".to_string(),
+            port: 22,
+        }]
+    );
+}
+
+#[test]
+fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
+    let self_loop = ConfigFile {
+        nodes: vec![mk_node("A", "10.0.0.1", Some("A"))],
+    };
+    assert!(validate_jump_graph(&self_loop).is_err());
+
+    let two_cycle = ConfigFile {
+        nodes: vec![
+            mk_node("A", "10.0.0.1", Some("B")),
+            mk_node("B", "10.0.0.2", Some("A")),
+        ],
+    };
+    assert!(validate_jump_graph(&two_cycle).is_err());
+
+    let dup_unused = ConfigFile {
+        nodes: vec![
+            mk_node("dup", "10.0.0.1", None),
+            mk_node("dup", "10.0.0.2", None),
+        ],
+    };
+    assert!(validate_jump_graph(&dup_unused).is_ok());
+
+    let dup_used = ConfigFile {
+        nodes: vec![
+            mk_node("dup", "10.0.0.1", None),
+            mk_node("dup", "10.0.0.2", None),
+            mk_node("app", "10.0.0.3", Some("dup")),
+        ],
+    };
+    assert!(validate_jump_graph(&dup_used).is_err());
+
+    let valid_chain = ConfigFile {
+        nodes: vec![
+            mk_node("j0", "10.0.0.1", None),
+            mk_node("j1", "10.0.0.2", Some("j0")),
+            mk_node("app", "10.0.0.3", Some("j1,ops@10.0.0.4:2200")),
+        ],
+    };
+    assert!(validate_jump_graph(&valid_chain).is_ok());
+    let hops = resolve_jump_chain(&valid_chain, &valid_chain.nodes[2]).unwrap();
+    let hop_hosts: Vec<&str> = hops.iter().map(|h| h.host.as_str()).collect();
+    assert_eq!(hop_hosts, vec!["10.0.0.1", "10.0.0.2", "10.0.0.4"]);
+}
+
+#[test]
+fn test_import_ssh_config_inherits_host_star_and_proxyjump() {
+    let existing = parse_config_str(
+        "nodes:\n  - name: existing\n    host: 10.0.0.1\n",
+    )
+    .unwrap();
+    let ssh_cfg = "\
+Host *
+    User ops
+    Port 2200
+    ProxyJump bastion
+
+Host existing
+    HostName 10.0.0.1
+
+Host fresh
+    HostName 10.0.0.2
+    IdentityFile \"~/.ssh/id_fresh\"
+
+Host direct
+    HostName 10.0.0.3
+    Port 22
+    User alice
+    ProxyJump none
+";
+    let (imported, skipped) = import_ssh_config_str(ssh_cfg, &existing);
+    assert_eq!(skipped, 1);
+    assert_eq!(imported.len(), 2);
+    assert_eq!(imported[0].name, "fresh");
+    assert_eq!(imported[0].user, "ops");
+    assert_eq!(imported[0].port, 2200);
+    assert_eq!(imported[0].auth_type, AuthType::Key);
+    assert_eq!(imported[0].keypath, "~/.ssh/id_fresh");
+    assert_eq!(imported[0].jump.as_deref(), Some("bastion"));
+
+    assert_eq!(imported[1].name, "direct");
+    assert_eq!(imported[1].port, 22);
+    assert_eq!(imported[1].user, "alice");
+    assert_eq!(imported[1].jump, None);
+
+    let exported = export_ssh_config_str(&ConfigFile { nodes: imported });
+    assert!(exported.contains("Host fresh"));
+    assert!(exported.contains("IdentityFile ~/.ssh/id_fresh"));
+    assert!(exported.contains("ProxyJump bastion"));
+    assert!(exported.contains("# Group: Imported"));
+}
+
+#[test]
+fn test_base64_roundtrip_and_invalid_input() {
+    let raw = "nodes:\n  - name: test\n    pass: \"p@ss!with#special\"\n";
+    let encoded = encode_config_base64(raw);
+    let decoded = decode_config_base64(&format!("  {encoded}\n")).unwrap();
+    assert_eq!(decoded, raw);
+    assert!(decode_config_base64("not valid base64!!!").is_err());
+}
