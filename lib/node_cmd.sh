@@ -69,20 +69,22 @@ _node_form() {
         [[ "$t" == "key" ]] && tag_max=9
 
         printf '\033[H\033[J'
-        _echo "\n${BLUE}${title}${RESET}\n"
-        _echo "  ${GREEN}[1]${RESET} 名称: ${YELLOW}${n:-(未设置)}${RESET}"
-        _echo "  ${GREEN}[2]${RESET} 分组: ${YELLOW}${g}${RESET}"
-        _echo "  ${GREEN}[3]${RESET} 主机: ${YELLOW}${h:-(必填)}${RESET}"
-        _echo "  ${GREEN}[4]${RESET} 端口: ${YELLOW}${p}${RESET}"
-        _echo "  ${GREEN}[5]${RESET} 用户: ${YELLOW}${u}${RESET}"
-        _echo "  ${GREEN}[6]${RESET} 认证: ${YELLOW}${aclabel}${RESET}"
+        echo ""
+        _echo "  ${ACCENT:-$BLUE}╭─ ${BOLD}${title}${RESET}${ACCENT:-$BLUE} ───────────────────────────────────────╮${RESET}"
+        _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[1]${RESET} 名称: ${YELLOW}${n:-(未设置)}${RESET}"
+        _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[2]${RESET} 分组: ${CYAN}${g}${RESET}"
+        _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[3]${RESET} 主机: ${YELLOW}${h:-(必填)}${RESET}"
+        _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[4]${RESET} 端口: ${YELLOW}${p}${RESET}"
+        _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[5]${RESET} 用户: ${YELLOW}${u}${RESET}"
+        _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[6]${RESET} 认证: ${YELLOW}${aclabel}${RESET}"
         if [[ "$t" == "key" ]]; then
-            _echo "  ${GREEN}[7]${RESET} 私钥: ${YELLOW}${kp:-(必填)}${RESET}"
-            _echo "  ${GREEN}[8]${RESET} 短语: ${YELLOW}${pass_display}${RESET}"
+            _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[7]${RESET} 私钥: ${YELLOW}${kp:-(必填)}${RESET}"
+            _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[8]${RESET} 短语: ${YELLOW}${pass_display}${RESET}"
         else
-            _echo "  ${GREEN}[7]${RESET} 密码: ${YELLOW}${pass_display}${RESET}"
+            _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[7]${RESET} 密码: ${YELLOW}${pass_display}${RESET}"
         fi
-        _echo "  ${GREEN}[${tag_max}]${RESET} 标签: ${YELLOW}${tags:-(无)}${RESET}"
+        _echo "  ${ACCENT:-$BLUE}│${RESET}  ${GREEN}[${tag_max}]${RESET} 标签: ${MAGENTA}${tags:-(无)}${RESET}"
+        _echo "  ${ACCENT:-$BLUE}╰──────────────────────────────────────────────────────╯${RESET}"
         echo ""
         if [[ -n "$n" && -n "$h" && ( "$t" != "key" || -n "$kp" ) ]]; then
             _echo "  ${GREEN}Enter${RESET}=保存  ${BLUE}1-${tag_max}${RESET}=编辑  ${RED}q${RESET}=取消"
@@ -92,6 +94,7 @@ _node_form() {
 
         local key v
         key=$(_read_key)
+        [[ -t 1 ]] && printf '\033[?25h'
         case "$key" in
         EOF)
             return 1
@@ -217,6 +220,7 @@ _node_form() {
             fi
             ;;
         esac
+        [[ -t 1 ]] && printf '\033[?25l'
     done
 }
 

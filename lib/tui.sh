@@ -57,20 +57,56 @@ _bold_fg() {
     fi
 }
 
+_bg() {
+    local c=$1
+    if (( (c >= 40 && c <= 47) || (c >= 100 && c <= 107) )); then
+        printf '\033[%sm' "$c"
+    else
+        printf '\033[48;5;%sm' "$c"
+    fi
+}
+
+SEL_BG=$'\033[48;5;236m'
+DEL_BG=$'\033[48;5;52m'
+ACCENT=$'\033[36m'
+
+_TUI_IN_ALT=0
+_tui_enter_alt_screen() {
+    if [[ -t 1 && $_TUI_IN_ALT -eq 0 ]]; then
+        printf '\033[?1049h\033[?25l'
+        _TUI_IN_ALT=1
+    fi
+}
+
+_tui_leave_alt_screen() {
+    if [[ -t 1 && $_TUI_IN_ALT -eq 1 ]]; then
+        printf '\033[?25h\033[?1049l'
+        _TUI_IN_ALT=0
+    fi
+}
+
+_tui_cursor_show() {
+    [[ -t 1 ]] && printf '\033[?25h'
+}
+
+_tui_cursor_hide() {
+    [[ -t 1 ]] && printf '\033[?25l'
+}
+
 declare -gA _SSHM_THEMES
-# Format: name="fg_red fg_green fg_yellow fg_blue fg_magenta fg_cyan fg_white bold_color label"
-_SSHM_THEMES[dark]="31 32 33 94 35 36 37 37 深色"
-_SSHM_THEMES[light]="91 92 93 34 95 96 97 97 亮色"
-_SSHM_THEMES[ocean]="36 34 37 33 36 34 37 36 海洋"
-_SSHM_THEMES[sunset]="31 33 35 33 31 33 37 33 日落"
-_SSHM_THEMES[forest]="32 36 33 34 32 36 37 32 森林"
-_SSHM_THEMES[monokai]="208 151 228 81 189 117 255 228 Monokai"
-_SSHM_THEMES[nord]="94 76 93 80 129 108 218 218 Nord"
-_SSHM_THEMES[dracula]="255 121 250 189 255 80 248 255 Dracula"
-_SSHM_THEMES[gruvbox]="204 184 180 110 188 143 146 184 Gruvbox"
-_SSHM_THEMES[tokyo-night]="73 187 152 122 187 130 219 187 TokyoNight"
-_SSHM_THEMES[catppuccin]="243 166 249 111 203 116 230 249 Catppuccin"
-_SSHM_THEMES[ayu]="231 185 95 79 127 23 253 231 Ayu"
+# Format: name="fg_red fg_green fg_yellow fg_blue fg_magenta fg_cyan fg_white bold_color sel_bg accent label"
+_SSHM_THEMES[dark]="196 40 220 39 141 44 252 255 236 39 深色"
+_SSHM_THEMES[light]="160 28 136 26 127 30 235 232 254 26 亮色"
+_SSHM_THEMES[ocean]="203 43 221 39 111 45 253 255 24 39 海洋"
+_SSHM_THEMES[sunset]="196 179 214 208 175 222 254 255 52 208 日落"
+_SSHM_THEMES[forest]="167 71 179 36 108 79 253 255 22 71 森林"
+_SSHM_THEMES[monokai]="197 148 221 81 141 81 255 231 237 148 Monokai"
+_SSHM_THEMES[nord]="203 108 222 110 139 116 253 255 238 110 Nord"
+_SSHM_THEMES[dracula]="203 84 228 141 212 117 255 231 238 141 Dracula"
+_SSHM_THEMES[gruvbox]="167 142 214 109 175 108 223 229 237 214 Gruvbox"
+_SSHM_THEMES[tokyo-night]="203 114 221 111 176 80 253 255 237 111 TokyoNight"
+_SSHM_THEMES[catppuccin]="211 150 223 117 183 116 254 255 238 183 Catppuccin"
+_SSHM_THEMES[ayu]="203 150 221 75 177 80 253 255 237 221 Ayu"
 _SSHM_THEME_NAMES=(dark light ocean sunset forest monokai nord dracula gruvbox tokyo-night catppuccin ayu)
 _SSHM_THEME_IDX=0
 
@@ -234,17 +270,23 @@ _poll_ping_results() {
     done
 }
 
-# Cleanup background ping jobs and temp dir
+# Cleanup background ping jobs, temp dir, and terminal screen state
 _cleanup_ping_jobs() {
+    local pid
     for pid in "${_SSHM_PING_PID[@]}"; do
-        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
     done
-    [[ -d "$_SSHM_PING_DIR" ]] && rm -rf "$_SSHM_PING_DIR" 2>/dev/null
+    [[ -d "${_SSHM_PING_DIR:-}" ]] && rm -rf "$_SSHM_PING_DIR" 2>/dev/null || true
+    _tui_leave_alt_screen
 }
 
 _apply_theme() {
     local name="$1"
-    IFS=' ' read -r r g y b m c w bold _ <<<"${_SSHM_THEMES[$name]}"
+    local r g y b m c w bold sel_bg accent
+    IFS=' ' read -r r g y b m c w bold sel_bg accent _ <<<"${_SSHM_THEMES[$name]}"
     RED=$(_fg "$r")
     GREEN=$(_fg "$g")
     YELLOW=$(_fg "$y")
@@ -253,11 +295,14 @@ _apply_theme() {
     CYAN=$(_fg "$c")
     WHITE=$(_fg "$w")
     BOLD=$(_bold_fg "$bold")
+    SEL_BG=$(_bg "${sel_bg:-236}")
+    ACCENT=$(_fg "${accent:-$c}")
 }
 
 _theme_color_bar() {
     local name="$1"
-    IFS=' ' read -r r g y b m c w bold _ <<<"${_SSHM_THEMES[$name]}"
+    local r g y b m c w bold sel_bg accent
+    IFS=' ' read -r r g y b m c w bold sel_bg accent _ <<<"${_SSHM_THEMES[$name]}"
     printf "%s██%s██%s██%s██%s██%s██%s██${RESET}" \
         "$(_fg "$r")" "$(_fg "$g")" "$(_fg "$y")" "$(_fg "$b")" \
         "$(_fg "$m")" "$(_fg "$c")" "$(_fg "$w")"
@@ -265,8 +310,9 @@ _theme_color_bar() {
 
 _theme_preview() {
     local name="$1"
-    IFS=' ' read -r r g y b m c w bold _ <<<"${_SSHM_THEMES[$name]}"
-    local red green yellow blue cyan white bold_c
+    local r g y b m c w bold sel_bg accent label
+    IFS=' ' read -r r g y b m c w bold sel_bg accent label <<<"${_SSHM_THEMES[$name]}"
+    local red green yellow blue cyan white bold_c s_bg acc
     local dim=$'\033[2m'
     red=$(_fg "$r")
     green=$(_fg "$g")
@@ -275,18 +321,16 @@ _theme_preview() {
     cyan=$(_fg "$c")
     white=$(_fg "$w")
     bold_c=$(_fg "$bold")
+    s_bg=$(_bg "${sel_bg:-236}")
+    acc=$(_fg "${accent:-$c}")
 
     echo ""
-    printf "  ${BOLD}${_}${RESET} 主题预览\n"
-    printf "  ${DIM}────────────────────────────────────────────────────${RESET}\n"
-    echo ""
-    printf "  ${dim}1${RESET}  ${green}▸${RESET}  ${bold_c}web01${RESET}    ${white}22${RESET}    ${green}已连接${RESET}\n"
-    printf "  ${dim}2${RESET}     ${bold_c}db01${RESET}     ${white}3306${RESET}  ${yellow}等待中${RESET}\n"
-    printf "  ${dim}3${RESET}     ${bold_c}api01${RESET}    ${white}443${RESET}   ${red}离线${RESET}\n"
-    echo ""
-    printf "  ${cyan}主机: ${white}web01${RESET}    ${cyan}端口: ${white}22${RESET}    ${cyan}用户: ${white}root${RESET}\n"
-    echo ""
-    printf "  ${blue}[连接]${RESET}  ${green}[编辑]${RESET}  ${red}[删除]${RESET}\n"
+    printf "  ${acc}╭─ ${BOLD}${label}${RESET}${acc} 主题预览 ──────────────────────────────────╮${RESET}\n"
+    printf "  ${acc}│${RESET} ${s_bg}${acc}▸${RESET}${s_bg} ${yellow} 1${RESET}${s_bg}  ${bold_c}web01${RESET}${s_bg}   ${white}10.0.0.1${dim}:22${RESET}${s_bg}    ${green}●${RESET}${s_bg} ${yellow}[KEY]${RESET}${s_bg}       ${RESET}${acc}│${RESET}\n"
+    printf "  ${acc}│${RESET}   ${yellow} 2${RESET}  ${bold_c}db01${RESET}    ${white}10.0.0.2${dim}:3306${RESET}  ${yellow}◐${RESET} ${blue}[PWD]${RESET}       ${acc}│${RESET}\n"
+    printf "  ${acc}│${RESET}   ${yellow} 3${RESET}  ${bold_c}api01${RESET}   ${white}10.0.0.3${dim}:443${RESET}   ${red}●${RESET} ${yellow}[KEY]${RESET}       ${acc}│${RESET}\n"
+    printf "  ${acc}│${RESET} ${cyan}主机:${RESET} ${white}web01${RESET}   ${cyan}用户:${RESET} ${white}root${RESET}   ${blue}[连接]${RESET} ${green}[编辑]${RESET} ${red}[删除]${RESET} ${acc}│${RESET}\n"
+    printf "  ${acc}╰──────────────────────────────────────────────────╯${RESET}\n"
 }
 
 _sshm_theme_file() {
@@ -319,24 +363,22 @@ _sshm_save_theme() {
 }
 
 _choose_theme() {
-    local sel=0
+    local sel=$_SSHM_THEME_IDX
     local current="${_SSHM_THEME_IDX}"
     local orig_r="$RED" orig_g="$GREEN" orig_y="$YELLOW" orig_b="$BLUE" orig_m="$MAGENTA" orig_c="$CYAN" orig_w="$WHITE" orig_bold="$BOLD"
     _apply_theme "${_SSHM_THEME_NAMES[$sel]}"
 
-    local max_visible=12
+    local max_visible=8
     local total=${#_SSHM_THEME_NAMES[@]}
-    local sep=""
-    for ((j=0; j<54; j++)); do sep+="─"; done
 
     while true; do
         printf '\033[H\033[J'
         echo ""
 
         # Header
-        _echo "  ${BOLD}${CYAN}════════════════════════════════════════════════════${RESET}"
-        _echo "  ${BOLD}${YELLOW}主题选择${RESET}  ${DIM}↑↓ 切换  Enter 确认  q 取消${RESET}"
-        _echo "  ${BOLD}${CYAN}════════════════════════════════════════════════════${RESET}"
+        _echo "  ${ACCENT}╭──────────────────────────────────────────────────╮${RESET}"
+        _echo "  ${ACCENT}│${RESET} ${BOLD}${YELLOW}主题选择${RESET}  ${DIM}↑↓ 切换  Enter 应用  q 取消${RESET}          ${ACCENT}│${RESET}"
+        _echo "  ${ACCENT}╰──────────────────────────────────────────────────╯${RESET}"
         echo ""
 
         # Theme list with scroll
@@ -355,12 +397,14 @@ _choose_theme() {
             local cur_mark=" "
             local sel_mark=" "
             [[ $idx -eq $current ]] && cur_mark="${GREEN}●${RESET}"
-            [[ $idx -eq $sel ]] && sel_mark="${BLUE}▶${RESET}"
+            [[ $idx -eq $sel ]] && sel_mark="${ACCENT}▸${RESET}"
 
+            local lbl_pad
+            _pad_right_var "$label" 12; lbl_pad="$_PAD_OUT"
             if [[ $idx -eq $sel ]]; then
-                printf "  %b%b ${BOLD}%s${RESET}  %b\n" "$cur_mark" "$sel_mark" "$label" "$bar"
+                printf "  ${SEL_BG}%b%b ${BOLD}%s${RESET}${SEL_BG}  %b  ${RESET}\n" "$cur_mark" "$sel_mark" "$lbl_pad" "$bar"
             else
-                printf "  %b%b %-12b %b\n" "$cur_mark" "$sel_mark" "$label" "$bar"
+                printf "  %b%b %s  %b\n" "$cur_mark" "$sel_mark" "$lbl_pad" "$bar"
             fi
         done
 
@@ -372,19 +416,14 @@ _choose_theme() {
             _echo "  ${DIM}${CYAN}▼ 还有 $((total - start - max_visible)) 项${RESET}"
         fi
 
-        echo ""
-        _echo "  ${DIM}${sep}${RESET}"
-
         # Preview section
         _theme_preview "${_SSHM_THEME_NAMES[$sel]}"
-
-        echo ""
-        _echo "  ${DIM}${sep}${RESET}"
 
         # Footer
         local current_name="${_SSHM_THEME_NAMES[$current]}"
         local current_label="${_SSHM_THEMES[$current_name]##* }"
-        _echo "  ${DIM}当前: ${BOLD}${current_label}${RESET}  $(_theme_color_bar "$current_name")"
+        echo ""
+        _echo "  ${DIM}当前生效: ${BOLD}${current_label}${RESET}  $(_theme_color_bar "$current_name")"
 
         # Handle input
         local key
@@ -470,7 +509,7 @@ _read_key() {
 }
 
 _auth_icon() {
-    [[ "$1" == "key" ]] && echo "🔑" || echo "🔒"
+    [[ "$1" == "key" ]] && echo "${YELLOW}[KEY]${RESET}" || echo "${BLUE}[PWD]${RESET}"
 }
 
 _auth_label() {
@@ -592,6 +631,42 @@ _pad_right_var() {
     printf -v _PAD_OUT '%s%*s' "$str" "$pad" ""
 }
 
+# Repeat a single character N times into _REP_OUT (zero-fork).
+_repeat_char_var() {
+    local ch="$1" count="$2"
+    if (( count <= 0 )); then
+        _REP_OUT=""
+        return 0
+    fi
+    local spaces
+    printf -v spaces '%*s' "$count" ""
+    _REP_OUT="${spaces// /$ch}"
+}
+
+# Format a line inside a box border with exact inner width and right border char.
+_box_line_var() {
+    local content="$1" inner_w="$2" right_ch="${3:-${ACCENT}│${RESET}}" row_bg="${4:-}"
+    _strip_ansi_var "$content"
+    _display_width_var "$_STRIP_OUT"
+    local pad=$((inner_w - _DW_OUT))
+    if (( pad < 0 )); then
+        # Trim plain overflow while keeping trailing reset intact
+        _truncate_plain_var "$_STRIP_OUT" "$inner_w"
+        content="$_TRUNC_OUT"
+        _display_width_var "$content"
+        pad=$((inner_w - _DW_OUT))
+        (( pad < 0 )) && pad=0
+    fi
+    local sp=""
+    (( pad > 0 )) && printf -v sp '%*s' "$pad" ""
+    if [[ -n "$row_bg" ]]; then
+        local bg_content="${content//${RESET}/${RESET}${row_bg}}"
+        _BOX_OUT="${ACCENT}│${RESET}${row_bg}${bg_content}${sp}${RESET}${right_ch}"
+    else
+        _BOX_OUT="${ACCENT}│${RESET}${content}${sp}${right_ch}"
+    fi
+}
+
 # Right-pad a string to a fixed visual width, ignoring ANSI escape codes.
 _pad_right() {
     _pad_right_var "$1" "$2"
@@ -607,12 +682,16 @@ _render_list() {
     term_w=$(_term_width)
     [[ "$term_h" =~ ^[0-9]+$ ]] || term_h=24
     [[ "$term_w" =~ ^[0-9]+$ ]] || term_w=80
-    visible_h=$((term_h - 4))
+    local box_w=$term_w
+    (( box_w < 60 )) && box_w=60
+    (( box_w > 120 )) && box_w=120
+    local inner_w=$((box_w - 2))
+    visible_h=$((term_h - 8))
     (( visible_h < 3 )) && visible_h=3
 
-    local col_group=12 col_name=14 col_hp=26
-    if (( term_w < 74 )); then
-        local avail=$((term_w - 18))
+    local col_group=11 col_name=14 col_hp=25
+    if (( inner_w < 74 )); then
+        local avail=$((inner_w - 22))
         (( avail < 18 )) && avail=18
         col_group=$((avail * 22 / 100))
         col_name=$((avail * 28 / 100))
@@ -620,6 +699,14 @@ _render_list() {
         (( col_group < 5 )) && col_group=5
         (( col_name < 6 )) && col_name=6
         (( col_hp < 7 )) && col_hp=7
+    elif (( inner_w > 84 )); then
+        local extra=$((inner_w - 84))
+        local add_name=$((extra / 3))
+        local add_hp=$((extra / 3))
+        (( add_name > 8 )) && add_name=8
+        (( add_hp > 10 )) && add_hp=10
+        (( col_name += add_name ))
+        (( col_hp += add_hp ))
     fi
 
     local current_mtime
@@ -661,10 +748,11 @@ _render_list() {
     # Batch-initialize all background ping checks after node load
     _init_ping_checks
 
-    local disp_nodes=()
+    local disp_nodes=() up_count=0
     for node in "${NODES_ARRAY[@]}"; do
         IFS='|' read -r original_id name group host port type tags <<<"$node"
         disp_nodes+=("$original_id|$name|$group|$host|$port|$type|${tags:-}")
+        [[ "${_SSHM_PING_STATUS[$host]:-}" == "up" ]] && ((++up_count))
     done
     _SSHM_RENDERED_NODES=("${disp_nodes[@]}")
 
@@ -674,88 +762,180 @@ _render_list() {
     if [[ $total -gt 0 && $selected_idx -ge $((_SSHM_SCROLL_OFFSET + visible_h)) ]]; then _SSHM_SCROLL_OFFSET=$((selected_idx - visible_h + 1)); fi
     [[ $_SSHM_SCROLL_OFFSET -lt 0 ]] && _SSHM_SCROLL_OFFSET=0
 
+    local hbar
+    _repeat_char_var "─" "$inner_w"
+    hbar="$_REP_OUT"
+
     local -a _NEW_LINES=()
 
-    local hdr="${BOLD}${CYAN}SSH Manager v${VERSION}${RESET}"
-    [[ -n "$filter_key" ]] && hdr="${hdr}  ${DIM}${CYAN}过滤: ${filter_key}${RESET} ${DIM}| ${total}/${_SSHM_TOTAL_NODES:-0} 匹配 (ESC清除)${RESET}"
+    # Header card
     local sort_l="组"; case "${_SSHM_SORT_MODE:-group}" in name) sort_l="名" ;; status) sort_l="状态" ;; esac
-    _NEW_LINES+=("${BOLD}${CYAN}════════════════════════════════════════════════════════════${RESET}")
-    _NEW_LINES+=(" ${hdr}")
-    _NEW_LINES+=(" ${DIM}${CYAN}排序: ${sort_l} | 主题: ${_SSHM_THEME_NAMES[$((_SSHM_THEME_IDX))]}${RESET}")
-    _NEW_LINES+=("${BOLD}${CYAN}════════════════════════════════════════════════════════════${RESET}")
+    local tname="${_SSHM_THEME_NAMES[$((_SSHM_THEME_IDX))]}"
+    local tlabel="${_SSHM_THEMES[$tname]##* }"
+    local title_left=" ${BOLD}${ACCENT}SSH Manager${RESET} ${DIM}v${VERSION}${RESET}"
+    local title_right="${GREEN}●${RESET} ${up_count}/${total} 在线 ${DIM}·${RESET} 排序:${CYAN}${sort_l}${RESET} ${DIM}·${RESET} 主题:${MAGENTA}${tlabel}${RESET} "
+    _strip_ansi_var "$title_left"; _display_width_var "$_STRIP_OUT"; local lw=$_DW_OUT
+    _strip_ansi_var "$title_right"; _display_width_var "$_STRIP_OUT"; local rw=$_DW_OUT
+    local mid_gap=$((inner_w - lw - rw))
+    local gap_sp=""
+    (( mid_gap > 1 )) && printf -v gap_sp '%*s' "$mid_gap" "" || gap_sp="  "
+    _NEW_LINES+=("${ACCENT}╭${hbar}╮${RESET}")
+    _box_line_var "${title_left}${gap_sp}${title_right}" "$inner_w"
+    _NEW_LINES+=("$_BOX_OUT")
+
+    local search_line=""
+    if [[ -n "$filter_key" ]]; then
+        search_line=" ${ACCENT}/${RESET} ${BOLD}${filter_key}${RESET}${DIM}_${RESET}  ${DIM}(${total}/${_SSHM_TOTAL_NODES:-0} 匹配 · ESC 清除)${RESET}"
+    else
+        search_line=" ${ACCENT}/${RESET} ${DIM}输入关键词或 #tag 实时过滤...${RESET}"
+    fi
+    _box_line_var "$search_line" "$inner_w"
+    _NEW_LINES+=("$_BOX_OUT")
+    _NEW_LINES+=("${ACCENT}├${hbar}┤${RESET}")
 
     if [[ $total -eq 0 ]]; then
-        _NEW_LINES+=("")
-        _NEW_LINES+=("  ${YELLOW}${BOLD}  暂无节点${RESET}")
-        _NEW_LINES+=("  ${DIM}  请按 ${RESET}${BOLD}a${RESET}${DIM} 添加新节点${RESET}")
-        [[ -n "$filter_key" ]] && _NEW_LINES+=("  ${DIM}  或按 ${RESET}${BOLD}ESC${RESET}${DIM} 清除过滤条件${RESET}")
-        _NEW_LINES+=("")
-        _NEW_LINES+=("${BOLD}${CYAN}────────────────────────────────────────────────────────────${RESET}")
-        _NEW_LINES+=(" ${DIM}sshm v${VERSION} | 按 ${BOLD}h${RESET}${DIM} 查看帮助 | ${BOLD}q${RESET}${DIM} 退出${RESET}")
+        _box_line_var "" "$inner_w"; _NEW_LINES+=("$_BOX_OUT")
+        _box_line_var "  ${YELLOW}${BOLD}暂无节点${RESET}" "$inner_w"; _NEW_LINES+=("$_BOX_OUT")
+        _box_line_var "  ${DIM}请按 ${RESET}${BOLD}a${RESET}${DIM} 添加新节点，或按 ${RESET}${BOLD}i${RESET}${DIM} 导入配置${RESET}" "$inner_w"; _NEW_LINES+=("$_BOX_OUT")
+        [[ -n "$filter_key" ]] && { _box_line_var "  ${DIM}按 ${RESET}${BOLD}ESC${RESET}${DIM} 清除当前过滤条件${RESET}" "$inner_w"; _NEW_LINES+=("$_BOX_OUT"); }
+        _box_line_var "" "$inner_w"; _NEW_LINES+=("$_BOX_OUT")
+        _NEW_LINES+=("${ACCENT}├${hbar}┤${RESET}")
+        _box_line_var " ${DIM}${BOLD}a${RESET}${DIM} 添加  ${BOLD}i${RESET}${DIM} 导入  ${BOLD}t${RESET}${DIM} 主题  ${BOLD}h${RESET}${DIM} 帮助  ${BOLD}q${RESET}${DIM} 退出${RESET}" "$inner_w"
+        _NEW_LINES+=("$_BOX_OUT")
+        _NEW_LINES+=("${ACCENT}╰${hbar}╯${RESET}")
     else
         local hdr_id hdr_group hdr_name hdr_hp
         _pad_right_var "#" 2; hdr_id="$_PAD_OUT"
         _pad_right_var "Group" "$col_group"; hdr_group="$_PAD_OUT"
         _pad_right_var "Name" "$col_name"; hdr_name="$_PAD_OUT"
         _pad_right_var "Host:Port" "$col_hp"; hdr_hp="$_PAD_OUT"
-        _NEW_LINES+=("${DIM}   ${hdr_id}   ● ${hdr_group} ${hdr_name} ${hdr_hp}${RESET}")
-        local display_id=1 idx=0 row=0
+        _box_line_var "${DIM}   ${hdr_id} ${hdr_group} ${hdr_name} ${hdr_hp} 状态 认证  标签${RESET}" "$inner_w"
+        _NEW_LINES+=("$_BOX_OUT")
+
+        local scrollable=0 sb_start=0 sb_end=0
+        if (( total > visible_h )); then
+            scrollable=1
+            local sb_size=$(( (visible_h * visible_h + total - 1) / total ))
+            (( sb_size < 1 )) && sb_size=1
+            (( sb_size > visible_h )) && sb_size=$visible_h
+            sb_start=$(( _SSHM_SCROLL_OFFSET * (visible_h - sb_size) / (total - visible_h) ))
+            sb_end=$((sb_start + sb_size))
+        fi
+
+        local display_id=1 idx=0 row=0 prev_group=""
         for node in "${disp_nodes[@]}"; do
-            [[ $idx -lt ${_SSHM_SCROLL_OFFSET:-0} ]] && { ((++idx)); ((++display_id)); continue; }
+            [[ $idx -lt $_SSHM_SCROLL_OFFSET ]] && { ((++idx)); ((++display_id)); continue; }
             [[ $row -ge $visible_h ]] && break
 
             IFS='|' read -r original_id name group host port type tags <<<"$node"
-            local prefix=" "
-            local cursor=" "
+            local prefix=" " row_bg=""
             if [[ "$highlight" -eq 1 && $idx -eq $selected_idx ]]; then
-                prefix="${BOLD}${BLUE}▶${RESET}"
-                cursor="${BOLD}${BLUE}▸${RESET}"
+                prefix="${BOLD}${ACCENT}▸${RESET}"
+                row_bg="$SEL_BG"
             elif [[ "$highlight" -eq 2 && $idx -eq $selected_idx ]]; then
-                prefix="${BOLD}${RED}▶${RESET}"
-                cursor="${BOLD}${RED}▸${RESET}"
+                prefix="${BOLD}${RED}✕${RESET}"
+                row_bg="$DEL_BG"
             fi
-            local auth_icon="🔒"
-            [[ "$type" == "key" ]] && auth_icon="🔑"
-            # Ping status indicator (pure array lookup — pings initialized in batch via _init_ping_checks)
+
+            local auth_badge="${BLUE}[PWD]${RESET}"
+            [[ "$type" == "key" ]] && auth_badge="${YELLOW}[KEY]${RESET}"
+
             local ping_status ping_indicator
             ping_status="${_SSHM_PING_STATUS[$host]:-checking}"
             case "$ping_status" in
                 up)   ping_indicator="${GREEN}●${RESET}" ;;
-                down) ping_indicator="${RED}●${RESET}" ;;
-                *)    ping_indicator="${YELLOW}◐${RESET}" ;;  # checking
+                down) ping_indicator="${RED}○${RESET}" ;;
+                *)    ping_indicator="${YELLOW}◐${RESET}" ;;
             esac
+
             local id_str
             printf -v id_str "%2d" "$display_id"
-            local group_display="${group:-Default}"
-            _truncate_plain_var "$group_display" "$col_group"; group_display="$_TRUNC_OUT"
+
+            local raw_group="${group:-Default}"
+            local group_display="$raw_group"
+            if [[ "${_SSHM_SORT_MODE:-group}" == "group" && $row -gt 0 && "$raw_group" == "$prev_group" ]]; then
+                group_display="${DIM}  ·${RESET}"
+            else
+                _truncate_plain_var "$raw_group" "$col_group"
+                group_display="${CYAN}${_TRUNC_OUT}${RESET}"
+            fi
+            prev_group="$raw_group"
+
             local name_plain name_display
             _truncate_plain_var "$name" "$col_name"; name_plain="$_TRUNC_OUT"
             _highlight_match_var "$name_plain" "$filter_key"; name_display="$_HL_OUT"
-            local hp_display
-            _truncate_plain_var "${host}:${port}" "$col_hp"; hp_display="$_TRUNC_OUT"
-            local tag_display=""
-            [[ -n "${tags:-}" ]] && tag_display=" ${CYAN}#${tags//,/ #}${RESET}"
+            [[ $idx -eq $selected_idx ]] && name_display="${BOLD}${name_display}${RESET}"
+
+            local hp_plain="${host}:${port}" hp_display
+            _truncate_plain_var "$hp_plain" "$col_hp"; hp_plain="$_TRUNC_OUT"
+            if [[ "$hp_plain" == *":${port}" ]]; then
+                local h_only="${hp_plain%":${port}"}"
+                hp_display="${h_only}${DIM}:${port}${RESET}"
+            else
+                hp_display="$hp_plain"
+            fi
+
             local pad_group pad_name pad_hp
             _pad_right_var "$group_display" "$col_group"; pad_group="$_PAD_OUT"
             _pad_right_var "$name_display" "$col_name"; pad_name="$_PAD_OUT"
             _pad_right_var "$hp_display" "$col_hp"; pad_hp="$_PAD_OUT"
-            _NEW_LINES+=(" ${prefix} ${YELLOW}${id_str}${RESET} ${cursor} ${DIM}●${RESET} ${pad_group} ${pad_name} ${pad_hp} ${ping_indicator} ${auth_icon}${tag_display}")
+
+            local row_prefix=" ${prefix}${YELLOW}${id_str}${RESET} ${pad_group} ${pad_name} ${pad_hp}  ${ping_indicator}   ${auth_badge}"
+            local tag_display=""
+            if [[ -n "${tags:-}" ]]; then
+                _strip_ansi_var "$row_prefix"; _display_width_var "$_STRIP_OUT"
+                local rem_tag_w=$((inner_w - _DW_OUT - 2))
+                if (( rem_tag_w >= 4 )); then
+                    local raw_tags="#${tags//,/ #}"
+                    _truncate_plain_var "$raw_tags" "$rem_tag_w"
+                    tag_display=" ${MAGENTA}${_TRUNC_OUT}${RESET}"
+                fi
+            fi
+
+            local right_ch="${ACCENT}│${RESET}"
+            if [[ $scrollable -eq 1 ]]; then
+                if (( row >= sb_start && row < sb_end )); then
+                    right_ch="${ACCENT}█${RESET}"
+                else
+                    right_ch="${DIM}│${RESET}"
+                fi
+            fi
+
+            _box_line_var "${row_prefix}${tag_display}" "$inner_w" "$right_ch" "$row_bg"
+            _NEW_LINES+=("$_BOX_OUT")
             ((++display_id)); ((++idx)); ((++row))
         done
 
-        if [[ ${_SSHM_SCROLL_OFFSET:-0} -gt 0 ]]; then _NEW_LINES+=("  ${DIM}${CYAN}▲${RESET}"); fi
-        if [[ $total -gt $((_SSHM_SCROLL_OFFSET + visible_h)) ]]; then _NEW_LINES+=("  ${DIM}${CYAN}▼ 还有 $((total - _SSHM_SCROLL_OFFSET - visible_h)) 项${RESET}"); fi
-
-        _NEW_LINES+=("")
+        # Footer divider + status bar
+        _NEW_LINES+=("${ACCENT}├${hbar}┤${RESET}")
         local mode_hint=""
-        [[ "$highlight" -eq 2 ]] && mode_hint="${BOLD}${RED}[删除模式]${RESET} "
+        [[ "$highlight" -eq 2 ]] && mode_hint="${BOLD}${RED}[删除模式: Enter确认 / d取消]${RESET} "
         local sel_info=""
         if [[ $total -gt 0 && $selected_idx -lt $total ]]; then
             local sn sh
             IFS='|' read -r _ sn _ sh _ _ _ <<<"${disp_nodes[$selected_idx]}"
-            sel_info="${BOLD}${BLUE}${sn}${RESET}@${GREEN}${sh}${RESET} "
+            sel_info="${BOLD}${ACCENT}${sn}${RESET}${DIM}@${RESET}${GREEN}${sh}${RESET}"
         fi
-        _NEW_LINES+=(" ${mode_hint}${total}个节点 ${sel_info}${DIM}| 1-9直连 Enter连接 e编辑 p预览 s排序 r历史 u撤销 d删除 x导出 i导入 t主题 h帮助 q退出${RESET}")
+        local hints
+        if (( inner_w >= 96 )); then
+            hints="${DIM}1-9直连 Enter连接 a增 e编 d删 u撤 p览 s排 r史 t主题 x导 i入 h助 q退${RESET}"
+        else
+            hints="${DIM}Enter连 1-9 a增 e编 d删 u撤 p览 s排 r史 t主题 h助 q退${RESET}"
+        fi
+        local footer_content=" ${mode_hint}${sel_info}"
+        _strip_ansi_var "$footer_content"; _display_width_var "$_STRIP_OUT"; local fw=$_DW_OUT
+        _strip_ansi_var "$hints"; _display_width_var "$_STRIP_OUT"; local hw=$_DW_OUT
+        if (( fw + hw + 2 <= inner_w )); then
+            local fgap=$((inner_w - fw - hw - 1))
+            local fgsp=""
+            (( fgap > 0 )) && printf -v fgsp '%*s' "$fgap" ""
+            footer_content="${footer_content}${fgsp}${hints} "
+        elif (( fw + 2 <= inner_w )); then
+            footer_content=" ${mode_hint}${sel_info} ${DIM}| h帮助 q退出${RESET}"
+        fi
+        _box_line_var "$footer_content" "$inner_w"
+        _NEW_LINES+=("$_BOX_OUT")
+        _NEW_LINES+=("${ACCENT}╰${hbar}╯${RESET}")
     fi
 
     if [[ -n "${_SSHM_LAST_RENDERED[*]:-}" ]]; then
@@ -784,35 +964,33 @@ _preview_node() {
     IFS='|' read -r id name group host port type tags <<<"$target_node"
     printf '\033[H\033[J'
     echo ""
-    _echo "  ${BOLD}${CYAN}节点详情${RESET}"
-    _echo "  ${DIM}${CYAN}────────────────────────────────────────────────────────────${RESET}"
-    _echo ""
-    _echo "  ${BOLD}名称:${RESET}  ${YELLOW}${name}${RESET}"
-    _echo "  ${BOLD}分组:${RESET}  ${group:-Default}"
-    _echo "  ${BOLD}主机:${RESET}  ${GREEN}${host}${RESET}"
-    _echo "  ${BOLD}端口:${RESET}  ${GREEN}${port}${RESET}"
+    _echo "  ${ACCENT}╭─ ${BOLD}节点详情${RESET}${ACCENT} ───────────────────────────────────────────╮${RESET}"
+    _echo "  ${ACCENT}│${RESET}  ${BOLD}名称:${RESET}  ${YELLOW}${name}${RESET}"
+    _echo "  ${ACCENT}│${RESET}  ${BOLD}分组:${RESET}  ${CYAN}${group:-Default}${RESET}"
+    _echo "  ${ACCENT}│${RESET}  ${BOLD}主机:${RESET}  ${GREEN}${host}${RESET}"
+    _echo "  ${ACCENT}│${RESET}  ${BOLD}端口:${RESET}  ${WHITE}${port}${RESET}"
     local user_field
     read_node_info "$_SSHM_CONF" "$id" >/dev/null 2>&1
     user_field="${NODE_USER:-root}"
-    _echo "  ${BOLD}用户:${RESET}  ${user_field}"
-    _echo "  ${BOLD}认证:${RESET}  $(_auth_label "$type") $(_auth_icon "$type")"
-    [[ -n "${tags:-}" ]] && _echo "  ${BOLD}标签:${RESET}  ${CYAN}#${tags//,/ #}${RESET}"
-    echo ""
+    _echo "  ${ACCENT}│${RESET}  ${BOLD}用户:${RESET}  ${user_field}"
+    _echo "  ${ACCENT}│${RESET}  ${BOLD}认证:${RESET}  $(_auth_label "$type") $(_auth_icon "$type")"
+    [[ -n "${tags:-}" ]] && _echo "  ${ACCENT}│${RESET}  ${BOLD}标签:${RESET}  ${MAGENTA}#${tags//,/ #}${RESET}"
     local alive="无法检测"
     local ping_status
     ping_status=$(_get_ping_status "$host")
     case "$ping_status" in
-        up)   alive="${GREEN}可达${RESET}" ;;
-        down) alive="${RED}不可达${RESET}" ;;
-        *)    alive="${YELLOW}检测中...${RESET}" ;;
+        up)   alive="${GREEN}● 可达${RESET}" ;;
+        down) alive="${RED}○ 不可达${RESET}" ;;
+        *)    alive="${YELLOW}◐ 检测中...${RESET}" ;;
     esac
-    _echo "  ${BOLD}状态:${RESET}  ${alive}"
+    _echo "  ${ACCENT}│${RESET}  ${BOLD}状态:${RESET}  ${alive}"
+    _echo "  ${ACCENT}╰──────────────────────────────────────────────────────╯${RESET}"
     echo ""
-    _echo "  ${DIM}${BLUE}Enter${RESET} 连接   ${BLUE}e${RESET} 编辑   ${DIM}其他键返回${RESET}"
+    _echo "  ${GREEN}Enter${RESET} 连接   ${BLUE}e${RESET} 编辑   ${DIM}其他键返回${RESET}"
     local key
     key=$(_read_key)
     case "$key" in
-        ENTER) ssh_connect "$id"; return 0 ;;
+        ENTER) _tui_connect_node "$target_node"; return 0 ;;
         e|E) _edit_node "$target_node"; return 0 ;;
     esac
 }
@@ -822,11 +1000,13 @@ _tui_connect_node() {
     local node_id node_name node_host
     IFS='|' read -r node_id node_name _ node_host _ _ _ <<<"$target_node"
     _record_connection "$node_name" "$node_host"
+    _tui_leave_alt_screen
+    _tui_cursor_show
     printf '\033[H\033[J'
-    _echo "\n  ${BLUE}╔══════════════════════════════════════════════════════╗${RESET}"
-    _echo "  ${BLUE}║${RESET}  ${YELLOW}${BOLD}连接中:${RESET} ${node_name}"
-    _echo "  ${BLUE}║${RESET}  ${GREEN}${node_host}${RESET}"
-    _echo "  ${BLUE}╚══════════════════════════════════════════════════════╝${RESET}"
+    _echo "\n  ${ACCENT}╭──────────────────────────────────────────────────────╮${RESET}"
+    _echo "  ${ACCENT}│${RESET}  ${YELLOW}${BOLD}连接中:${RESET} ${node_name}"
+    _echo "  ${ACCENT}│${RESET}  ${GREEN}${node_host}${RESET}"
+    _echo "  ${ACCENT}╰──────────────────────────────────────────────────────╯${RESET}"
     echo ""
     ssh_connect "$node_id"
     local conn_status=$?
@@ -842,6 +1022,7 @@ _tui_connect_node() {
         esac
         sleep 1.5
     fi
+    _tui_enter_alt_screen
     _SSHM_LAST_RENDERED=()
 }
 
@@ -857,6 +1038,7 @@ _interactive_list() {
     trap 'filter_key=""; selected_idx=0; _SSHM_SCROLL_OFFSET=0' SIGINT
     trap '_SSHM_RESIZED=1' SIGWINCH
     trap '_cleanup_ping_jobs' EXIT
+    _tui_enter_alt_screen
 
     local need_render=1
     while true; do
@@ -941,17 +1123,17 @@ _interactive_list() {
             ;;
         r|R)
             if [[ -f "$_SSHM_HISTORY_FILE" ]]; then
-    printf '\033[H\033[J'
-                _echo "  ${BOLD}${CYAN}最近连接${RESET}"
-                _echo "  ${DIM}${CYAN}────────────────────────────────────────────────────────────${RESET}"
+                printf '\033[H\033[J'
                 echo ""
+                _echo "  ${ACCENT}╭─ ${BOLD}最近连接${RESET}${ACCENT} ───────────────────────────────────────────╮${RESET}"
                 local i=1
                 while IFS='|' read -r name host ts; do
                     local dt
                     dt=$(date -d "@$ts" '+%m-%d %H:%M' 2>/dev/null || date -r "$ts" '+%m-%d %H:%M' 2>/dev/null || echo "---")
-                    printf "  ${YELLOW}%2d.${RESET} %-16s %-22s %s\n" "$i" "$name" "$host" "$dt"
-                    ((i++))
+                    printf "  ${ACCENT}│${RESET} ${YELLOW}%2d.${RESET} %-16s ${GREEN}%-22s${RESET} ${DIM}%s${RESET}\n" "$i" "$name" "$host" "$dt"
+                    ((++i))
                 done < <(_get_recent)
+                _echo "  ${ACCENT}╰──────────────────────────────────────────────────────╯${RESET}"
                 echo ""
                 _echo "  ${DIM}按任意键返回...${RESET}"
                 read -n 1 -r -p "" _
@@ -1031,38 +1213,24 @@ _interactive_list() {
 show_help() {
     printf '\033[H\033[J'
     echo ""
-    _echo "  ${BOLD}${CYAN}SSH Manager v${VERSION} 帮助${RESET}"
-    _echo "  ${DIM}${CYAN}────────────────────────────────────────────────────────────${RESET}"
+    _echo "  ${ACCENT}╭─ ${BOLD}SSH Manager v${VERSION} 帮助${RESET}${ACCENT} ────────────────────────────────────╮${RESET}"
+    _echo "  ${ACCENT}│${RESET} ${BOLD}${GREEN}列表导航${RESET}"
+    _echo "  ${ACCENT}│${RESET}   ${CYAN}↑ ↓ / PgUp PgDn${RESET}   选择节点            ${CYAN}g / G${RESET}     跳到顶部 / 底部"
+    _echo "  ${ACCENT}│${RESET}   ${CYAN}Enter / 1-9${RESET}       连接到节点          ${CYAN}输入文字${RESET}  实时过滤 (支持 #tag)"
+    _echo "  ${ACCENT}│${RESET}   ${CYAN}ESC / 退格${RESET}        清除 / 删减过滤     ${CYAN}Ctrl+C${RESET}    重置过滤并返回顶部"
+    _echo "  ${ACCENT}│${RESET}"
+    _echo "  ${ACCENT}│${RESET} ${BOLD}${GREEN}快捷键${RESET}"
+    _echo "  ${ACCENT}│${RESET}   ${CYAN}a${RESET} 添加   ${CYAN}e${RESET} 编辑   ${CYAN}d${RESET} 删除   ${CYAN}u${RESET} 撤销   ${CYAN}p${RESET} 预览   ${CYAN}s${RESET} 排序"
+    _echo "  ${ACCENT}│${RESET}   ${CYAN}r${RESET} 历史   ${CYAN}x${RESET} 导出   ${CYAN}i${RESET} 导入   ${CYAN}t${RESET} 主题   ${CYAN}h${RESET} 帮助   ${CYAN}q${RESET} 退出"
+    _echo "  ${ACCENT}│${RESET}"
+    _echo "  ${ACCENT}│${RESET} ${BOLD}${GREEN}命令行与环境${RESET}"
+    _echo "  ${ACCENT}│${RESET}   sshm <keyword>             搜索并直连匹配节点"
+    _echo "  ${ACCENT}│${RESET}   sshm --config <file>       指定配置文件 (或 SSH_MANAGER_CONFIG)"
+    _echo "  ${ACCENT}│${RESET}   sshm --list --format json  以 text / json 列出节点"
+    _echo "  ${ACCENT}│${RESET}   sshm --validate            校验配置文件语法"
+    _echo "  ${ACCENT}╰──────────────────────────────────────────────────────────────╯${RESET}"
     echo ""
-    _echo "  ${BOLD}${GREEN}列表导航${RESET}"
-    _echo "    ${BLUE}↑ ↓${RESET}        选择节点，当前行高亮"
-    _echo "    ${BLUE}g / G${RESET}      跳转顶部 / 底部"
-    _echo "    ${BLUE}1-9${RESET}        快速直连对应序号节点"
-    _echo "    ${BLUE}Enter${RESET}      连接到选中节点"
-    _echo "    ${BLUE}输入文字${RESET}   实时过滤节点列表（支持 #tag 按标签过滤）"
-    _echo "    ${BLUE}ESC${RESET}        清除过滤条件"
-    _echo "    ${BLUE}退格${RESET}       删除最后一个过滤字符"
-    echo ""
-    _echo "  ${BOLD}${GREEN}快捷键${RESET}"
-    _echo "    ${BLUE}a${RESET}   添加节点     ${BLUE}e${RESET}   编辑节点     ${BLUE}d${RESET}   删除模式"
-    _echo "    ${BLUE}u${RESET}   撤销删除     ${BLUE}p${RESET}   预览详情     ${BLUE}s${RESET}   切换排序"
-    _echo "    ${BLUE}r${RESET}   最近连接     ${BLUE}x${RESET}   导出配置     ${BLUE}i${RESET}   导入配置"
-    _echo "    ${BLUE}t${RESET}   主题切换     ${BLUE}h${RESET}   帮助         ${BLUE}q${RESET}   退出"
-    echo ""
-    _echo "  ${BOLD}${GREEN}命令行${RESET}"
-    _echo "    sshm <keyword>       直接搜索并连接匹配节点"
-    _echo "    sshm --config <f>    使用指定配置文件"
-    _echo "    sshm --list          列出所有节点"
-    _echo "    sshm --list --format json   JSON 格式输出"
-    _echo "    sshm --validate      校验配置文件"
-    _echo "    sshm --help          显示帮助"
-    echo ""
-    _echo "  ${BOLD}${GREEN}环境变量${RESET}"
-    echo "    ${BLUE}SSH_MANAGER_CONFIG${RESET}   配置文件路径"
-    echo ""
-    _echo "  ${YELLOW}${BOLD}安全提示${RESET}"
-    _echo "    ${DIM}密码以明文存储在 config.yaml 中，请确保文件权限为 600，${RESET}"
-    _echo "    ${DIM}并推荐使用 SSH 密钥认证。${RESET}"
+    _echo "  ${YELLOW}安全提示:${RESET} ${DIM}推荐优先使用 SSH 密钥认证或 (env:VAR) 引用密码。${RESET}"
     echo ""
     _echo "  ${DIM}按任意键返回...${RESET}"
     read -n 1 -r -p "" _
