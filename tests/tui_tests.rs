@@ -245,6 +245,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             cfg: &ConfigFile {
                 nodes: nodes.clone(),
             },
+            connecting: None,
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
         let rendered = buffer_text(terminal.backend().buffer());
@@ -311,6 +312,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         cfg: &ConfigFile {
             nodes: nodes.clone(),
         },
+        connecting: None,
     };
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
     let buf = terminal.backend().buffer();
@@ -501,6 +503,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
+        connecting: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -639,6 +642,7 @@ fn test_search_mode_rendering_header_and_footer() {
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
+        connecting: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -748,6 +752,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
+        connecting: None,
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
     let narrow_text = buffer_text(narrow_term.backend().buffer());
@@ -846,6 +851,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
+        connecting: None,
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
     let wide_text = buffer_text(wide_term.backend().buffer());
@@ -1058,6 +1064,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         total_nodes: 2,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
+        connecting: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1129,6 +1136,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         total_nodes: 1,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
+        connecting: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let scrolled_text = buffer_text(terminal.backend().buffer());

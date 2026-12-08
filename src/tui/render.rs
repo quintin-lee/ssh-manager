@@ -24,6 +24,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView {
     List,
+    Connecting,
     Preview,
     Help,
     History,
@@ -79,6 +80,8 @@ pub struct RenderContext<'a> {
     pub total_nodes: usize,
     pub config_path: &'a str,
     pub cfg: &'a ConfigFile,
+    /// 正在连接的节点信息，Some 时在 TUI 中显示"连接中..."覆盖层
+    pub connecting: Option<&'a super::ConnectingInfo>,
 }
 
 pub fn truncate_display_width(s: &str, max_width: usize) -> String {
@@ -374,6 +377,7 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
 
     match ctx.view {
         AppView::List => {}
+        AppView::Connecting => render_connecting_modal(frame, area, ctx, &theme),
         AppView::Preview => render_preview_modal(frame, area, ctx, &theme),
         AppView::Help => render_help_modal(frame, area, &theme),
         AppView::History => render_history_modal(frame, area, ctx, &theme),
@@ -381,6 +385,61 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         AppView::Form => render_form_modal(frame, area, ctx, &theme),
         AppView::ExportMenu | AppView::ImportMenu => render_io_modal(frame, area, ctx, &theme),
     }
+}
+
+/// 全屏"连接中..."覆盖层，连接期间保持 TUI 可见，不切回原始终端。
+fn render_connecting_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let info = ctx
+        .connecting
+        .map(|c| format!("{} ({}:{})", c.node.name, c.node.host, c.node.port));
+    let title = match &info {
+        Some(s) => format!("正在连接: {s}"),
+        None => "正在连接...".to_string(),
+    };
+    let text = vec![
+        ratatui::text::Line::from(""),
+        ratatui::text::Line::from(""),
+        ratatui::text::Line::from(Span::styled(
+            title,
+            Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+        )),
+        ratatui::text::Line::from(""),
+        ratatui::text::Line::from(Span::styled(
+            "正在建立 SSH 连接并完成认证，请稍候……",
+            Style::default().fg(theme.muted),
+        )),
+        ratatui::text::Line::from(""),
+        ratatui::text::Line::from(Span::styled(
+            "连接完成后将自动打开会话标签页",
+            Style::default().fg(theme.muted),
+        )),
+    ];
+    let block = Block::default()
+        .title(Span::styled("SSH 连接", Style::default().fg(theme.bold)))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .style(Style::default().bg(theme.bg));
+    let paragraph = Paragraph::new(text)
+        .block(block)
+        .alignment(ratatui::layout::Alignment::Center)
+        .wrap(Wrap { trim: true });
+    let popup_area = centered_rect(area, 50, 30);
+    frame.render_widget(Clear, popup_area);
+    frame.render_widget(paragraph, popup_area);
+}
+
+/// 在给定区域内居中计算一个子矩形。
+fn centered_rect(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
+    let popup_w = (area.width as u32 * percent_x as u32 / 100).clamp(20, area.width.into()) as u16;
+    let popup_h = (area.height as u32 * percent_y as u32 / 100).clamp(5, area.height.into()) as u16;
+    let left = (area.width - popup_w) / 2;
+    let top = (area.height - popup_h) / 2;
+    Rect::new(left, top, popup_w, popup_h)
 }
 
 fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme: &ThemePalette) {

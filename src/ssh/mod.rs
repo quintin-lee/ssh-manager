@@ -5,7 +5,7 @@ pub mod pty;
 
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
-use crate::ssh::jump::connect_session_chain;
+use crate::ssh::jump::{connect_session_chain, ConnectedChain};
 use crate::ssh::pty::run_interactive_session;
 use russh::client as russh_client;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,35 @@ pub async fn connect_node(
         prompter,
         SessionIo::Stdio,
         ConnectOptions::default(),
+    )
+    .await
+}
+
+/// 仅建立 SSH 连接并完成认证，不进入交互式会话。
+/// 适合在 TUI 中后台调用，连接成功后再决定是否打开标签页或全屏会话。
+pub async fn establish_connection(
+    cfg: &ConfigFile,
+    node: &Node,
+    known_hosts_path: &Path,
+    home: &Path,
+    prompter: &dyn InteractionPrompt,
+    opts: ConnectOptions,
+) -> Result<ConnectedChain, AppError> {
+    let russh_cfg = Arc::new(russh_client::Config {
+        keepalive_interval: opts.keepalive_interval,
+        keepalive_max: opts.keepalive_max,
+        inactivity_timeout: None,
+        ..Default::default()
+    });
+
+    connect_session_chain(
+        cfg,
+        node,
+        known_hosts_path,
+        home,
+        prompter,
+        russh_cfg,
+        opts.connect_timeout,
     )
     .await
 }
