@@ -246,7 +246,7 @@ fn run() -> Result<i32, AppError> {
         }
     }
 
-    Err(AppError::Message("交互界面尚未接入".to_string()))
+    ssh_manager::tui::run_tui(resolved)
 }
 
 fn main() {
