@@ -57,7 +57,7 @@ _bold_fg() {
     fi
 }
 
-declare -A _SSHM_THEMES
+declare -gA _SSHM_THEMES
 # Format: name="fg_red fg_green fg_yellow fg_blue fg_magenta fg_cyan fg_white bold_color label"
 _SSHM_THEMES[dark]="31 32 33 94 35 36 37 37 深色"
 _SSHM_THEMES[light]="91 92 93 34 95 96 97 97 亮色"
@@ -75,9 +75,9 @@ _SSHM_THEME_NAMES=(dark light ocean sunset forest monokai nord dracula gruvbox t
 _SSHM_THEME_IDX=0
 
 # Ping cache for async connectivity checks
-declare -A _SSHM_PING_STATUS    # host -> "up"/"down"/"checking"
-declare -A _SSHM_PING_TIME      # host -> epoch seconds
-declare -A _SSHM_PING_PID       # host -> background PID
+declare -gA _SSHM_PING_STATUS    # host -> "up"/"down"/"checking"
+declare -gA _SSHM_PING_TIME      # host -> epoch seconds
+declare -gA _SSHM_PING_PID       # host -> background PID
 _SSHM_PING_TTL=30                # cache TTL in seconds
 _SSHM_PING_TIMEOUT=2             # ping timeout per host
 _SSHM_PING_MAX_JOBS=16           # max concurrent background pings
@@ -162,7 +162,7 @@ _init_ping_checks() {
     now=$(date +%s)
     local pid
     for pid in "${_SSHM_PING_PID[@]}"; do
-        [[ -n "$pid" ]] && ((active_jobs++))
+        [[ -n "$pid" ]] && ((++active_jobs))
     done
 
     local -A seen_hosts=()
@@ -201,7 +201,7 @@ _init_ping_checks() {
 
         # Start new background ping
         _ping_bg_check "$host"
-        ((active_jobs++))
+        ((++active_jobs))
     done
 }
 
@@ -668,9 +668,10 @@ _render_list() {
     _SSHM_RENDERED_NODES=("${disp_nodes[@]}")
 
     local total=${#disp_nodes[@]}
-    if [[ $selected_idx -lt ${_SSHM_SCROLL_OFFSET:-0} ]]; then _SSHM_SCROLL_OFFSET=$selected_idx; fi
+    _SSHM_SCROLL_OFFSET="${_SSHM_SCROLL_OFFSET:-0}"
+    if [[ $selected_idx -lt $_SSHM_SCROLL_OFFSET ]]; then _SSHM_SCROLL_OFFSET=$selected_idx; fi
     if [[ $total -gt 0 && $selected_idx -ge $((_SSHM_SCROLL_OFFSET + visible_h)) ]]; then _SSHM_SCROLL_OFFSET=$((selected_idx - visible_h + 1)); fi
-    [[ ${_SSHM_SCROLL_OFFSET:-0} -lt 0 ]] && _SSHM_SCROLL_OFFSET=0
+    [[ $_SSHM_SCROLL_OFFSET -lt 0 ]] && _SSHM_SCROLL_OFFSET=0
 
     local -a _NEW_LINES=()
 
@@ -699,7 +700,7 @@ _render_list() {
         _NEW_LINES+=("${DIM}   ${hdr_id}   ● ${hdr_group} ${hdr_name} ${hdr_hp}${RESET}")
         local display_id=1 idx=0 row=0
         for node in "${disp_nodes[@]}"; do
-            [[ $idx -lt ${_SSHM_SCROLL_OFFSET:-0} ]] && { ((idx++)); ((display_id++)); continue; }
+            [[ $idx -lt ${_SSHM_SCROLL_OFFSET:-0} ]] && { ((++idx)); ((++display_id)); continue; }
             [[ $row -ge $visible_h ]] && break
 
             IFS='|' read -r original_id name group host port type tags <<<"$node"
@@ -738,7 +739,7 @@ _render_list() {
             _pad_right_var "$name_display" "$col_name"; pad_name="$_PAD_OUT"
             _pad_right_var "$hp_display" "$col_hp"; pad_hp="$_PAD_OUT"
             _NEW_LINES+=(" ${prefix} ${YELLOW}${id_str}${RESET} ${cursor} ${DIM}●${RESET} ${pad_group} ${pad_name} ${pad_hp} ${ping_indicator} ${auth_icon}${tag_display}")
-            ((display_id++)); ((idx++)); ((row++))
+            ((++display_id)); ((++idx)); ((++row))
         done
 
         if [[ ${_SSHM_SCROLL_OFFSET:-0} -gt 0 ]]; then _NEW_LINES+=("  ${DIM}${CYAN}▲${RESET}"); fi

@@ -25,7 +25,9 @@ _echo() { printf '%b\n' "$*"; }
 _die()  { _echo "${RED}$*${RESET}" >&2; exit 1; }
 
 _require_bash4() {
-    [[ "${BASH_VERSINFO[0]}" -ge 4 ]] || _die "Bash 4.0+ required (current: ${BASH_VERSION}). Install with: brew install bash"
+    if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) )); then
+        _die "Bash 4.2+ required (current: ${BASH_VERSION}). Install with: brew install bash"
+    fi
 }
 
 _require_bash4

@@ -212,3 +212,15 @@ EOF
     out=$(sanitize_yaml_value $'line1\nline2')
     [[ "$out" == "line1 line2" ]]
 }
+
+@test "sourced inside function keeps _SSHM_PING_PID and _SSHM_THEMES associative for IP hosts" {
+    local cfg="${WORK_DIR}/ip.yaml"
+    echo "nodes:" > "$cfg"
+    _yaml_append_node "$cfg" "ipnode" "Prod" "10.252.216.21" "22" "root" "pass" "pw" "" ""
+    _SSHM_CONF="$cfg"
+    _SSHM_CONF_DIRTY=1
+    _render_list 0 "" 1 >/dev/null
+    _cleanup_ping_jobs
+    [[ -n "${_SSHM_THEMES[dracula]:-}" ]]
+    [[ -n "${_SSHM_PING_STATUS[10.252.216.21]:-}" ]]
+}
