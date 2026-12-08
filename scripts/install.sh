@@ -55,8 +55,18 @@ cleanup() {
 # 捕获信号
 trap cleanup EXIT SIGINT SIGTERM
 
+# 定位源码根目录（支持直接运行 ./scripts/install.sh 或 tarball 根目录运行 ./install.sh）
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "${SCRIPT_DIR}/bin/sshm.sh" ]]; then
+    SRC_ROOT="${SCRIPT_DIR}"
+elif [[ -f "${SCRIPT_DIR}/../bin/sshm.sh" ]]; then
+    SRC_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+else
+    SRC_ROOT="$(pwd)"
+fi
+
 # 版本和包名称
-VERSION=$(cat "VERSION" 2>/dev/null || echo "0.2")
+VERSION=$(cat "${SRC_ROOT}/VERSION" 2>/dev/null || echo "0.2")
 PKG_NAME="ssh-manager"
 
 # 默认安装路径
@@ -73,6 +83,29 @@ DOC_PATH="${DOC_DIR:-$DEFAULT_DOC_PATH}"
 LICENSE_PATH="${LICENSE_DIR:-$DEFAULT_LICENSE_PATH}"
 LIB_PATH="${LIB_DIR:-$DEFAULT_LIB_PATH}"
 CONF_TEMPLATE_PATH="$CONF_DIR/config.yaml.example"
+UNINSTALL_BIN="/usr/local/bin/ssh-manager-uninstall"
+
+# 解析命令行参数
+case "${1:-}" in
+    --help|-h)
+        echo "Usage: sudo $0 [--help|--uninstall]"
+        echo "  --help, -h     显示安装脚本帮助"
+        echo "  --uninstall    卸载已安装的 ssh-manager"
+        exit 0
+        ;;
+    --uninstall)
+        if [[ "$(id -u)" -ne 0 ]]; then
+            log_error "需要以 root 权限运行（使用 sudo）"
+            exit 1
+        fi
+        if [[ -x "$UNINSTALL_BIN" ]]; then
+            exec "$UNINSTALL_BIN"
+        else
+            log_error "未找到卸载脚本: $UNINSTALL_BIN"
+            exit 1
+        fi
+        ;;
+esac
 
 log_info "SSH Manager $VERSION 安装脚本开始执行"
 
@@ -148,6 +181,8 @@ check_dependency chmod coreutils
 check_dependency rm coreutils
 
 log_info "所有依赖项检查完成"
+
+cd "$SRC_ROOT"
 
 # 验证源文件是否存在
 if [[ ! -f "bin/sshm.sh" ]]; then
@@ -302,49 +337,55 @@ fi
 
 # 创建卸载脚本
 log_info "创建卸载脚本..."
-if cat > /usr/local/bin/ssh-manager-uninstall << 'EOF'
+if {
+    cat > "$UNINSTALL_BIN" << EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
+BIN_PATH="${BIN_PATH}"
+CONF_DIR="${CONF_DIR}"
+DOC_PATH="${DOC_PATH}"
+LICENSE_PATH="${LICENSE_PATH}"
+LIB_PATH="${LIB_PATH}"
+UNINSTALL_BIN="${UNINSTALL_BIN}"
+EOF
+    cat >> "$UNINSTALL_BIN" << 'EOF'
+
 # 设置颜色输出
-RED='\\033[0;31m'
-GREEN='\\033[0;32m'
-YELLOW='\\033[1;33m'
-BLUE='\\033[0;34m'
-NC='\\033[0m' # No Color
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
 
 log_info() {
-    echo -e "\${BLUE}[INFO]\${NC} \$1"
+    echo -e "${BLUE}[INFO]${NC} $1"
 }
 
 log_success() {
-    echo -e "\${GREEN}[SUCCESS]\${NC} \$1"
+    echo -e "${GREEN}[SUCCESS]${NC} $1"
 }
 
 log_warn() {
-    echo -e "\${YELLOW}[WARNING]\${NC} \$1"
+    echo -e "${YELLOW}[WARNING]${NC} $1"
 }
 
 log_error() {
-    echo -e "\${RED}[ERROR]\${NC} \$1" >&2
+    echo -e "${RED}[ERROR]${NC} $1" >&2
 }
 
 # 检查是否为 root 用户
-if [ "\$(id -u)" -ne 0 ]; then
+if [ "$(id -u)" -ne 0 ]; then
     log_error "错误：需要以 root 权限运行"
     exit 1
 fi
 
 # 确认卸载
-read -p "确定要卸载 SSH Manager 吗？(y/N): " confirm
-if [[ ! "\$confirm" =~ ^[Yy]$ ]]; then
+read -r -p "确定要卸载 SSH Manager 吗？(y/N): " confirm
+if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
     log_info "取消卸载"
     exit 0
 fi
-
-# 停止可能正在运行的服务或进程
-log_info "停止可能的相关进程..."
-pkill -f "sshm" 2>/dev/null || true
 
 # 删除主要文件
 if rm -f "$BIN_PATH"; then
@@ -354,7 +395,7 @@ else
 fi
 
 # 删除卸载脚本本身
-if rm -f /usr/local/bin/ssh-manager-uninstall; then
+if rm -f "$UNINSTALL_BIN"; then
     log_success "已删除卸载脚本"
 else
     log_warn "删除卸载脚本失败或文件不存在"
@@ -362,16 +403,17 @@ fi
 
 # 删除库文件
 for _f in yaml_parser.sh yaml_ops.sh config.sh util.sh ssh.sh node_cmd.sh tui.sh ssh_connect.tcl; do
-    rm -f "$LIB_PATH/${_f}" 2>/dev/null
+    rm -f "$LIB_PATH/${_f}" 2>/dev/null || true
 done
 log_success "已删除库文件"
-rm -f "$LIB_PATH/VERSION" 2>/dev/null
+rm -f "$LIB_PATH/VERSION" 2>/dev/null || true
 rmdir "$LIB_PATH" 2>/dev/null || true
 unset _f
 
 # 删除补全文件
-rm -f /usr/share/bash-completion/completions/sshm 2>/dev/null
-rm -f /usr/share/zsh/site-functions/_sshm 2>/dev/null
+rm -f /usr/share/bash-completion/completions/sshm 2>/dev/null || true
+rm -f /usr/share/zsh/site-functions/_sshm 2>/dev/null || true
+rm -f /usr/share/fish/vendor_completions.d/sshm.fish 2>/dev/null || true
 
 # 删除配置目录（如果为空）
 if [ -d "$CONF_DIR" ]; then
@@ -382,12 +424,14 @@ if [ -d "$CONF_DIR" ]; then
     fi
 fi
 
-# 删除文档和许可证目录
-if rm -rf "$(dirname "$DOC_PATH")"; then
+# 删除文档和许可证目录（仅删除 ssh-manager 自身目录，不删父目录）
+if [ -n "$DOC_PATH" ] && [ -d "$DOC_PATH" ]; then
+    rm -rf "$DOC_PATH"
     log_success "已删除文档目录"
 fi
 
-if rm -rf "$(dirname "$LICENSE_PATH")"; then
+if [ -n "$LICENSE_PATH" ] && [ -d "$LICENSE_PATH" ]; then
+    rm -rf "$LICENSE_PATH"
     log_success "已删除许可证目录"
 fi
 
@@ -395,8 +439,9 @@ fi
 log_info "注意：用户配置文件 ~/.config/ssh-manager/ 未删除（包含敏感信息）"
 log_success "SSH Manager 已成功卸载"
 EOF
+}
 then
-    if chmod 755 /usr/local/bin/ssh-manager-uninstall; then
+    if chmod 755 "$UNINSTALL_BIN"; then
         log_success "卸载脚本已安装并设置权限"
     else
         log_error "设置卸载脚本权限失败"

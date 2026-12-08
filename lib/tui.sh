@@ -325,7 +325,7 @@ _choose_theme() {
             _echo "  ${DIM}${CYAN}▲ 还有 ${start} 项${RESET}"
         fi
         if [[ $((start + max_visible)) -lt $total ]]; then
-            _echo "  ${DIM}${CYAN}▼ 还有 $(($total - start - max_visible)) 项${RESET}"
+            _echo "  ${DIM}${CYAN}▼ 还有 $((total - start - max_visible)) 项${RESET}"
         fi
 
         echo ""
@@ -495,10 +495,11 @@ _render_list() {
         _NEW_LINES+=("${BOLD}${CYAN}────────────────────────────────────────────────────────────${RESET}")
         _NEW_LINES+=(" ${DIM}sshm v${VERSION} | 按 ${BOLD}h${RESET}${DIM} 查看帮助 | ${BOLD}q${RESET}${DIM} 退出${RESET}")
     else
-        local hdr_id=$(_pad_right "#" 2)
-        local hdr_group=$(_pad_right "Group" 12)
-        local hdr_name=$(_pad_right "Name" 14)
-        local hdr_hp=$(_pad_right "Host:Port" 26)
+        local hdr_id hdr_group hdr_name hdr_hp
+        hdr_id=$(_pad_right "#" 2)
+        hdr_group=$(_pad_right "Group" 12)
+        hdr_name=$(_pad_right "Name" 14)
+        hdr_hp=$(_pad_right "Host:Port" 26)
         _NEW_LINES+=("${DIM}   ${hdr_id}   ● ${hdr_group} ${hdr_name} ${hdr_hp}${RESET}")
         local display_id=1 idx=0 row=0
         for node in "${disp_nodes[@]}"; do
@@ -778,16 +779,28 @@ _interactive_list() {
             else
                 local num_idx=$((key - 1))
                 if [[ $num_idx -lt ${#_SSHM_RENDERED_NODES[@]} ]]; then
-                    local tn ode_id ode_name ode_host
+                    local tn node_id node_name node_host
                     tn="${_SSHM_RENDERED_NODES[$num_idx]}"
-                    ode_id=$(echo "$tn" | cut -d'|' -f1)
-                    ode_name=$(echo "$tn" | cut -d'|' -f2)
-                    ode_host=$(echo "$tn" | cut -d'|' -f4)
-                    _record_connection "$ode_name" "$ode_host"
+                    node_id=$(echo "$tn" | cut -d'|' -f1)
+                    node_name=$(echo "$tn" | cut -d'|' -f2)
+                    node_host=$(echo "$tn" | cut -d'|' -f4)
+                    _record_connection "$node_name" "$node_host"
                     printf '\033[H\033[J'
-                    _echo "\n  ${BLUE}>>> ${YELLOW}${ode_name}${RESET} @ ${GREEN}${ode_host}${RESET}\n"
-                    ssh_connect "$ode_id"
-                    local cs=$?; [[ $cs -ne 0 ]] && sleep 1.5
+                    _echo "\n  ${BLUE}>>> ${YELLOW}${node_name}${RESET} @ ${GREEN}${node_host}${RESET}\n"
+                    ssh_connect "$node_id"
+                    local cs=$?
+                    if [[ $cs -ne 0 ]]; then
+                        case $cs in
+                            1) _echo "${RED}连接超时${RESET}" ;;
+                            2) _echo "${RED}认证失败${RESET}" ;;
+                            3) _echo "${RED}连接被拒绝${RESET}" ;;
+                            4) _echo "${RED}主机不可达${RESET}" ;;
+                            5) _echo "${RED}主机密钥验证失败${RESET}" ;;
+                            6) _echo "${RED}无法解析主机名${RESET}" ;;
+                            *) _echo "${RED}连接异常退出 ($cs)${RESET}" ;;
+                        esac
+                        sleep 1.5
+                    fi
                     _SSHM_LAST_RENDERED=()
                 fi
             fi
@@ -814,14 +827,17 @@ show_help() {
     echo ""
     _echo "  ${BOLD}${GREEN}列表导航${RESET}"
     _echo "    ${BLUE}↑ ↓${RESET}        选择节点，当前行高亮"
-    _echo "    ${BLUE}Enter${RESET}     连接到选中节点"
-    _echo "    ${BLUE}输入文字${RESET}   实时过滤节点列表"
-    _echo "    ${BLUE}ESC${RESET}       清除过滤条件"
-    _echo "    ${BLUE}退格${RESET}      删除最后一个过滤字符"
+    _echo "    ${BLUE}g / G${RESET}      跳转顶部 / 底部"
+    _echo "    ${BLUE}1-9${RESET}        快速直连对应序号节点"
+    _echo "    ${BLUE}Enter${RESET}      连接到选中节点"
+    _echo "    ${BLUE}输入文字${RESET}   实时过滤节点列表（支持 #tag 按标签过滤）"
+    _echo "    ${BLUE}ESC${RESET}        清除过滤条件"
+    _echo "    ${BLUE}退格${RESET}       删除最后一个过滤字符"
     echo ""
     _echo "  ${BOLD}${GREEN}快捷键${RESET}"
-    _echo "    ${BLUE}a${RESET}   添加节点     ${BLUE}d${RESET}   删除模式     ${BLUE}e${RESET}   编辑节点"
-    _echo "    ${BLUE}p${RESET}   预览详情     ${BLUE}x${RESET}   导出配置     ${BLUE}i${RESET}   导入"
+    _echo "    ${BLUE}a${RESET}   添加节点     ${BLUE}e${RESET}   编辑节点     ${BLUE}d${RESET}   删除模式"
+    _echo "    ${BLUE}u${RESET}   撤销删除     ${BLUE}p${RESET}   预览详情     ${BLUE}s${RESET}   切换排序"
+    _echo "    ${BLUE}r${RESET}   最近连接     ${BLUE}x${RESET}   导出配置     ${BLUE}i${RESET}   导入配置"
     _echo "    ${BLUE}t${RESET}   主题切换     ${BLUE}h${RESET}   帮助         ${BLUE}q${RESET}   退出"
     echo ""
     _echo "  ${BOLD}${GREEN}命令行${RESET}"

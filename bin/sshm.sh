@@ -64,6 +64,38 @@ _source_lib tui
 
 _require_bash4
 
+_SSHM_CONF_ARG=""
+_SSHM_CONF="${SSH_MANAGER_CONFIG:-}"
+
+# Helper: handle --validate without auto-creating missing config files
+_cmd_validate() {
+    local target=""
+    if [[ -n "$_SSHM_CONF_ARG" ]]; then
+        target="$_SSHM_CONF_ARG"
+    elif [[ -n "${SSH_MANAGER_CONFIG:-}" ]]; then
+        target="$SSH_MANAGER_CONFIG"
+    else
+        target=$(_find_existing_config)
+    fi
+
+    if [[ -z "$target" || ! -f "$target" ]]; then
+        _echo "${RED}配置文件不存在: ${target:-~/.config/ssh-manager/config.yaml}${RESET}"
+        exit 1
+    fi
+    if [[ ! -r "$target" ]]; then
+        _echo "${RED}配置文件不可读: $target${RESET}"
+        exit 1
+    fi
+    _check_dependencies
+    if ! grep -q "^nodes:" "$target" 2>/dev/null; then
+        _echo "${RED}配置缺少 nodes: 头部${RESET}"
+        exit 1
+    fi
+    get_all_nodes "$target" "" ""
+    _echo "${GREEN}配置有效: ${#NODES_ARRAY[@]} 个节点${RESET}"
+    exit 0
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --help|-h)
@@ -84,9 +116,10 @@ while [[ $# -gt 0 ]]; do
             echo "  --format <fmt>        Output format: text (default), json"
             echo ""
             echo "Interactive keys:"
-            echo "  ↑↓  Navigate   Enter  Connect    type  Filter"
-            echo "  a   Add node    d     Delete     e     Export"
-            echo "  i   Import      h     Help       q     Quit"
+            echo "  ↑↓ / g G Navigate   Enter / 1-9 Connect   type Filter (ESC clear)"
+            echo "  a Add    e Edit     d Delete   u Undo     p Preview"
+            echo "  s Sort   r Recent   t Theme    x Export   i Import"
+            echo "  h Help   q Quit"
             echo ""
             echo "Environment:"
             echo "  SSH_MANAGER_CONFIG    Path to config file"
@@ -99,6 +132,7 @@ while [[ $# -gt 0 ]]; do
         --config)
             shift
             if [[ -n "${1:-}" ]]; then
+                _SSHM_CONF_ARG="$1"
                 export SSH_MANAGER_CONFIG="$1"
                 _SSHM_CONF="$1"
                 shift
@@ -107,22 +141,7 @@ while [[ $# -gt 0 ]]; do
             fi
             ;;
         --validate)
-            if [[ ! -f "$_SSHM_CONF" ]]; then
-                _echo "${RED}配置文件不存在: $_SSHM_CONF${RESET}"
-                exit 1
-            fi
-            init_env
-            if [[ ! -r "$_SSHM_CONF" ]]; then
-                _echo "${RED}配置文件不可读: $_SSHM_CONF${RESET}"
-                exit 1
-            fi
-            if ! grep -q "^nodes:" "$_SSHM_CONF" 2>/dev/null; then
-                _echo "${RED}配置缺少 nodes: 头部${RESET}"
-                exit 1
-            fi
-            get_all_nodes "$_SSHM_CONF" "" ""
-            _echo "${GREEN}配置有效: ${#NODES_ARRAY[@]} 个节点${RESET}"
-            exit 0
+            _cmd_validate
             ;;
         --import-ssh-config)
             shift
@@ -244,35 +263,35 @@ NODE
     esac
 done
 
-init_env
-_sshm_load_theme
-
 # Only run the interactive/main path when executed directly, not when
 # sourced (e.g. by the test suite), to avoid treating the caller's
-# positional arguments as a node keyword.
-if [[ "${BASH_SOURCE[0]}" == "$0" && $# -gt 0 ]]; then
-    keyword="${1,,}"
-    shift
-    get_all_nodes "$_SSHM_CONF" "$keyword" ""
-    if [[ ${#NODES_ARRAY[@]} -eq 0 ]]; then
-        _die "无匹配节点: $keyword"
-    elif [[ ${#NODES_ARRAY[@]} -eq 1 ]]; then
-        IFS='|' read -r id name group host port type <<<"${NODES_ARRAY[0]}"
-        _echo "连接: $name ($host:$port)"
-        ssh_connect "$id"
-    else
-        _echo "${YELLOW}找到 ${#NODES_ARRAY[@]} 个匹配节点:${RESET}"
-        for node in "${NODES_ARRAY[@]}"; do
-            IFS='|' read -r id name group host port type <<<"$node"
-            echo "  [$id] $name ($host:$port) [$group]"
-        done
-        echo ""
-        _echo "请运行 ${GREEN}sshm${RESET} 进入交互界面选择，或输入更精确的关键词"
-        exit 1
-    fi
-    exit 0
-fi
-
+# positional arguments as a node keyword or mutating user config.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    init_env
+    _sshm_load_theme
+
+    if [[ $# -gt 0 ]]; then
+        keyword="${1,,}"
+        shift
+        get_all_nodes "$_SSHM_CONF" "$keyword" ""
+        if [[ ${#NODES_ARRAY[@]} -eq 0 ]]; then
+            _die "无匹配节点: $keyword"
+        elif [[ ${#NODES_ARRAY[@]} -eq 1 ]]; then
+            IFS='|' read -r id name group host port type _tags <<<"${NODES_ARRAY[0]}"
+            _echo "连接: $name ($host:$port)"
+            ssh_connect "$id"
+        else
+            _echo "${YELLOW}找到 ${#NODES_ARRAY[@]} 个匹配节点:${RESET}"
+            for node in "${NODES_ARRAY[@]}"; do
+                IFS='|' read -r id name group host port type _tags <<<"$node"
+                echo "  [$id] $name ($host:$port) [$group]"
+            done
+            echo ""
+            _echo "请运行 ${GREEN}sshm${RESET} 进入交互界面选择，或输入更精确的关键词"
+            exit 1
+        fi
+        exit 0
+    fi
+
     _interactive_list
 fi

@@ -21,9 +21,30 @@ if [[ -z "$VERSION" ]]; then
     _die "Error: VERSION file not found. Checked: ${SCRIPT_DIR}/../VERSION, /usr/local/share/ssh-manager/VERSION, /usr/share/ssh-manager/VERSION"
 fi
 
+_SSHM_CONF="${_SSHM_CONF:-}"
+_SSHM_CONF_ARG="${_SSHM_CONF_ARG:-}"
+
 _backup_config() {
     if [[ -f "$_SSHM_CONF" ]]; then
         cp "$_SSHM_CONF" "${_SSHM_CONF}.bak.$(date +%s)" 2>/dev/null || true
+    fi
+}
+
+# Find the highest-priority existing config file without creating anything.
+_find_existing_config() {
+    local user_conf="${HOME}/.config/ssh-manager/config.yaml"
+    if [[ -n "${_SSHM_CONF_ARG:-}" ]]; then
+        echo "$_SSHM_CONF_ARG"
+    elif [[ -n "${SSH_MANAGER_CONFIG:-}" ]]; then
+        echo "$SSH_MANAGER_CONFIG"
+    elif [[ -f "$user_conf" ]]; then
+        echo "$user_conf"
+    elif [[ -f "/etc/ssh-manager/config.yaml" ]]; then
+        echo "/etc/ssh-manager/config.yaml"
+    elif [[ -f "./config.yaml" ]]; then
+        echo "./config.yaml"
+    else
+        echo ""
     fi
 }
 
@@ -31,19 +52,32 @@ _resolve_config() {
     local user_conf="${HOME}/.config/ssh-manager/config.yaml"
     local user_conf_dir
     user_conf_dir="$(dirname "$user_conf")"
+    local explicit_conf=0
+
+    if [[ -n "${_SSHM_CONF_ARG:-}" ]]; then
+        _SSHM_CONF="$_SSHM_CONF_ARG"
+        explicit_conf=1
+    elif [[ -n "${SSH_MANAGER_CONFIG:-}" ]]; then
+        _SSHM_CONF="$SSH_MANAGER_CONFIG"
+        explicit_conf=1
+    elif [[ -f "$user_conf" ]]; then
+        _SSHM_CONF="$user_conf"
+    elif [[ -f "/etc/ssh-manager/config.yaml" ]]; then
+        _SSHM_CONF="/etc/ssh-manager/config.yaml"
+    elif [[ -f "./config.yaml" ]]; then
+        _SSHM_CONF="./config.yaml"
+    else
+        _SSHM_CONF="$user_conf"
+    fi
 
     if [[ ! -d "$user_conf_dir" ]]; then
         mkdir -p "$user_conf_dir" 2>/dev/null || true
     fi
 
-    if [[ -f "$user_conf" ]] && [[ -z "${SSH_MANAGER_CONFIG:-}" ]]; then
-        _SSHM_CONF="$user_conf"
-    fi
-
     local conf_dir
     conf_dir=$(dirname "$_SSHM_CONF")
 
-    if [[ "$_SSHM_CONF" == /etc/* ]]; then
+    if [[ "$explicit_conf" -eq 0 && "$_SSHM_CONF" == /etc/* ]]; then
         if [[ -f "$_SSHM_CONF" ]]; then
             if [[ ! -r "$_SSHM_CONF" ]]; then
                 _die "错误：系统配置文件 $_SSHM_CONF 不可读"
@@ -71,16 +105,17 @@ _resolve_config() {
             _echo "${YELLOW}已创建个人配置文件: $_SSHM_CONF${RESET}"
         fi
     else
-        if [[ ! -w "$conf_dir" ]]; then
-            if [[ -w "$user_conf_dir" ]]; then
-                _SSHM_CONF="$user_conf"
-            else
-                _die "错误：目录 $conf_dir 不可写"
-            fi
-        fi
-
         if [[ ! -f "$_SSHM_CONF" ]]; then
+            if [[ ! -w "$conf_dir" ]]; then
+                if [[ "$explicit_conf" -eq 0 && -w "$user_conf_dir" ]]; then
+                    _SSHM_CONF="$user_conf"
+                else
+                    _die "错误：目录 $conf_dir 不可写"
+                fi
+            fi
+            mkdir -p "$(dirname "$_SSHM_CONF")" 2>/dev/null || true
             echo "nodes:" >"$_SSHM_CONF"
+            chmod 600 "$_SSHM_CONF" 2>/dev/null || true
             _echo "${YELLOW}已创建默认配置文件: $_SSHM_CONF${RESET}"
         elif [[ ! -r "$_SSHM_CONF" ]]; then
             _die "错误：配置文件 $_SSHM_CONF 不可读"
