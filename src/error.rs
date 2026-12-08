@@ -82,7 +82,9 @@ impl AppError {
                 russh::Error::InactivityTimeout | russh::Error::KeepaliveTimeout => {
                     SshExitCode::Timeout.as_i32()
                 }
-                russh::Error::NotAuthenticated => SshExitCode::AuthFailed.as_i32(),
+                russh::Error::NotAuthenticated | russh::Error::NoAuthMethod => {
+                    SshExitCode::AuthFailed.as_i32()
+                }
                 russh::Error::IO(io_err) => io_kind_to_exit_code(io_err.kind()),
                 _ => 1,
             },

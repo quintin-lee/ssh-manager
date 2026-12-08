@@ -118,7 +118,7 @@ jobs:
         if: matrix.format == 'arch'
         run: |
           docker run --rm -v "$PWD":/workspace -w /workspace archlinux:latest bash -c '
-            pacman -Sy --noconfirm base-devel sudo
+            pacman -Sy --noconfirm base-devel rust sudo
             useradd -m build -s /bin/bash
             echo "build ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
             chown -R build:build .

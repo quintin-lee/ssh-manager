@@ -126,3 +126,40 @@ fn test_special_chars_roundtrip_through_serde_yaml() {
 
     assert!(format_yaml_scalar("a:b").starts_with('"'));
 }
+
+#[test]
+fn test_zero_indented_list_and_empty_array_null_nodes_header() {
+    let zero_indent = "nodes:\n- name: a\n  host: 1.1.1.1\n- name: b\n  host: 2.2.2.2\n";
+    let edited = replace_node_preserving_comments(zero_indent, 1, &sample_node("a-new")).unwrap();
+    let parsed = parse_config_str(&edited).unwrap();
+    assert_eq!(parsed.nodes.len(), 2);
+    assert_eq!(parsed.nodes[0].name, "a-new");
+    assert_eq!(parsed.nodes[1].name, "b");
+
+    let deleted = delete_node_preserving_comments(zero_indent, 1).unwrap();
+    let parsed_del = parse_config_str(&deleted).unwrap();
+    assert_eq!(parsed_del.nodes.len(), 1);
+    assert_eq!(parsed_del.nodes[0].name, "b");
+
+    let appended_zero = append_node_preserving_comments(zero_indent, &sample_node("c"));
+    let parsed_app_zero = parse_config_str(&appended_zero).unwrap();
+    assert_eq!(parsed_app_zero.nodes.len(), 3);
+
+    for hdr in ["nodes: []\n", "nodes: null\n", "nodes: ~\n"] {
+        let app = append_node_preserving_comments(hdr, &sample_node("x"));
+        let p = parse_config_str(&app).unwrap();
+        assert_eq!(p.nodes.len(), 1, "failed for header: {hdr:?}, got:\n{app}");
+        assert_eq!(p.nodes[0].name, "x");
+    }
+}
+
+#[test]
+fn test_format_yaml_scalar_pipes_hex_and_control_chars() {
+    for val in ["|leading", ">fold", "0x1234", "0o755", "esc\x1b[31m"] {
+        let mut node = sample_node("edge");
+        node.pass = val.to_string();
+        let yaml = append_node_preserving_comments("nodes:\n", &node);
+        let parsed = parse_config_str(&yaml).unwrap();
+        assert_eq!(parsed.nodes[0].pass, val, "roundtrip failed for {val:?}");
+    }
+}

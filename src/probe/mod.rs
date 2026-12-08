@@ -96,12 +96,15 @@ impl ProbeManager {
             let key = target.key;
             self.rt.spawn(async move {
                 let _permit = sem.acquire_owned().await;
-                let addr = format!("{}:{}", key.0, key.1);
-                let status =
-                    match tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(&addr)).await {
-                        Ok(Ok(_stream)) => ProbeStatus::Up,
-                        _ => ProbeStatus::Down,
-                    };
+                let status = match tokio::time::timeout(
+                    PROBE_TIMEOUT,
+                    TcpStream::connect((key.0.as_str(), key.1)),
+                )
+                .await
+                {
+                    Ok(Ok(_stream)) => ProbeStatus::Up,
+                    _ => ProbeStatus::Down,
+                };
                 let _ = tx.send((key, status));
             });
         }

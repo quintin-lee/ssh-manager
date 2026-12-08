@@ -330,6 +330,7 @@ pub async fn connect_session_chain(
             auth_type: h.auth_type,
             pass: h.pass,
             keypath: h.keypath,
+            allow_password_fallback: h.node_name.is_none(),
         })
         .collect();
 
@@ -340,6 +341,7 @@ pub async fn connect_session_chain(
         auth_type: node.auth_type,
         pass: node.pass.clone(),
         keypath: node.keypath.clone(),
+        allow_password_fallback: false,
     });
 
     let mut handles: Vec<Handle<SshClientHandler>> = Vec::with_capacity(targets.len());

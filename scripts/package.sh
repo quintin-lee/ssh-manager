@@ -31,7 +31,7 @@ OUTPUT_DIR="${PROJECT_ROOT}/dist"
 rm -rf "${BUILD_DIR}"
 mkdir -p "${STAGING_DIR}" "${OUTPUT_DIR}"
 
-HOST_ARCH="$(uname -m)"
+HOST_ARCH="${SSHM_TARGET_ARCH:-$(uname -m)}"
 HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$HOST_ARCH" in
     x86_64|amd64)
@@ -180,7 +180,7 @@ find ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/man/man1 -type f -exec cp {} %{buil
 /usr/share/bash-completion/completions/sshm
 /usr/share/zsh/site-functions/_sshm
 /usr/share/fish/vendor_completions.d/sshm.fish
-/usr/share/man/man1/sshm.1
+/usr/share/man/man1/sshm.1*
 EOF
         rpmbuild --define "_topdir ${RPM_ROOT}" -bb "${RPM_ROOT}/SPECS/${APP_NAME}.spec"
         find "${RPM_ROOT}/RPMS" -name "*.rpm" -exec cp {} "${OUTPUT_DIR}/" \;

@@ -137,6 +137,18 @@ fn test_form_add_edit_jump_probe_and_undo_delete_buffer() {
 }
 
 #[test]
+fn test_tui_state_undo_invalidation_and_paste_sanitization() {
+    let mut state = ssh_manager::tui::TuiMutationState::default();
+    state.record_delete_snapshot("nodes:\n  - name: old\n".to_string());
+    assert!(state.has_undo());
+    state.invalidate_undo();
+    assert!(!state.has_undo());
+
+    let pasted = ssh_manager::tui::sanitize_base64_paste("bm9k\nZXM6\r\n");
+    assert_eq!(pasted, "bm9kZXM6");
+}
+
+#[test]
 fn test_ratatui_test_backend_renders_cards_preview_and_help() {
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),

@@ -161,3 +161,28 @@ async fn test_ttl_cache_prevents_rescan_within_30s() {
     }]);
     assert_eq!(mgr.status_of(&key), ProbeStatus::Checking);
 }
+
+#[tokio::test]
+async fn test_probe_ipv6_loopback_target() {
+    let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+        return; // Skip only if kernel has IPv6 disabled
+    };
+    let addr = listener.local_addr().unwrap();
+    let key = ("::1".to_string(), addr.port());
+
+    let mut mgr = ProbeManager::new(tokio::runtime::Handle::current());
+    mgr.schedule_missing(vec![ProbeTarget {
+        key: key.clone(),
+        enabled: true,
+    }]);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        mgr.poll_updates();
+        if mgr.status_of(&key) != ProbeStatus::Checking {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(mgr.status_of(&key), ProbeStatus::Up);
+}

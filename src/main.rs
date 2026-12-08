@@ -82,6 +82,9 @@ fn run() -> Result<i32, AppError> {
         }
 
         let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
+        for note in &resolved.notes {
+            eprintln!("{note}");
+        }
         let raw_cfg = fs::read_to_string(&resolved.path)?;
         let existing = parse_config_str(&raw_cfg)?;
         let raw_ssh = fs::read_to_string(&ssh_path)?;
@@ -180,6 +183,9 @@ fn run() -> Result<i32, AppError> {
     let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
 
     if let Some(keyword) = args.keyword {
+        for note in &resolved.notes {
+            eprintln!("{note}");
+        }
         let raw = fs::read_to_string(&resolved.path)?;
         let cfg = parse_config_str(&raw)?;
         let matches: Vec<(usize, &_)> = cfg
@@ -224,7 +230,21 @@ fn run() -> Result<i32, AppError> {
     ssh_manager::tui::run_tui(resolved)
 }
 
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::event::DisableBracketedPaste,
+            crossterm::terminal::LeaveAlternateScreen
+        );
+        let _ = crossterm::terminal::disable_raw_mode();
+        default_hook(info);
+    }));
+}
+
 fn main() {
+    install_panic_hook();
     match run() {
         Ok(code) => process::exit(code),
         Err(err) => {

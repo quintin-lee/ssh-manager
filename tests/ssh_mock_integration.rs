@@ -598,3 +598,62 @@ async fn test_connection_refused_returns_3_and_timeout_returns_1() {
     .unwrap_err();
     assert_eq!(err_timeout.exit_code(), 1);
 }
+
+#[tokio::test]
+async fn test_auth_error_mappings_and_inline_jump_password_fallback() {
+    assert_eq!(AppError::Ssh(russh::Error::NoAuthMethod).exit_code(), 2);
+
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let bastion_addr =
+        spawn_mock_server(11, MockAuthMode::Password("bastion-pw".to_string()), true).await;
+    let target_addr =
+        spawn_mock_server(12, MockAuthMode::Password("app-pw".to_string()), false).await;
+
+    let mut target = make_node("app", target_addr, AuthType::Pass, "app-pw");
+    target.jump = Some(format!(
+        "alice@{}:{}",
+        bastion_addr.ip(),
+        bastion_addr.port()
+    ));
+
+    let cfg = ConfigFile {
+        nodes: vec![target.clone()],
+    };
+    let (io, out) = piped_io(b"inline\nexit\n");
+    let prompter = ScriptedPrompter::new("bastion-pw");
+    let code = connect_node_with_options(
+        &cfg,
+        &target,
+        &known,
+        &prompter,
+        io,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(prompter.calls.lock().unwrap().len(), 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("ECHO:inline"));
+}
+
+#[tokio::test]
+async fn test_nonblocking_fd_reader_cancels_cleanly_without_orphan_thread() {
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    let (a, b) = UnixStream::pair().unwrap();
+    let fd = a.as_raw_fd();
+    let mut reader = ssh_manager::ssh::pty::AsyncFdReader::new(fd).unwrap();
+    let mut buf = [0u8; 16];
+    let fut = tokio::io::AsyncReadExt::read(&mut reader, &mut buf);
+    let timed = tokio::time::timeout(Duration::from_millis(40), fut).await;
+    assert!(timed.is_err());
+    drop(reader);
+    // Original fd blocking flag must be restored on Drop
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert_eq!(flags & libc::O_NONBLOCK, 0);
+    drop(a);
+    drop(b);
+}

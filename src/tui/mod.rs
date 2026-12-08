@@ -4,6 +4,7 @@ pub mod render;
 pub mod theme;
 
 use crate::config::model::{parse_config_str, validate_config, validate_config_str, ConfigFile};
+use crate::config::secret::expand_tilde;
 use crate::config::writer::{
     append_node_preserving_comments, delete_node_preserving_comments,
     replace_node_preserving_comments,
@@ -18,7 +19,9 @@ use crate::tui::filter::{build_visible_nodes, SortMode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::render::{render_app, AppView, IoInputMode, IoPromptState, RenderContext};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
+};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
@@ -29,7 +32,36 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Stdout};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Default)]
+pub struct TuiMutationState {
+    deleted_backup_yaml: Option<String>,
+}
+
+impl TuiMutationState {
+    pub fn record_delete_snapshot(&mut self, yaml: String) {
+        self.deleted_backup_yaml = Some(yaml);
+    }
+
+    pub fn take_undo(&mut self) -> Option<String> {
+        self.deleted_backup_yaml.take()
+    }
+
+    pub fn invalidate_undo(&mut self) {
+        self.deleted_backup_yaml = None;
+    }
+
+    pub fn has_undo(&self) -> bool {
+        self.deleted_backup_yaml.is_some()
+    }
+}
+
+pub fn sanitize_base64_paste(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_whitespace()).collect()
+}
 
 struct TuiScreenGuard {
     active: bool,
@@ -39,13 +71,17 @@ impl TuiScreenGuard {
     fn enter() -> Result<Self, AppError> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
+        if let Err(e) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste) {
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
         Ok(Self { active: true })
     }
 
     fn suspend(&mut self) {
         if self.active {
             let mut stdout = io::stdout();
+            let _ = stdout.execute(DisableBracketedPaste);
             let _ = stdout.execute(LeaveAlternateScreen);
             let _ = disable_raw_mode();
             self.active = false;
@@ -56,7 +92,10 @@ impl TuiScreenGuard {
         if !self.active {
             enable_raw_mode()?;
             let mut stdout = io::stdout();
-            execute!(stdout, EnterAlternateScreen)?;
+            if let Err(e) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste) {
+                let _ = disable_raw_mode();
+                return Err(e.into());
+            }
             self.active = true;
         }
         Ok(())
@@ -71,6 +110,34 @@ impl Drop for TuiScreenGuard {
 
 pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let rt = tokio::runtime::Runtime::new()?;
+    let terminate_requested = Arc::new(AtomicBool::new(false));
+    {
+        let term_flag = Arc::clone(&terminate_requested);
+        rt.spawn(async move {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            let mut sighup =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+            tokio::select! {
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+                _ = async {
+                    if let Some(ref mut s) = sighup {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+            term_flag.store(true, Ordering::Relaxed);
+        });
+    }
+
     let mut probe_mgr = ProbeManager::new(rt.handle().clone());
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let history_path = default_history_path(&home);
@@ -91,12 +158,16 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let mut scroll_offset: usize = 0;
     let mut delete_mode = false;
     let mut sort_mode = SortMode::Group;
-    let mut deleted_backup_yaml: Option<String> = None;
+    let mut mutation_state = TuiMutationState::default();
     let mut form: Option<NodeFormState> = None;
     let mut io_prompt: Option<IoPromptState> = None;
-    let mut status_message: Option<String> = None;
+    let mut status_message: Option<String> =
+        (!resolved.notes.is_empty()).then(|| resolved.notes.join(" | "));
 
     loop {
+        if terminate_requested.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
         let targets: Vec<_> = cfg
             .nodes
             .iter()
@@ -161,7 +232,42 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         if !event::poll(poll_timeout)? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
+        let ev = event::read()?;
+        if let Event::Paste(pasted) = ev {
+            status_message = None;
+            match view {
+                AppView::ImportMenu | AppView::ExportMenu => {
+                    if let Some(io_state) = io_prompt.as_mut() {
+                        match io_state.mode {
+                            IoInputMode::ImportBase64 => {
+                                io_state.input.push_str(&sanitize_base64_paste(&pasted));
+                            }
+                            IoInputMode::ImportFilePath | IoInputMode::ExportFilePath => {
+                                io_state
+                                    .input
+                                    .push_str(pasted.trim_matches(&['\r', '\n'][..]));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                AppView::Form => {
+                    if let Some(f) = form.as_mut() {
+                        if f.editing {
+                            f.values[f.focused].push_str(pasted.trim_matches(&['\r', '\n'][..]));
+                        }
+                    }
+                }
+                AppView::List => {
+                    delete_mode = false;
+                    filter_key.push_str(pasted.trim_matches(&['\r', '\n'][..]));
+                    selected_idx = 0;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let Event::Key(key) = ev else {
             continue;
         };
 
@@ -207,6 +313,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     &mut raw_yaml,
                     &mut cfg,
                     &mut probe_mgr,
+                    &mut mutation_state,
                     &mut status_message,
                 );
             }
@@ -216,9 +323,11 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     &mut io_prompt,
                     &mut view,
                     &resolved,
+                    &home,
                     &mut raw_yaml,
                     &mut cfg,
                     &mut probe_mgr,
+                    &mut mutation_state,
                     &mut status_message,
                 );
             }
@@ -264,19 +373,29 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                     status_message = Some("只读配置无法删除".to_string());
                                 } else {
                                     let _ = backup_config(&resolved.path);
-                                    deleted_backup_yaml = Some(raw_yaml.clone());
-                                    if let Ok(updated) =
-                                        delete_node_preserving_comments(&raw_yaml, v.original_id)
+                                    let prev_snapshot = raw_yaml.clone();
+                                    match delete_node_preserving_comments(&raw_yaml, v.original_id)
                                     {
-                                        if fs::write(&resolved.path, &updated).is_ok() {
-                                            let _ = enforce_permissions_600(&resolved.path);
-                                            raw_yaml = updated;
-                                            cfg = parse_config_str(&raw_yaml).unwrap_or_default();
-                                            probe_mgr.clear();
-                                            status_message = Some(format!(
-                                                "已删除节点: {} (按 u 撤销)",
-                                                v.node.name
-                                            ));
+                                        Ok(updated) => match fs::write(&resolved.path, &updated) {
+                                            Ok(()) => {
+                                                let _ = enforce_permissions_600(&resolved.path);
+                                                mutation_state
+                                                    .record_delete_snapshot(prev_snapshot);
+                                                raw_yaml = updated;
+                                                cfg =
+                                                    parse_config_str(&raw_yaml).unwrap_or_default();
+                                                probe_mgr.clear();
+                                                status_message = Some(format!(
+                                                    "已删除节点: {} (按 u 撤销)",
+                                                    v.node.name
+                                                ));
+                                            }
+                                            Err(e) => {
+                                                status_message = Some(format!("写入失败: {e}"));
+                                            }
+                                        },
+                                        Err(e) => {
+                                            status_message = Some(format!("删除失败: {e}"));
                                         }
                                     }
                                     delete_mode = false;
@@ -329,19 +448,26 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         delete_mode = !delete_mode;
                     }
                     KeyCode::Char('u' | 'U') if filter_key.is_empty() => {
-                        if let Some(prev_yaml) = deleted_backup_yaml.take() {
+                        if let Some(prev_yaml) = mutation_state.take_undo() {
                             let _ = backup_config(&resolved.path);
-                            fs::write(&resolved.path, &prev_yaml)?;
-                            let _ = enforce_permissions_600(&resolved.path);
-                            raw_yaml = prev_yaml;
-                            cfg = parse_config_str(&raw_yaml)?;
-                            probe_mgr.clear();
-                            status_message = Some("已撤销上次删除".to_string());
+                            match fs::write(&resolved.path, &prev_yaml) {
+                                Ok(()) => {
+                                    let _ = enforce_permissions_600(&resolved.path);
+                                    raw_yaml = prev_yaml;
+                                    cfg = parse_config_str(&raw_yaml)?;
+                                    probe_mgr.clear();
+                                    status_message = Some("已撤销上次删除".to_string());
+                                }
+                                Err(e) => {
+                                    status_message = Some(format!("撤销写入失败: {e}"));
+                                }
+                            }
                         } else {
                             status_message = Some("没有可撤销的删除操作".to_string());
                         }
                     }
                     KeyCode::Char('a' | 'A') if filter_key.is_empty() => {
+                        delete_mode = false;
                         if resolved.read_only {
                             status_message = Some("只读配置无法添加".to_string());
                         } else {
@@ -350,6 +476,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                     KeyCode::Char('e' | 'E') if filter_key.is_empty() => {
+                        delete_mode = false;
                         if resolved.read_only {
                             status_message = Some("只读配置无法编辑".to_string());
                         } else if let Some(v) = visible.get(selected_idx) {
@@ -373,6 +500,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         view = AppView::Help;
                     }
                     KeyCode::Char('x' | 'X') if filter_key.is_empty() => {
+                        delete_mode = false;
                         io_prompt = Some(IoPromptState {
                             title: "导出配置".to_string(),
                             prompt: "选择导出方式: 1) Base64 屏幕输出  2) 保存到文件".to_string(),
@@ -383,6 +511,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         view = AppView::ExportMenu;
                     }
                     KeyCode::Char('i' | 'I') if filter_key.is_empty() => {
+                        delete_mode = false;
                         if resolved.read_only {
                             status_message = Some("只读配置无法导入".to_string());
                         } else {
@@ -400,6 +529,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         return Ok(0);
                     }
                     KeyCode::Char(c) if !c.is_control() => {
+                        delete_mode = false;
                         filter_key.push(c);
                         selected_idx = 0;
                     }
@@ -459,6 +589,7 @@ fn handle_form_key(
     raw_yaml: &mut String,
     cfg: &mut ConfigFile,
     probe_mgr: &mut ProbeManager,
+    mutation_state: &mut TuiMutationState,
     status_message: &mut Option<String>,
 ) {
     let Some(form) = form_opt.as_mut() else {
@@ -498,6 +629,7 @@ fn handle_form_key(
                     return;
                 }
                 let _ = enforce_permissions_600(&resolved.path);
+                mutation_state.invalidate_undo();
                 *raw_yaml = candidate_yaml;
                 *cfg = candidate_cfg;
                 probe_mgr.clear();
@@ -565,9 +697,11 @@ fn handle_io_key(
     io_opt: &mut Option<IoPromptState>,
     view: &mut AppView,
     resolved: &ResolvedConfig,
+    home: &std::path::Path,
     raw_yaml: &mut String,
     cfg: &mut ConfigFile,
     probe_mgr: &mut ProbeManager,
+    mutation_state: &mut TuiMutationState,
     status_message: &mut Option<String>,
 ) {
     let Some(io_state) = io_opt.as_mut() else {
@@ -612,15 +746,16 @@ fn handle_io_key(
                 io_state.input.push(c);
             }
             KeyCode::Enter => {
-                let target = if io_state.input.trim().is_empty() {
-                    "./ssh-manager-config.yaml".to_string()
+                let raw_target = if io_state.input.trim().is_empty() {
+                    "./ssh-manager-config.yaml"
                 } else {
-                    io_state.input.trim().to_string()
+                    io_state.input.trim()
                 };
-                match fs::write(&target, raw_yaml.as_str()) {
+                let target_path = expand_tilde(raw_target, home);
+                match fs::write(&target_path, raw_yaml.as_str()) {
                     Ok(_) => {
-                        let _ = enforce_permissions_600(std::path::Path::new(&target));
-                        *status_message = Some(format!("配置已导出到: {target}"));
+                        let _ = enforce_permissions_600(&target_path);
+                        *status_message = Some(format!("配置已导出到: {}", target_path.display()));
                     }
                     Err(e) => {
                         *status_message = Some(format!("导出失败: {e}"));
@@ -665,12 +800,18 @@ fn handle_io_key(
                 {
                     Ok((yaml, new_cfg)) => {
                         let _ = backup_config(&resolved.path);
-                        if fs::write(&resolved.path, &yaml).is_ok() {
-                            let _ = enforce_permissions_600(&resolved.path);
-                            *raw_yaml = yaml;
-                            *cfg = new_cfg;
-                            probe_mgr.clear();
-                            *status_message = Some("Base64 配置导入成功".to_string());
+                        match fs::write(&resolved.path, &yaml) {
+                            Ok(()) => {
+                                let _ = enforce_permissions_600(&resolved.path);
+                                mutation_state.invalidate_undo();
+                                *raw_yaml = yaml;
+                                *cfg = new_cfg;
+                                probe_mgr.clear();
+                                *status_message = Some("Base64 配置导入成功".to_string());
+                            }
+                            Err(e) => {
+                                *status_message = Some(format!("导入写入失败: {e}"));
+                            }
                         }
                     }
                     Err(e) => {
@@ -694,19 +835,25 @@ fn handle_io_key(
                 io_state.input.push(c);
             }
             KeyCode::Enter => {
-                let src = io_state.input.trim();
-                match fs::read_to_string(src)
+                let src = expand_tilde(io_state.input.trim(), home);
+                match fs::read_to_string(&src)
                     .map_err(AppError::from)
                     .and_then(|yaml| validate_config_str(&yaml).map(|c| (yaml, c)))
                 {
                     Ok((yaml, new_cfg)) => {
                         let _ = backup_config(&resolved.path);
-                        if fs::write(&resolved.path, &yaml).is_ok() {
-                            let _ = enforce_permissions_600(&resolved.path);
-                            *raw_yaml = yaml;
-                            *cfg = new_cfg;
-                            probe_mgr.clear();
-                            *status_message = Some(format!("配置导入成功: {src}"));
+                        match fs::write(&resolved.path, &yaml) {
+                            Ok(()) => {
+                                let _ = enforce_permissions_600(&resolved.path);
+                                mutation_state.invalidate_undo();
+                                *raw_yaml = yaml;
+                                *cfg = new_cfg;
+                                probe_mgr.clear();
+                                *status_message = Some(format!("配置导入成功: {}", src.display()));
+                            }
+                            Err(e) => {
+                                *status_message = Some(format!("导入写入失败: {e}"));
+                            }
                         }
                     }
                     Err(e) => {

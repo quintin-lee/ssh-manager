@@ -6,6 +6,12 @@ pub fn format_yaml_scalar(val: &str) -> String {
         return "\"\"".to_string();
     }
 
+    let is_radix_int = val.len() > 2
+        && matches!(
+            val.as_bytes()[..2],
+            [b'0', b'x' | b'X' | b'o' | b'O' | b'b' | b'B']
+        );
+
     let needs_quotes = val.starts_with('-')
         || val.starts_with('?')
         || val.starts_with(':')
@@ -20,8 +26,12 @@ pub fn format_yaml_scalar(val: &str) -> String {
         || val.starts_with('[')
         || val.starts_with('"')
         || val.starts_with('\'')
+        || val.starts_with('|')
+        || val.starts_with('>')
+        || val.starts_with('+')
         || val.starts_with(char::is_whitespace)
         || val.ends_with(char::is_whitespace)
+        || is_radix_int
         || val.chars().any(|c| {
             matches!(
                 c,
@@ -47,6 +57,9 @@ pub fn format_yaml_scalar(val: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
             c => out.push(c),
         }
     }
@@ -55,26 +68,28 @@ pub fn format_yaml_scalar(val: &str) -> String {
 }
 
 pub fn render_node_block(node: &Node) -> String {
-    render_node_block_with_eol(node, "\n")
+    render_node_block_with_layout(node, "\n", 2)
 }
 
-fn render_node_block_with_eol(node: &Node, eol: &str) -> String {
+fn render_node_block_with_layout(node: &Node, eol: &str, base_indent: usize) -> String {
+    let lead = " ".repeat(base_indent);
+    let field = " ".repeat(base_indent + 2);
     let mut lines = vec![
-        format!("  - name: {}", format_yaml_scalar(&node.name)),
-        format!("    group: {}", format_yaml_scalar(&node.group)),
-        format!("    host: {}", format_yaml_scalar(&node.host)),
-        format!("    port: {}", node.port),
-        format!("    user: {}", format_yaml_scalar(&node.user)),
-        format!("    type: {}", node.auth_type.as_str()),
-        format!("    pass: {}", format_yaml_scalar(&node.pass)),
-        format!("    keypath: {}", format_yaml_scalar(&node.keypath)),
-        format!("    tags: {}", format_yaml_scalar(&node.tags)),
+        format!("{lead}- name: {}", format_yaml_scalar(&node.name)),
+        format!("{field}group: {}", format_yaml_scalar(&node.group)),
+        format!("{field}host: {}", format_yaml_scalar(&node.host)),
+        format!("{field}port: {}", node.port),
+        format!("{field}user: {}", format_yaml_scalar(&node.user)),
+        format!("{field}type: {}", node.auth_type.as_str()),
+        format!("{field}pass: {}", format_yaml_scalar(&node.pass)),
+        format!("{field}keypath: {}", format_yaml_scalar(&node.keypath)),
+        format!("{field}tags: {}", format_yaml_scalar(&node.tags)),
     ];
     if let Some(jump) = node.jump.as_deref().filter(|s| !s.trim().is_empty()) {
-        lines.push(format!("    jump: {}", format_yaml_scalar(jump.trim())));
+        lines.push(format!("{field}jump: {}", format_yaml_scalar(jump.trim())));
     }
     if let Some(probe) = node.probe {
-        lines.push(format!("    probe: {}", probe.as_str()));
+        lines.push(format!("{field}probe: {}", probe.as_str()));
     }
     lines.join(eol)
 }
@@ -87,21 +102,30 @@ struct NodeSpan {
 
 struct NodesLayout {
     nodes_header_line: Option<usize>,
+    header_has_inline_empty: bool,
+    list_indent: usize,
     section_insert_line: usize,
     spans: Vec<NodeSpan>,
 }
 
-fn is_nodes_header(line: &str) -> bool {
+fn parse_nodes_header(line: &str) -> Option<bool> {
     if line.starts_with(char::is_whitespace) {
-        return false;
+        return None;
     }
-    let trimmed = line.trim_start();
-    if let Some(rest) = trimmed.strip_prefix("nodes:") {
-        let rest_trimmed = rest.trim();
-        rest_trimmed.is_empty() || rest_trimmed.starts_with('#')
-    } else {
-        false
+    let rest = line.trim_start().strip_prefix("nodes:")?;
+    let trimmed = rest.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return Some(false);
     }
+    for empty_val in ["[]", "null", "~"] {
+        if let Some(after) = trimmed.strip_prefix(empty_val) {
+            let after_t = after.trim();
+            if after_t.is_empty() || after_t.starts_with('#') {
+                return Some(true);
+            }
+        }
+    }
+    None
 }
 
 fn is_top_level_key(line: &str) -> bool {
@@ -121,6 +145,7 @@ fn list_item_indent(line: &str) -> Option<usize> {
 
 fn scan_nodes_layout(lines: &[&str]) -> NodesLayout {
     let mut nodes_header_line = None;
+    let mut header_has_inline_empty = false;
     let mut in_nodes = false;
     let mut list_indent: Option<usize> = None;
     let mut spans: Vec<NodeSpan> = Vec::new();
@@ -131,22 +156,13 @@ fn scan_nodes_layout(lines: &[&str]) -> NodesLayout {
     for (idx, &line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if !in_nodes {
-            if is_nodes_header(line) {
+            if let Some(inline_empty) = parse_nodes_header(line) {
                 nodes_header_line = Some(idx);
+                header_has_inline_empty = inline_empty;
                 in_nodes = true;
                 section_insert_line = idx + 1;
             }
             continue;
-        }
-
-        if is_top_level_key(line) {
-            if let Some(start) = current_start.take() {
-                spans.push(NodeSpan {
-                    start,
-                    end: current_end,
-                });
-            }
-            break;
         }
 
         if let Some(indent) = list_item_indent(line) {
@@ -165,6 +181,16 @@ fn scan_nodes_layout(lines: &[&str]) -> NodesLayout {
             }
         }
 
+        if is_top_level_key(line) {
+            if let Some(start) = current_start.take() {
+                spans.push(NodeSpan {
+                    start,
+                    end: current_end,
+                });
+            }
+            break;
+        }
+
         if current_start.is_some() && !trimmed.is_empty() && !trimmed.starts_with('#') {
             current_end = idx + 1;
             section_insert_line = idx + 1;
@@ -180,6 +206,8 @@ fn scan_nodes_layout(lines: &[&str]) -> NodesLayout {
 
     NodesLayout {
         nodes_header_line,
+        header_has_inline_empty,
+        list_indent: list_indent.unwrap_or(2),
         section_insert_line,
         spans,
     }
@@ -220,18 +248,17 @@ fn join_lines_with_eol(lines: &[String], eol: &str, had_trailing_newline: bool) 
 
 pub fn append_node_preserving_comments(content: &str, node: &Node) -> String {
     let eol = detect_eol(content);
-    let block = render_node_block_with_eol(node, eol);
-    let block_lines: Vec<String> = block.split(eol).map(str::to_string).collect();
-
     let raw_lines = split_lines_preserving(content);
     let layout = scan_nodes_layout(&raw_lines);
+    let block = render_node_block_with_layout(node, eol, layout.list_indent);
+    let block_lines: Vec<String> = block.split(eol).map(str::to_string).collect();
 
-    if layout.nodes_header_line.is_none() {
+    let Some(hdr_idx) = layout.nodes_header_line else {
         let mut out: Vec<String> = raw_lines.into_iter().map(str::to_string).collect();
         out.push("nodes:".to_string());
         out.extend(block_lines);
         return join_lines_with_eol(&out, eol, true);
-    }
+    };
 
     let insert_at = layout.section_insert_line;
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len() + block_lines.len());
@@ -239,7 +266,15 @@ pub fn append_node_preserving_comments(content: &str, node: &Node) -> String {
         if idx == insert_at {
             out.extend(block_lines.iter().cloned());
         }
-        out.push((*line).to_string());
+        if idx == hdr_idx && layout.header_has_inline_empty {
+            let comment = line
+                .find('#')
+                .map(|pos| format!(" {}", &line[pos..]))
+                .unwrap_or_default();
+            out.push(format!("nodes:{comment}"));
+        } else {
+            out.push((*line).to_string());
+        }
     }
     if insert_at >= raw_lines.len() {
         out.extend(block_lines);
@@ -265,7 +300,7 @@ pub fn replace_node_preserving_comments(
         .copied()
         .ok_or_else(|| AppError::ConfigValidation(format!("未找到第 {one_based_id} 个节点")))?;
 
-    let block = render_node_block_with_eol(node, eol);
+    let block = render_node_block_with_layout(node, eol, layout.list_indent);
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
     out.extend(raw_lines[..span.start].iter().map(|s| (*s).to_string()));
     out.extend(block.split(eol).map(str::to_string));

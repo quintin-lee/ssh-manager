@@ -85,6 +85,7 @@ pub struct AuthTarget {
     pub auth_type: AuthType,
     pub pass: String,
     pub keypath: String,
+    pub allow_password_fallback: bool,
 }
 
 fn resolve_pass_field(raw: &str) -> String {
@@ -110,9 +111,9 @@ async fn try_keyboard_interactive(
     .await
     {
         Ok(Ok(r)) => r,
-        Ok(Err(russh::Error::Disconnect)) => return Ok(false),
+        Ok(Err(russh::Error::Disconnect | russh::Error::NoAuthMethod)) => return Ok(false),
         Ok(Err(e)) => return Err(e.into()),
-        Err(_) => return Ok(false),
+        Err(_) => return Err(AppError::Timeout(format!("{user} 交互认证超时"))),
     };
 
     let mut used_initial = false;
@@ -291,6 +292,20 @@ pub async fn authenticate_session(
                 }
             }
 
+            if target.allow_password_fallback {
+                let prompt = format!("{}@{}'s password: ", target.user, target.host);
+                if let Ok(entered) = prompter.prompt_secret(&prompt) {
+                    if !entered.is_empty()
+                        && handle.authenticate_password(&target.user, &entered).await?
+                    {
+                        return Ok(AuthOutcome::Authenticated);
+                    }
+                    return Ok(AuthOutcome::NeedsKeyboardInteractive {
+                        initial_pass: entered,
+                    });
+                }
+            }
+
             Ok(AuthOutcome::NeedsKeyboardInteractive {
                 initial_pass: resolved_pass,
             })
@@ -304,11 +319,14 @@ pub async fn authenticate_keyboard_interactive_only(
     initial_pass: &str,
     prompter: &dyn InteractionPrompt,
 ) -> Result<(), AppError> {
-    if try_keyboard_interactive(handle, &target.user, initial_pass, prompter).await? {
-        return Ok(());
+    match try_keyboard_interactive(handle, &target.user, initial_pass, prompter).await {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(AppError::Ssh(russh::Error::Disconnect | russh::Error::NoAuthMethod)) => {
+            Err(AppError::AuthFailed(format!(
+                "{}@{} 认证失败",
+                target.user, target.host
+            )))
+        }
+        Err(e) => Err(e),
     }
-    Err(AppError::AuthFailed(format!(
-        "{}@{} 认证失败",
-        target.user, target.host
-    )))
 }

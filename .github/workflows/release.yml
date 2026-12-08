@@ -78,7 +78,7 @@ jobs:
             useradd -m build -s /bin/bash
             echo "build ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
             chown -R build:build .
-            su build -c "cd /workspace && SSHM_BIN=/workspace/target/${{ matrix.musl_target }}/release/sshm makepkg -f --noconfirm"
+            su build -c "cd /workspace && SSHM_BIN=/workspace/target/${{ matrix.musl_target }}/release/sshm makepkg -fd --noconfirm"
           '
           mv *.pkg.tar.zst dist-save/ 2>/dev/null || true
 
@@ -108,13 +108,23 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Set version
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+          if [[ -n "$VERSION" && "$VERSION" != "master" && "$VERSION" != "main" ]]; then
+            echo "$VERSION" > VERSION
+          else
+            VERSION="$(cat VERSION)"
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+
       - name: Build macOS tarball
         run: |
-          VERSION="$(cat VERSION)"
           cargo build --release --locked --target ${{ matrix.target }}
-          SSHM_BIN="$PWD/target/${{ matrix.target }}/release/sshm" ./scripts/package.sh
+          SSHM_TARGET_ARCH="${{ matrix.arch }}" SSHM_BIN="$PWD/target/${{ matrix.target }}/release/sshm" ./scripts/package.sh
           mkdir -p dist-save
-          cp dist/*.tar.gz "dist-save/ssh-manager-${VERSION}-darwin-${{ matrix.arch }}.tar.gz"
+          cp dist/*.tar.gz "dist-save/ssh-manager-${{ env.VERSION }}-darwin-${{ matrix.arch }}.tar.gz"
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
