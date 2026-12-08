@@ -1,3 +1,250 @@
+use clap::Parser;
+use serde::Serialize;
+use ssh_manager::cli::{print_help, CliArgs, OutputFormat};
+use ssh_manager::config::model::{node_matches_filter, parse_config_str, validate_config_str};
+use ssh_manager::config::writer::append_node_preserving_comments;
+use ssh_manager::config::{
+    backup_config, enforce_permissions_600, init_config, resolve_existing_config,
+};
+use ssh_manager::error::{AppError, VERSION};
+use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_str};
+use std::fs;
+use std::path::PathBuf;
+use std::process;
+
+#[derive(Serialize)]
+struct JsonNodeItem<'a> {
+    id: usize,
+    name: &'a str,
+    group: &'a str,
+    host: &'a str,
+    port: u16,
+    #[serde(rename = "type")]
+    auth_type: &'a str,
+    tags: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jump: Option<&'a str>,
+}
+
+fn run() -> Result<i32, AppError> {
+    let args = match CliArgs::try_parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(1);
+        }
+    };
+
+    if args.help {
+        print_help();
+        return Ok(0);
+    }
+
+    if args.version {
+        println!("SSH Manager v{VERSION}");
+        return Ok(0);
+    }
+
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let env_conf = std::env::var("SSH_MANAGER_CONFIG").ok();
+
+    if args.validate {
+        let target = resolve_existing_config(
+            args.config.as_deref(),
+            env_conf.as_deref(),
+            &home,
+            &cwd,
+        );
+        let Some(path) = target.as_ref().filter(|p| p.is_file()).cloned() else {
+            let shown = target
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "~/.config/ssh-manager/config.yaml".to_string());
+            return Err(AppError::ConfigNotFound(shown));
+        };
+        let raw = fs::read_to_string(&path).map_err(|_| {
+            AppError::ConfigUnreadable(path.display().to_string())
+        })?;
+        let cfg = validate_config_str(&raw)?;
+        println!("配置有效: {} 个节点", cfg.nodes.len());
+        return Ok(0);
+    }
+
+    if let Some(ssh_path_raw) = args.import_ssh_config {
+        let ssh_path = if ssh_path_raw.trim().is_empty() {
+            home.join(".ssh").join("config")
+        } else {
+            PathBuf::from(ssh_path_raw)
+        };
+        if !ssh_path.is_file() {
+            return Err(AppError::Message(format!(
+                "SSH config not found: {}",
+                ssh_path.display()
+            )));
+        }
+
+        let resolved = init_config(
+            args.config.as_deref(),
+            env_conf.as_deref(),
+            &home,
+            &cwd,
+        )?;
+        let raw_cfg = fs::read_to_string(&resolved.path)?;
+        let existing = parse_config_str(&raw_cfg)?;
+        let raw_ssh = fs::read_to_string(&ssh_path)?;
+        let (imported, skipped) = import_ssh_config_str(&raw_ssh, &existing);
+
+        if !imported.is_empty() {
+            backup_config(&resolved.path)?;
+            let mut updated = raw_cfg;
+            for node in &imported {
+                updated = append_node_preserving_comments(&updated, node);
+            }
+            fs::write(&resolved.path, updated)?;
+            let _ = enforce_permissions_600(&resolved.path);
+            let skipped_note = if skipped > 0 {
+                format!(" (跳过 {skipped} 个重复项)")
+            } else {
+                String::new()
+            };
+            println!(
+                "从 {} 导入了 {} 个主机{skipped_note}",
+                ssh_path.display(),
+                imported.len()
+            );
+        } else if skipped > 0 {
+            println!("所有 {skipped} 个主机均已存在，未重复导入");
+        } else {
+            println!("未找到可导入的主机条目");
+        }
+        return Ok(0);
+    }
+
+    if args.export_ssh_config {
+        let resolved = init_config(
+            args.config.as_deref(),
+            env_conf.as_deref(),
+            &home,
+            &cwd,
+        )?;
+        let raw = fs::read_to_string(&resolved.path)?;
+        let cfg = parse_config_str(&raw)?;
+        print!("{}", export_ssh_config_str(&cfg));
+        return Ok(0);
+    }
+
+    if args.list {
+        let resolved = init_config(
+            args.config.as_deref(),
+            env_conf.as_deref(),
+            &home,
+            &cwd,
+        )?;
+        let raw = fs::read_to_string(&resolved.path)?;
+        let cfg = parse_config_str(&raw)?;
+        match args.format {
+            OutputFormat::Json => {
+                println!("[");
+                for (idx, node) in cfg.nodes.iter().enumerate() {
+                    let item = JsonNodeItem {
+                        id: idx + 1,
+                        name: &node.name,
+                        group: &node.group,
+                        host: &node.host,
+                        port: node.port,
+                        auth_type: node.auth_type.as_str(),
+                        tags: &node.tags,
+                        jump: node.jump.as_deref(),
+                    };
+                    let line = serde_json::to_string(&item)
+                        .map_err(|e| AppError::Message(e.to_string()))?;
+                    if idx + 1 < cfg.nodes.len() {
+                        println!("  {line},");
+                    } else {
+                        println!("  {line}");
+                    }
+                }
+                println!("]");
+            }
+            OutputFormat::Text => {
+                for (idx, node) in cfg.nodes.iter().enumerate() {
+                    let id = idx + 1;
+                    let tags_suffix = if node.tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [tags:{}]", node.tags)
+                    };
+                    let jump_suffix = node
+                        .jump
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|j| format!(" [jump:{j}]"))
+                        .unwrap_or_default();
+                    println!(
+                        "[{id}] {} ({}:{}) [{}] [{}]{tags_suffix}{jump_suffix}",
+                        node.name,
+                        node.host,
+                        node.port,
+                        node.group,
+                        node.auth_type.as_str()
+                    );
+                }
+            }
+        }
+        return Ok(0);
+    }
+
+    let resolved = init_config(
+        args.config.as_deref(),
+        env_conf.as_deref(),
+        &home,
+        &cwd,
+    )?;
+
+    if let Some(keyword) = args.keyword {
+        let raw = fs::read_to_string(&resolved.path)?;
+        let cfg = parse_config_str(&raw)?;
+        let matches: Vec<(usize, &_)> = cfg
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| node_matches_filter(n, &keyword, None))
+            .collect();
+
+        match matches.len() {
+            0 => return Err(AppError::Message(format!("无匹配节点: {keyword}"))),
+            1 => {
+                let (_idx, node) = matches[0];
+                println!("连接: {} ({}:{})", node.name, node.host, node.port);
+                return Err(AppError::Message("SSH 连接引擎尚未接入".to_string()));
+            }
+            count => {
+                println!("找到 {count} 个匹配节点:");
+                for (idx, node) in matches {
+                    println!(
+                        "  [{}] {} ({}:{}) [{}]",
+                        idx + 1,
+                        node.name,
+                        node.host,
+                        node.port,
+                        node.group
+                    );
+                }
+                println!("\n请运行 sshm 进入交互界面选择，或输入更精确的关键词");
+                return Ok(1);
+            }
+        }
+    }
+
+    Err(AppError::Message("交互界面尚未接入".to_string()))
+}
+
 fn main() {
-    println!("SSH Manager v{}", ssh_manager::error::VERSION);
+    match run() {
+        Ok(code) => process::exit(code),
+        Err(err) => {
+            eprintln!("{err}");
+            process::exit(err.exit_code());
+        }
+    }
 }

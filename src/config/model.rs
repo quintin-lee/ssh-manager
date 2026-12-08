@@ -233,3 +233,41 @@ pub fn validate_config(cfg: &ConfigFile) -> Result<(), AppError> {
     crate::ssh::jump::validate_jump_graph(cfg)?;
     Ok(())
 }
+
+pub fn node_matches_filter(node: &Node, filter_key: &str, group_filter: Option<&str>) -> bool {
+    if let Some(group) = group_filter.filter(|g| !g.is_empty()) {
+        if node.group != group {
+            return false;
+        }
+    }
+
+    let trimmed = filter_key.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    let name_lc = node.name.to_lowercase();
+    let host_lc = node.host.to_lowercase();
+    let tags_lc: Vec<String> = node
+        .tags
+        .split(',')
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    for word in trimmed.split_whitespace() {
+        let word_lc = word.to_lowercase();
+        if let Some(tag) = word_lc.strip_prefix('#') {
+            if tag.is_empty() {
+                continue;
+            }
+            if !tags_lc.iter().any(|t| t == tag) {
+                return false;
+            }
+        } else if !name_lc.contains(&word_lc) && !host_lc.contains(&word_lc) {
+            return false;
+        }
+    }
+
+    true
+}
