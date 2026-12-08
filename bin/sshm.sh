@@ -28,6 +28,8 @@ _require_bash4() {
     [[ "${BASH_VERSINFO[0]}" -ge 4 ]] || _die "Bash 4.0+ required (current: ${BASH_VERSION}). Install with: brew install bash"
 }
 
+_require_bash4
+
 sed_i() {
     if [[ "$(uname)" == "Darwin" ]]; then
         sed -i '' "$@"
@@ -62,10 +64,10 @@ _source_lib ssh
 _source_lib node_cmd
 _source_lib tui
 
-_require_bash4
-
 _SSHM_CONF_ARG=""
 _SSHM_CONF="${SSH_MANAGER_CONFIG:-}"
+_SSHM_LIST_MODE=0
+_SSHM_LIST_FORMAT="text"
 
 # Helper: handle --validate without auto-creating missing config files
 _cmd_validate() {
@@ -146,18 +148,38 @@ while [[ $# -gt 0 ]]; do
         --import-ssh-config)
             shift
             _ssh_conf="${1:-${HOME}/.ssh/config}"
+            [[ $# -gt 0 ]] && shift
             if [[ ! -f "$_ssh_conf" ]]; then
                 _die "SSH config not found: $_ssh_conf"
             fi
             init_env
+            get_all_nodes "$_SSHM_CONF" "" ""
+            declare -A _existing_names=()
+            for _node in "${NODES_ARRAY[@]}"; do
+                IFS='|' read -r _ _en _ _ _ _ _ <<<"$_node"
+                _existing_names["$_en"]=1
+            done
             _backup_config
-            _count=0
+            _count=0 _skipped=0
             _ch="" _cn="" _cp="22" _cu="" _ck=""
+            _def_port="22" _def_user="" _def_key="" _in_wildcard=0
             _flush_ssh_import() {
+                if [[ $_in_wildcard -eq 1 ]]; then
+                    return 0
+                fi
                 if [[ -n "$_cn" && "$_cn" != *[\*\?]* && -n "$_ch" ]]; then
+                    if [[ -n "${_existing_names[$_cn]+x}" ]]; then
+                        ((++_skipped))
+                        return 0
+                    fi
+                    local _final_port="${_cp:-${_def_port:-22}}"
+                    [[ "$_final_port" =~ ^[0-9]+$ && "$_final_port" -ge 1 && "$_final_port" -le 65535 ]] || _final_port="22"
+                    local _final_user="${_cu:-${_def_user:-root}}"
+                    local _final_key="${_ck:-${_def_key:-}}"
                     local _atype="pass"
-                    [[ -n "$_ck" ]] && _atype="key"
-                    _yaml_append_node "$_SSHM_CONF" "$_cn" "Imported" "$_ch" "$_cp" "${_cu:-root}" "$_atype" "" "$_ck" ""
+                    [[ -n "$_final_key" ]] && _atype="key"
+                    _yaml_append_node "$_SSHM_CONF" "$_cn" "Imported" "$_ch" "$_final_port" "$_final_user" "$_atype" "" "$_final_key" ""
+                    _existing_names["$_cn"]=1
                     ((++_count))
                 fi
             }
@@ -166,24 +188,56 @@ while [[ $# -gt 0 ]]; do
                 line="${line%%#*}"
                 line=$(_trim "$line")
                 [[ -z "$line" ]] && continue
-                if [[ "$line" =~ ^Host[[:space:]]+(.+)$ ]]; then
-                    _flush_ssh_import
-                    _cn="${BASH_REMATCH[1]}"
-                    _cn="${_cn%%[[:space:]]*}"
-                    _ch="" _cp="22" _cu="" _ck=""
-                elif [[ "$line" =~ ^HostName[[:space:]]+(.+)$ ]]; then
-                    _ch=$(_trim "${BASH_REMATCH[1]}")
-                elif [[ "$line" =~ ^Port[[:space:]]+([0-9]+)$ ]]; then
-                    _cp="${BASH_REMATCH[1]}"
-                elif [[ "$line" =~ ^User[[:space:]]+(.+)$ ]]; then
-                    _cu=$(_trim "${BASH_REMATCH[1]}")
-                elif [[ "$line" =~ ^IdentityFile[[:space:]]+(.+)$ ]]; then
-                    _ck=$(_trim "${BASH_REMATCH[1]}")
-                fi
+                _kw="${line%%[[:space:]]*}"
+                _val=$(_trim "${line#*"$_kw"}")
+                case "${_kw,,}" in
+                    host)
+                        _flush_ssh_import
+                        _cn="${_val%%[[:space:]]*}"
+                        _ch="" _cp="" _cu="" _ck=""
+                        if [[ "$_cn" == "*" ]]; then
+                            _in_wildcard=1
+                        else
+                            _in_wildcard=0
+                        fi
+                        ;;
+                    hostname)
+                        if [[ $_in_wildcard -eq 0 ]]; then
+                            _ch="$_val"
+                        fi
+                        ;;
+                    port)
+                        if [[ "$_val" =~ ^[0-9]+$ ]]; then
+                            if [[ $_in_wildcard -eq 1 ]]; then
+                                _def_port="$_val"
+                            else
+                                _cp="$_val"
+                            fi
+                        fi
+                        ;;
+                    user)
+                        if [[ $_in_wildcard -eq 1 ]]; then
+                            _def_user="$_val"
+                        else
+                            _cu="$_val"
+                        fi
+                        ;;
+                    identityfile)
+                        _val="${_val#\"}"
+                        _val="${_val%\"}"
+                        if [[ $_in_wildcard -eq 1 ]]; then
+                            [[ -z "$_def_key" ]] && _def_key="$_val"
+                        else
+                            [[ -z "$_ck" ]] && _ck="$_val"
+                        fi
+                        ;;
+                esac
             done <"$_ssh_conf"
             _flush_ssh_import
             if [[ $_count -gt 0 ]]; then
-                _echo "${GREEN}从 $_ssh_conf 导入了 ${_count} 个主机${RESET}"
+                _echo "${GREEN}从 $_ssh_conf 导入了 ${_count} 个主机${RESET}${_skipped:+ (跳过 ${_skipped} 个重复项)}"
+            elif [[ $_skipped -gt 0 ]]; then
+                _echo "${YELLOW}所有 ${_skipped} 个主机均已存在，未重复导入${RESET}"
             else
                 _echo "${YELLOW}未找到可导入的主机条目${RESET}"
             fi
@@ -209,53 +263,19 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         --list)
+            _SSHM_LIST_MODE=1
             shift
-            _list_format="text"
-            while [[ $# -gt 0 ]]; do
-                case "$1" in
-                    --format)
-                        shift
-                        _list_format="${1:-text}"
-                        shift
-                        ;;
-                    *)
-                        break
-                        ;;
-                esac
-            done
-            init_env
-            get_all_nodes "$_SSHM_CONF" "" ""
-            case "$_list_format" in
-                json)
-                    echo "["
-                    first=1
-                    for node in "${NODES_ARRAY[@]}"; do
-                        IFS='|' read -r id name group host port type tags <<<"$node"
-                        if [[ $first -eq 0 ]]; then
-                            printf ','
-                        fi
-                        first=0
-                        [[ "$port" =~ ^[0-9]+$ ]] || port="22"
-                        printf '\n  {"id":%d,"name":"%s","group":"%s","host":"%s","port":%s,"type":"%s","tags":"%s"}' \
-                            "$id" \
-                            "$(_json_escape "$name")" \
-                            "$(_json_escape "$group")" \
-                            "$(_json_escape "$host")" \
-                            "$port" \
-                            "$(_json_escape "$type")" \
-                            "$(_json_escape "${tags:-}")"
-                    done
-                    echo ""
-                    echo "]"
-                    ;;
-                *)
-                    for node in "${NODES_ARRAY[@]}"; do
-                        IFS='|' read -r id name group host port type tags <<<"$node"
-                        echo "[$id] $name ($host:$port) [$group] [$type]${tags:+ [tags:$tags]}"
-                    done
-                    ;;
+            ;;
+        --format)
+            shift
+            if [[ -z "${1:-}" ]]; then
+                _die "Error: --format requires an argument (text or json)"
+            fi
+            case "$1" in
+                text|json) _SSHM_LIST_FORMAT="$1" ;;
+                *) _die "Error: invalid format '$1'. Supported formats: text, json" ;;
             esac
-            exit 0
+            shift
             ;;
         *)
             if [[ "$1" == -* ]]; then
@@ -270,6 +290,42 @@ done
 # sourced (e.g. by the test suite), to avoid treating the caller's
 # positional arguments as a node keyword or mutating user config.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    if [[ $_SSHM_LIST_MODE -eq 1 ]]; then
+        init_env
+        get_all_nodes "$_SSHM_CONF" "" ""
+        case "$_SSHM_LIST_FORMAT" in
+            json)
+                echo "["
+                first=1
+                for node in "${NODES_ARRAY[@]}"; do
+                    IFS='|' read -r id name group host port type tags <<<"$node"
+                    if [[ $first -eq 0 ]]; then
+                        printf ','
+                    fi
+                    first=0
+                    [[ "$port" =~ ^[0-9]+$ ]] || port="22"
+                    printf '\n  {"id":%d,"name":"%s","group":"%s","host":"%s","port":%s,"type":"%s","tags":"%s"}' \
+                        "$id" \
+                        "$(_json_escape "$name")" \
+                        "$(_json_escape "$group")" \
+                        "$(_json_escape "$host")" \
+                        "$port" \
+                        "$(_json_escape "$type")" \
+                        "$(_json_escape "${tags:-}")"
+                done
+                echo ""
+                echo "]"
+                ;;
+            *)
+                for node in "${NODES_ARRAY[@]}"; do
+                    IFS='|' read -r id name group host port type tags <<<"$node"
+                    echo "[$id] $name ($host:$port) [$group] [$type]${tags:+ [tags:$tags]}"
+                done
+                ;;
+        esac
+        exit 0
+    fi
+
     init_env
     _sshm_load_theme
 

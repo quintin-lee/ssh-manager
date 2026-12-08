@@ -17,20 +17,25 @@
 
 sanitize_yaml_value() {
     local val="$1"
+    val="${val//$'\r'/}"
+    val="${val//$'\n'/ }"
     local need_quote=0
 
+    local yaml_lead_re="^[-&*!|>'\`@\[{]"
     if [[ "$val" == *:* || "$val" == *\#* || "$val" == *\"* || "$val" == *\\* ]]; then
         need_quote=1
     elif [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
+        need_quote=1
+    elif [[ "$val" =~ $yaml_lead_re ]]; then
         need_quote=1
     fi
 
     if [[ "$need_quote" -eq 1 ]]; then
         val="${val//\\/\\\\}"
         val="${val//\"/\\\"}"
-        echo "\"$val\""
+        printf '"%s"\n' "$val"
     else
-        echo "$val"
+        printf '%s\n' "$val"
     fi
 }
 
@@ -88,6 +93,9 @@ _node_form() {
         local key v
         key=$(_read_key)
         case "$key" in
+        EOF)
+            return 1
+            ;;
         ENTER)
             if [[ -z "$n" || -z "$h" ]]; then
                 _echo "\n${RED}名称和主机为必填项${RESET}"; sleep 1; continue
@@ -105,12 +113,22 @@ _node_form() {
         1)
             read -r -p "名称: " v
             v=$(_trim "$v")
-            [[ -n "$v" ]] && n="$v"
+            if [[ "$v" == *"|"* ]]; then
+                _echo "${RED}名称不能包含 '|' 字符${RESET}"; sleep 1
+            elif [[ -n "$v" ]]; then
+                n="$v"
+            fi
             ;;
         2)
             read -r -p "分组: " v
             v=$(_trim "$v")
-            [[ -n "$v" ]] && g="$v" || g="Default"
+            if [[ "$v" == *"|"* ]]; then
+                _echo "${RED}分组不能包含 '|' 字符${RESET}"; sleep 1
+            elif [[ -n "$v" ]]; then
+                g="$v"
+            else
+                g="Default"
+            fi
             ;;
         3)
             while true; do
@@ -179,13 +197,23 @@ _node_form() {
                 [[ -n "$v" ]] && ps="$v"
             else
                 read -r -p "标签(逗号分隔): " v
-                tags=$(_trim "$v")
+                v=$(_trim "$v")
+                if [[ "$v" == *"|"* ]]; then
+                    _echo "${RED}标签不能包含 '|' 字符${RESET}"; sleep 1
+                else
+                    tags="$v"
+                fi
             fi
             ;;
         9)
             if [[ "$t" == "key" ]]; then
                 read -r -p "标签(逗号分隔): " v
-                tags=$(_trim "$v")
+                v=$(_trim "$v")
+                if [[ "$v" == *"|"* ]]; then
+                    _echo "${RED}标签不能包含 '|' 字符${RESET}"; sleep 1
+                else
+                    tags="$v"
+                fi
             fi
             ;;
         esac

@@ -58,7 +58,7 @@ _bold_fg() {
     fi
 }
 
-declare -gA _SSHM_THEMES
+declare -A _SSHM_THEMES
 # Format: name="fg_red fg_green fg_yellow fg_blue fg_magenta fg_cyan fg_white bold_color label"
 _SSHM_THEMES[dark]="31 32 33 94 35 36 37 37 深色"
 _SSHM_THEMES[light]="91 92 93 34 95 96 97 97 亮色"
@@ -76,11 +76,12 @@ _SSHM_THEME_NAMES=(dark light ocean sunset forest monokai nord dracula gruvbox t
 _SSHM_THEME_IDX=0
 
 # Ping cache for async connectivity checks
-declare -gA _SSHM_PING_STATUS    # host -> "up"/"down"/"checking"
-declare -gA _SSHM_PING_TIME      # host -> epoch seconds
-declare -gA _SSHM_PING_PID       # host -> background PID
+declare -A _SSHM_PING_STATUS    # host -> "up"/"down"/"checking"
+declare -A _SSHM_PING_TIME      # host -> epoch seconds
+declare -A _SSHM_PING_PID       # host -> background PID
 _SSHM_PING_TTL=30                # cache TTL in seconds
 _SSHM_PING_TIMEOUT=2             # ping timeout per host
+_SSHM_PING_MAX_JOBS=16           # max concurrent background pings
 _SSHM_PING_DIR=""                # lazily initialized temp dir
 _SSHM_CONF_DIRTY=0
 _SSHM_SORT_DIRTY=0
@@ -97,27 +98,25 @@ _ping_result_file() {
     printf '%s/%s' "$_SSHM_PING_DIR" "$safe_host"
 }
 
-# Background ping checker - writes result to temp file
+# Background ping checker - writes result atomically to temp file
 _ping_bg_check() {
     local host="$1"
     _ensure_ping_dir
     local result_file
     result_file=$(_ping_result_file "$host")
+    rm -f "$result_file" "${result_file}.tmp."* 2>/dev/null || true
     _SSHM_PING_STATUS["$host"]="checking"
     _SSHM_PING_TIME["$host"]=$(date +%s)
 
     (
+        local status="down"
         if [[ "$(uname)" == "Darwin" ]]; then
-            ping -c 1 -t "$_SSHM_PING_TIMEOUT" "$host" &>/dev/null
+            ping -c 1 -t "$_SSHM_PING_TIMEOUT" "$host" &>/dev/null && status="up"
         else
-            ping -c 1 -W "$_SSHM_PING_TIMEOUT" "$host" &>/dev/null
+            ping -c 1 -W "$_SSHM_PING_TIMEOUT" "$host" &>/dev/null && status="up"
         fi
-        local result=$?
-        if [[ $result -eq 0 ]]; then
-            echo "up" >"$result_file"
-        else
-            echo "down" >"$result_file"
-        fi
+        local tmp_file="${result_file}.tmp.$$"
+        printf '%s\n' "$status" >"$tmp_file" && mv -f "$tmp_file" "$result_file"
     ) &
     _SSHM_PING_PID["$host"]=$!
 }
@@ -160,18 +159,28 @@ _get_ping_status() {
 # This decouples ping spawning from per-node render to avoid startup delay.
 _init_ping_checks() {
     _ensure_ping_dir
+    local now active_jobs=0
+    now=$(date +%s)
+    local pid
+    for pid in "${_SSHM_PING_PID[@]}"; do
+        [[ -n "$pid" ]] && ((active_jobs++))
+    done
+
+    local -A seen_hosts=()
     for node in "${NODES_ARRAY[@]}"; do
         local host
-        host=$(echo "$node" | cut -d'|' -f4)
+        IFS='|' read -r _ _ _ host _ _ _ <<<"$node"
+        [[ -z "$host" || -n "${seen_hosts[$host]+x}" ]] && continue
+        seen_hosts["$host"]=1
+
         local result_file
         result_file=$(_ping_result_file "$host")
 
         # Use cached result if still fresh
         if [[ -f "$result_file" ]]; then
-            local cached_status cached_time now
-            cached_status=$(cat "$result_file" 2>/dev/null || echo "")
+            local cached_status="" cached_time
+            IFS= read -r cached_status <"$result_file" 2>/dev/null || cached_status=""
             cached_time=$(stat -c %Y "$result_file" 2>/dev/null || stat -f %m "$result_file" 2>/dev/null || echo 0)
-            now=$(date +%s)
             if [[ -n "$cached_status" ]] && (( now - cached_time <= _SSHM_PING_TTL )); then
                 _SSHM_PING_STATUS["$host"]="$cached_status"
                 _SSHM_PING_TIME["$host"]="$cached_time"
@@ -185,28 +194,41 @@ _init_ping_checks() {
             continue
         fi
 
+        # Cap concurrent background jobs to avoid fork storms on large inventories
+        if (( active_jobs >= _SSHM_PING_MAX_JOBS )); then
+            _SSHM_PING_STATUS["$host"]="${_SSHM_PING_STATUS[$host]:-checking}"
+            continue
+        fi
+
         # Start new background ping
         _ping_bg_check "$host"
+        ((active_jobs++))
     done
 }
 
-# Poll for completed background ping checks
+# Poll for completed background ping checks and reap finished PIDs.
+# Sets _SSHM_PING_CHANGED=1 when any host transitions state.
 _poll_ping_results() {
+    _SSHM_PING_CHANGED=0
+    local host pid result_file status
     for host in "${!_SSHM_PING_PID[@]}"; do
-        local pid="${_SSHM_PING_PID[$host]}"
+        pid="${_SSHM_PING_PID[$host]}"
         [[ -z "$pid" ]] && continue
-        if ! kill -0 "$pid" 2>/dev/null; then
-            # Process finished, read result
-            local result_file
-            result_file=$(_ping_result_file "$host")
+        result_file=$(_ping_result_file "$host")
+        if [[ -f "$result_file" ]] || ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || true
             if [[ -f "$result_file" ]]; then
-                local status
-                status=$(cat "$result_file" 2>/dev/null || echo "down")
-                _SSHM_PING_STATUS["$host"]="$status"
-                _SSHM_PING_TIME["$host"]=$(date +%s)
-                if [[ "${_SSHM_SORT_MODE:-group}" == "status" ]]; then
-                    _SSHM_SORT_DIRTY=1
-                fi
+                IFS= read -r status <"$result_file" 2>/dev/null || status="down"
+            else
+                status="down"
+            fi
+            if [[ "${_SSHM_PING_STATUS[$host]:-}" != "$status" ]]; then
+                _SSHM_PING_CHANGED=1
+            fi
+            _SSHM_PING_STATUS["$host"]="$status"
+            _SSHM_PING_TIME["$host"]=$(date +%s)
+            if [[ "${_SSHM_SORT_MODE:-group}" == "status" ]]; then
+                _SSHM_SORT_DIRTY=1
             fi
             _SSHM_PING_PID["$host"]=""
         fi
@@ -386,7 +408,7 @@ _choose_theme() {
                 _sshm_save_theme
                 return
                 ;;
-            q|Q)
+            q|Q|EOF)
                 RED="$orig_r"; GREEN="$orig_g"; YELLOW="$orig_y"; BLUE="$orig_b"
                 MAGENTA="$orig_m"; CYAN="$orig_c"; WHITE="$orig_w"; BOLD="$orig_bold"
                 _apply_theme "${_SSHM_THEME_NAMES[$current]}"
@@ -398,22 +420,47 @@ _choose_theme() {
 
 _read_key() {
     local timeout="${1:-}"
-    local key="" seq=""
+    local key="" seq="" ch="" rc=0
     if [[ -n "$timeout" ]]; then
         if ! IFS= read -r -s -n 1 -t "$timeout" key; then
-            echo "TIMEOUT"
+            rc=$?
+            if (( rc > 128 )); then
+                echo "TIMEOUT"
+            else
+                echo "EOF"
+            fi
             return 0
         fi
     else
-        IFS= read -r -s -n 1 key
+        if ! IFS= read -r -s -n 1 key; then
+            echo "EOF"
+            return 0
+        fi
     fi
     if [[ "$key" == $'\033' ]]; then
-        IFS= read -r -s -n 2 -t 0.1 seq 2>/dev/null || true
+        if ! IFS= read -r -s -n 1 -t 0.05 ch 2>/dev/null; then
+            echo "ESC"
+            return 0
+        fi
+        seq="$ch"
+        if [[ "$ch" == "[" || "$ch" == "O" ]]; then
+            while IFS= read -r -s -n 1 -t 0.05 ch 2>/dev/null; do
+                seq+="$ch"
+                if [[ "$ch" =~ [A-Za-z~] ]]; then
+                    break
+                fi
+            done
+        fi
         case "$seq" in
-            '[A') echo "UP" ;;
-            '[B') echo "DOWN" ;;
-            '')   echo "ESC" ;;
-            *)    echo "ESC" ;;
+            '[A'|'OA') echo "UP" ;;
+            '[B'|'OB') echo "DOWN" ;;
+            '[C'|'OC') echo "RIGHT" ;;
+            '[D'|'OD') echo "LEFT" ;;
+            '[5~')     echo "PGUP" ;;
+            '[6~')     echo "PGDN" ;;
+            '[H'|'[1~'|'OH') echo "HOME" ;;
+            '[F'|'[4~'|'OF') echo "END" ;;
+            *)         echo "ESC" ;;
         esac
     elif [[ "$key" == "" ]]; then
         echo "ENTER"
@@ -818,7 +865,7 @@ _interactive_list() {
             show_help
             _SSHM_LAST_RENDERED=()
             ;;
-        q|Q)
+        q|Q|EOF)
             return
             ;;
         g)

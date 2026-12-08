@@ -15,13 +15,20 @@
 
 _sshm_resolve_pass() {
     local val="$1"
+    local var_name=""
     if [[ "$val" =~ ^\(env:([A-Za-z_][A-Za-z0-9_]*)\)$ ]]; then
-        echo "${!BASH_REMATCH[1]}"
+        var_name="${BASH_REMATCH[1]}"
     elif [[ "$val" =~ ^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$ ]]; then
-        echo "${!BASH_REMATCH[1]}"
+        var_name="${BASH_REMATCH[1]}"
     else
-        echo "$val"
+        printf '%s' "$val"
+        return 0
     fi
+    if [[ -z "${!var_name+x}" ]]; then
+        printf '警告：环境变量 %s 未设置，密码将为空\n' "$var_name" >&2
+        return 0
+    fi
+    printf '%s' "${!var_name}"
 }
 
 _sshm_expand_path() {
@@ -55,11 +62,19 @@ ssh_connect() {
         return 1
     fi
 
+    local tcl_path
+    tcl_path=$(_find_tcl_helper) || _die "Error: ssh_connect.tcl not found. Please reinstall ssh-manager."
+
     _echo "${YELLOW}>>> 连接中: ${NODE_NAME:-$NODE_HOST} (${NODE_HOST})...${RESET}"
 
     local resolved_pass resolved_key
     resolved_pass=$(_sshm_resolve_pass "${NODE_PASS:-}")
     resolved_key=$(_sshm_expand_path "${NODE_KEYPATH:-}")
+
+    _cleanup_ssh_env() {
+        unset SSH_PASS SSH_KEY SSH_HOST SSH_PORT SSH_USER SSH_TYPE
+    }
+    trap '_cleanup_ssh_env' RETURN
 
     export SSH_PASS="$resolved_pass"
     export SSH_KEY="$resolved_key"
@@ -68,9 +83,6 @@ ssh_connect() {
     export SSH_PORT="${NODE_PORT:-22}"
     export SSH_USER="${NODE_USER:-root}"
     export SSH_TYPE="${NODE_TYPE:-pass}"
-
-    local tcl_path
-    tcl_path=$(_find_tcl_helper) || _die "Error: ssh_connect.tcl not found. Please reinstall ssh-manager."
 
     local saved_stty
     saved_stty=$(stty -g 2>/dev/null || true)
@@ -86,6 +98,7 @@ ssh_connect() {
         stty sane 2>/dev/null || true
     fi
 
-    unset SSH_PASS SSH_KEY SSH_HOST SSH_PORT SSH_USER SSH_TYPE
+    _cleanup_ssh_env
+    trap - RETURN
     return $exit_code
 }
