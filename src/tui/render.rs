@@ -1037,15 +1037,20 @@ fn render_terminal_pane(
         TabStatus::Exited(code) => format!("已退出({code}) · Enter重连 · Ctrl+W关闭"),
         TabStatus::Error(err) => format!("错误: {err}"),
     };
+    let scroll_note = if tab.screen.view_offset() > 0 {
+        format!(" · [回滚 +{} 行]", tab.screen.view_offset())
+    } else {
+        String::new()
+    };
     let title_str = if tab.screen.title.is_empty() {
         format!(
-            " [{pane_tag}] {} ({}@{}:{}) · {} ",
-            tab.node.name, tab.node.user, tab.node.host, tab.node.port, status_note
+            " [{pane_tag}] {} ({}@{}:{}) · {}{} ",
+            tab.node.name, tab.node.user, tab.node.host, tab.node.port, status_note, scroll_note
         )
     } else {
         format!(
-            " [{pane_tag}] {} — {} · {} ",
-            tab.node.name, tab.screen.title, status_note
+            " [{pane_tag}] {} — {} · {}{} ",
+            tab.node.name, tab.screen.title, status_note, scroll_note
         )
     };
 
@@ -1773,10 +1778,11 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         help_row(
             "Alt+0 / F4",
             "详情页 / 原生PTY",
-            "ESC / Ctrl+C",
-            "退出删除/清过滤",
+            "Shift+PgUp/Dn",
+            "终端回滚历史",
             theme,
         ),
+        help_row("ESC / Ctrl+C", "退出删除/清过滤", "", "", theme),
         Line::from(""),
         Line::from(Span::styled(
             "节点管理与视图",

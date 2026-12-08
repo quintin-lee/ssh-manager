@@ -657,3 +657,89 @@ async fn test_nonblocking_fd_reader_cancels_cleanly_without_orphan_thread() {
     drop(a);
     drop(b);
 }
+
+struct HostKeyConfirmPrompter {
+    accept: bool,
+    seen_fingerprints: Mutex<Vec<String>>,
+}
+
+impl HostKeyConfirmPrompter {
+    fn new(accept: bool) -> Self {
+        Self {
+            accept,
+            seen_fingerprints: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl InteractionPrompt for HostKeyConfirmPrompter {
+    fn prompt_secret(&self, _prompt: &str) -> Result<String, AppError> {
+        Ok(String::new())
+    }
+
+    fn prompt_text(&self, _prompt: &str) -> Result<String, AppError> {
+        Ok(String::new())
+    }
+
+    fn confirm_host_key(
+        &self,
+        _host: &str,
+        _port: u16,
+        key_type: &str,
+        fingerprint: &str,
+    ) -> Result<bool, AppError> {
+        self.seen_fingerprints
+            .lock()
+            .unwrap()
+            .push(format!("{key_type}:{fingerprint}"));
+        Ok(self.accept)
+    }
+}
+
+#[tokio::test]
+async fn test_tofu_host_key_confirmation_reject_and_accept() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let addr = spawn_mock_server(13, MockAuthMode::Password("pw".to_string()), false).await;
+    let node = make_node("srv-tofu", addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+
+    // Rejecting unknown host key must fail with exit code 5 and NOT create known_hosts entry
+    let reject_prompter = HostKeyConfirmPrompter::new(false);
+    let (io_rej, _) = piped_io(b"");
+    let err = connect_node_with_options(
+        &cfg,
+        &node,
+        &known,
+        &reject_prompter,
+        io_rej,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.exit_code(), 5);
+    assert!(!known.exists());
+    {
+        let seen = reject_prompter.seen_fingerprints.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("SHA256:"));
+    }
+
+    // Accepting unknown host key records it and succeeds
+    let accept_prompter = HostKeyConfirmPrompter::new(true);
+    let (io_ok, _) = piped_io(b"exit\n");
+    let code = connect_node_with_options(
+        &cfg,
+        &node,
+        &known,
+        &accept_prompter,
+        io_ok,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert!(known.exists());
+}

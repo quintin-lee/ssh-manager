@@ -78,6 +78,7 @@ struct ScreenBuffer {
     rows: u16,
     cells: Vec<Vec<TermCell>>,
     scrollback: VecDeque<Vec<TermCell>>,
+    view_offset: usize,
     cursor_row: u16,
     cursor_col: u16,
     saved_row: u16,
@@ -96,6 +97,7 @@ impl ScreenBuffer {
             rows,
             cells: vec![vec![TermCell::default(); cols as usize]; rows as usize],
             scrollback: VecDeque::new(),
+            view_offset: 0,
             cursor_row: 0,
             cursor_col: 0,
             saved_row: 0,
@@ -314,6 +316,33 @@ impl TermScreen {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.primary.resize(cols, rows);
         self.alternate.resize(cols, rows);
+    }
+
+    pub fn view_offset(&self) -> usize {
+        if self.use_alternate {
+            0
+        } else {
+            self.primary.view_offset
+        }
+    }
+
+    pub fn scroll_up_view(&mut self, lines: usize) {
+        if self.use_alternate {
+            return;
+        }
+        let max_off = self.primary.scrollback.len();
+        self.primary.view_offset = (self.primary.view_offset + lines).min(max_off);
+    }
+
+    pub fn scroll_down_view(&mut self, lines: usize) {
+        if self.use_alternate {
+            return;
+        }
+        self.primary.view_offset = self.primary.view_offset.saturating_sub(lines);
+    }
+
+    pub fn reset_view_scroll(&mut self) {
+        self.primary.view_offset = 0;
     }
 
     fn active_buf(&self) -> &ScreenBuffer {
@@ -959,9 +988,31 @@ pub fn render_term_screen(
         }
     }
 
+    let offset = if screen.use_alternate {
+        0
+    } else {
+        buf.view_offset.min(buf.scrollback.len())
+    };
+    let sb_len = buf.scrollback.len();
+    let visible_start_in_sb = sb_len.saturating_sub(offset);
+
     for r in 0..max_rows {
-        for c in 0..max_cols {
-            let src = &buf.cells[r as usize][c as usize];
+        let row_slice: Option<&[TermCell]> = if offset == 0 {
+            buf.cells.get(r as usize).map(Vec::as_slice)
+        } else {
+            let virtual_idx = visible_start_in_sb + (r as usize);
+            if virtual_idx < sb_len {
+                buf.scrollback.get(virtual_idx).map(Vec::as_slice)
+            } else {
+                buf.cells.get(virtual_idx - sb_len).map(Vec::as_slice)
+            }
+        };
+        let Some(row_cells) = row_slice else {
+            continue;
+        };
+
+        for c in 0..max_cols.min(row_cells.len() as u16) {
+            let src = &row_cells[c as usize];
             if src.width == 0 {
                 continue;
             }
@@ -981,8 +1032,11 @@ pub fn render_term_screen(
             if src.reverse {
                 std::mem::swap(&mut fg, &mut bg);
             }
-            let is_cursor =
-                focused && screen.cursor_visible && r == buf.cursor_row && c == buf.cursor_col;
+            let is_cursor = focused
+                && offset == 0
+                && screen.cursor_visible
+                && r == buf.cursor_row
+                && c == buf.cursor_col;
             if is_cursor {
                 fg = default_bg;
                 bg = cursor_bg;

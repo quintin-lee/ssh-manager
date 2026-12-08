@@ -14,6 +14,15 @@ use std::sync::Arc;
 pub trait InteractionPrompt: Send + Sync {
     fn prompt_secret(&self, prompt: &str) -> Result<String, AppError>;
     fn prompt_text(&self, prompt: &str) -> Result<String, AppError>;
+    fn confirm_host_key(
+        &self,
+        _host: &str,
+        _port: u16,
+        _key_type: &str,
+        _fingerprint: &str,
+    ) -> Result<bool, AppError> {
+        Ok(true)
+    }
 }
 
 pub struct TtyPrompter;
@@ -74,6 +83,32 @@ impl InteractionPrompt for TtyPrompter {
         let mut line = String::new();
         io::stdin().lock().read_line(&mut line)?;
         Ok(line.trim_end_matches(&['\r', '\n'][..]).to_string())
+    }
+
+    fn confirm_host_key(
+        &self,
+        host: &str,
+        port: u16,
+        key_type: &str,
+        fingerprint: &str,
+    ) -> Result<bool, AppError> {
+        let mut stderr = io::stderr();
+        writeln!(
+            stderr,
+            "无法验证主机 '{host}:{port}' 的真实性。\n{key_type} 密钥指纹为 {fingerprint}。"
+        )?;
+        for _ in 0..3 {
+            let answer = self.prompt_text("确定要继续连接并信任该主机吗？(yes/no): ")?;
+            match answer.trim().to_ascii_lowercase().as_str() {
+                "yes" | "y" => return Ok(true),
+                "no" | "n" => return Ok(false),
+                "" => return Ok(false),
+                _ => {
+                    writeln!(stderr, "请输入 'yes' 或 'no'。")?;
+                }
+            }
+        }
+        Ok(false)
     }
 }
 

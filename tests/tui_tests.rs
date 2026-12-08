@@ -1069,3 +1069,72 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
     assert!(rendered.contains("命令广播栏"));
     assert!(rendered.contains("df -h"));
 }
+
+#[test]
+fn test_terminal_scrollback_viewing_and_indicator() {
+    let n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    let nodes = vec![n1.clone()];
+    let statuses = HashMap::new();
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, false);
+
+    let mut mgr = SessionManager::new();
+    let tx_event = mgr.event_sender();
+    let (cmd_tx, _rx) = mpsc::unbounded_channel();
+    let id = mgr.add_tab(n1, 60, 12, cmd_tx);
+
+    let mut payload = String::new();
+    for i in 1..=30 {
+        payload.push_str(&format!("LINE-{i:02}\r\n"));
+    }
+    tx_event
+        .send(SessionEvent::Output {
+            id,
+            bytes: payload.into_bytes(),
+        })
+        .unwrap();
+    mgr.poll_events();
+
+    // Scroll up 15 lines into scrollback history
+    mgr.tabs[0].screen.scroll_up_view(15);
+    assert!(mgr.tabs[0].screen.view_offset() > 0);
+
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let cfg = ConfigFile { nodes };
+    let backend = TestBackend::new(110, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: Some(&mgr),
+        status_message: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let scrolled_text = buffer_text(terminal.backend().buffer());
+    assert!(scrolled_text.contains("回滚 +"));
+    assert!(scrolled_text.contains("LINE-0"));
+
+    mgr.tabs[0].screen.reset_view_scroll();
+    assert_eq!(mgr.tabs[0].screen.view_offset(), 0);
+}

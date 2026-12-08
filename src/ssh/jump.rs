@@ -4,7 +4,7 @@ use crate::ssh::auth::{
     authenticate_keyboard_interactive_only, authenticate_session, AuthOutcome, AuthTarget,
     InteractionPrompt,
 };
-use crate::ssh::client::SshClientHandler;
+use crate::ssh::client::{HostKeyConfirmRequest, SshClientHandler};
 use russh::client::{self, Handle};
 use std::collections::HashSet;
 use std::io;
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JumpSpec {
@@ -267,19 +268,59 @@ pub struct ConnectedChain {
     pub _bastion_handles: Vec<Handle<SshClientHandler>>,
 }
 
-async fn open_hop_handle(
-    prev: Option<&Handle<SshClientHandler>>,
-    target: &AuthTarget,
-    known_hosts_path: &Path,
+async fn connect_stream_with_hostkey<S>(
     russh_cfg: Arc<client::Config>,
+    stream: S,
+    known_hosts_path: &Path,
+    target: &AuthTarget,
+    prompter: &dyn InteractionPrompt,
     connect_timeout: Duration,
-) -> Result<Handle<SshClientHandler>, AppError> {
+) -> Result<Handle<SshClientHandler>, AppError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (hk_tx, mut hk_rx) = mpsc::channel::<HostKeyConfirmRequest>(1);
     let handler = SshClientHandler {
         host: target.host.clone(),
         port: target.port,
         known_hosts_path: PathBuf::from(known_hosts_path),
+        confirm_tx: Some(hk_tx),
     };
 
+    let mut connect_fut = Box::pin(client::connect_stream(russh_cfg, stream, handler));
+    let timer = tokio::time::sleep(connect_timeout);
+    tokio::pin!(timer);
+
+    loop {
+        tokio::select! {
+            res = &mut connect_fut => return res,
+            req_opt = hk_rx.recv() => {
+                if let Some(req) = req_opt {
+                    let ans = prompter.confirm_host_key(
+                        &req.host,
+                        req.port,
+                        &req.key_type,
+                        &req.fingerprint,
+                    );
+                    let _ = req.reply.send(ans);
+                    timer.as_mut().reset(tokio::time::Instant::now() + connect_timeout);
+                }
+            }
+            _ = &mut timer => {
+                return Err(AppError::Timeout(format!("{}:{}", target.host, target.port)));
+            }
+        }
+    }
+}
+
+async fn open_hop_handle(
+    prev: Option<&Handle<SshClientHandler>>,
+    target: &AuthTarget,
+    known_hosts_path: &Path,
+    prompter: &dyn InteractionPrompt,
+    russh_cfg: Arc<client::Config>,
+    connect_timeout: Duration,
+) -> Result<Handle<SshClientHandler>, AppError> {
     if let Some(prev_handle) = prev {
         let channel = tokio::time::timeout(
             connect_timeout,
@@ -293,20 +334,26 @@ async fn open_hop_handle(
         .await
         .map_err(|_| AppError::Timeout(format!("{}:{}", target.host, target.port)))??;
         let stream = channel.into_stream();
-        tokio::time::timeout(
+        connect_stream_with_hostkey(
+            russh_cfg,
+            stream,
+            known_hosts_path,
+            target,
+            prompter,
             connect_timeout,
-            client::connect_stream(russh_cfg, stream, handler),
         )
         .await
-        .map_err(|_| AppError::Timeout(format!("{}:{}", target.host, target.port)))?
     } else {
         let tcp = connect_tcp_with_error(&target.host, target.port, connect_timeout).await?;
-        tokio::time::timeout(
+        connect_stream_with_hostkey(
+            russh_cfg,
+            tcp,
+            known_hosts_path,
+            target,
+            prompter,
             connect_timeout,
-            client::connect_stream(russh_cfg, tcp, handler),
         )
         .await
-        .map_err(|_| AppError::Timeout(format!("{}:{}", target.host, target.port)))?
     }
 }
 
@@ -351,6 +398,7 @@ pub async fn connect_session_chain(
             handles.last(),
             target,
             known_hosts_path,
+            prompter,
             Arc::clone(&russh_cfg),
             connect_timeout,
         )
@@ -366,6 +414,7 @@ pub async fn connect_session_chain(
                     handles.last(),
                     target,
                     known_hosts_path,
+                    prompter,
                     Arc::clone(&russh_cfg),
                     connect_timeout,
                 )

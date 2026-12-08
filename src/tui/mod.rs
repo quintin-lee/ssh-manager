@@ -914,11 +914,32 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     let tab_status = session_mgr.focused_tab().map(|t| t.status.clone());
                     match tab_status {
                         Some(TabStatus::Active) => {
-                            let app_cursor = session_mgr
-                                .focused_tab()
-                                .is_some_and(|t| t.screen.application_cursor_keys);
-                            let bytes = encode_key_event(key, app_cursor);
-                            session_mgr.send_bytes_to_focused(&bytes);
+                            if (key.modifiers.contains(KeyModifiers::SHIFT)
+                                && key.code == KeyCode::PageUp)
+                                || (key.modifiers.contains(KeyModifiers::ALT)
+                                    && key.code == KeyCode::Up)
+                            {
+                                if let Some(tab) = session_mgr.focused_tab_mut() {
+                                    tab.screen.scroll_up_view(5);
+                                }
+                            } else if (key.modifiers.contains(KeyModifiers::SHIFT)
+                                && key.code == KeyCode::PageDown)
+                                || (key.modifiers.contains(KeyModifiers::ALT)
+                                    && key.code == KeyCode::Down)
+                            {
+                                if let Some(tab) = session_mgr.focused_tab_mut() {
+                                    tab.screen.scroll_down_view(5);
+                                }
+                            } else {
+                                if let Some(tab) = session_mgr.focused_tab_mut() {
+                                    tab.screen.reset_view_scroll();
+                                }
+                                let app_cursor = session_mgr
+                                    .focused_tab()
+                                    .is_some_and(|t| t.screen.application_cursor_keys);
+                                let bytes = encode_key_event(key, app_cursor);
+                                session_mgr.send_bytes_to_focused(&bytes);
+                            }
                         }
                         Some(TabStatus::Exited(_) | TabStatus::Error(_)) => match key.code {
                             KeyCode::Enter => {

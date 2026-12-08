@@ -2,13 +2,47 @@ use crate::error::AppError;
 use async_trait::async_trait;
 use russh::client;
 use russh_keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path};
-use ssh_key::PublicKey;
-use std::path::PathBuf;
+use ssh_key::{HashAlg, PublicKey};
+use std::path::{Path, PathBuf};
+use tokio::sync::{mpsc, oneshot};
+
+const SYSTEM_KNOWN_HOSTS_PATH: &str = "/etc/ssh/ssh_known_hosts";
+
+pub struct HostKeyConfirmRequest {
+    pub host: String,
+    pub port: u16,
+    pub key_type: String,
+    pub fingerprint: String,
+    pub reply: oneshot::Sender<Result<bool, AppError>>,
+}
 
 pub struct SshClientHandler {
     pub host: String,
     pub port: u16,
     pub known_hosts_path: PathBuf,
+    pub confirm_tx: Option<mpsc::Sender<HostKeyConfirmRequest>>,
+}
+
+impl SshClientHandler {
+    fn check_single_known_hosts(
+        &self,
+        path: &Path,
+        server_public_key: &PublicKey,
+    ) -> Result<bool, AppError> {
+        match check_known_hosts_path(&self.host, self.port, server_public_key, path) {
+            Ok(matched) => Ok(matched),
+            Err(russh_keys::Error::KeyChanged { line }) => Err(AppError::HostKeyMismatch(format!(
+                "{}:{} 主机密钥已变更 ({} 第 {line} 行)",
+                self.host,
+                self.port,
+                path.display()
+            ))),
+            Err(err) => Err(AppError::Message(format!(
+                "校验 known_hosts 失败 ({}): {err}",
+                path.display()
+            ))),
+        }
+    }
 }
 
 #[async_trait]
@@ -19,32 +53,55 @@ impl client::Handler for SshClientHandler {
         &mut self,
         server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
-        match check_known_hosts_path(
+        if self.check_single_known_hosts(&self.known_hosts_path, server_public_key)? {
+            return Ok(true);
+        }
+
+        let sys_kh = Path::new(SYSTEM_KNOWN_HOSTS_PATH);
+        if sys_kh.is_file() && self.check_single_known_hosts(sys_kh, server_public_key)? {
+            return Ok(true);
+        }
+
+        if let Some(tx) = &self.confirm_tx {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let req = HostKeyConfirmRequest {
+                host: self.host.clone(),
+                port: self.port,
+                key_type: server_public_key.algorithm().as_str().to_string(),
+                fingerprint: server_public_key.fingerprint(HashAlg::Sha256).to_string(),
+                reply: reply_tx,
+            };
+            if tx.send(req).await.is_ok() {
+                match reply_rx.await {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => {
+                        return Err(AppError::HostKeyMismatch(format!(
+                            "用户拒绝信任 {}:{} 的主机密钥",
+                            self.host, self.port
+                        )));
+                    }
+                    Ok(Err(e)) => return Err(e),
+                    Err(_) => {
+                        return Err(AppError::HostKeyMismatch(format!(
+                            "主机密钥确认中断 ({}:{})",
+                            self.host, self.port
+                        )));
+                    }
+                }
+            }
+        }
+
+        if let Err(e) = learn_known_hosts_path(
             &self.host,
             self.port,
             server_public_key,
             &self.known_hosts_path,
         ) {
-            Ok(true) => Ok(true),
-            Ok(false) => {
-                if let Err(e) = learn_known_hosts_path(
-                    &self.host,
-                    self.port,
-                    server_public_key,
-                    &self.known_hosts_path,
-                ) {
-                    return Err(AppError::Message(format!(
-                        "写入 known_hosts 失败 ({}): {e}",
-                        self.known_hosts_path.display()
-                    )));
-                }
-                Ok(true)
-            }
-            Err(russh_keys::Error::KeyChanged { line }) => Err(AppError::HostKeyMismatch(format!(
-                "{}:{} 主机密钥已变更 (known_hosts 第 {line} 行)",
-                self.host, self.port
-            ))),
-            Err(err) => Err(AppError::Message(format!("校验 known_hosts 失败: {err}"))),
+            return Err(AppError::Message(format!(
+                "写入 known_hosts 失败 ({}): {e}",
+                self.known_hosts_path.display()
+            )));
         }
+        Ok(true)
     }
 }
