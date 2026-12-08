@@ -79,9 +79,9 @@ jobs:
         if: matrix.format == 'rpm'
         run: |
           docker run --rm -v "$PWD":/workspace -w /workspace fedora:latest bash -c '
-            dnf install -y expect iputils rpm-build
+            dnf install -y expect iputils rpm-build openssh-clients
             ./scripts/package.sh
-            rpm -ivh dist/ssh-manager-*.noarch.rpm
+            rpm -ivh --nosignature dist/ssh-manager-*.noarch.rpm
             ./scripts/verify-install.sh
             rpm -e ssh-manager
           '

@@ -52,7 +52,8 @@ echo "=== Verifying completions & manpage ==="
 test -f /usr/share/bash-completion/completions/sshm && echo "bash completion: OK"
 test -f /usr/share/zsh/site-functions/_sshm && echo "zsh completion: OK"
 test -f /usr/share/fish/vendor_completions.d/sshm.fish && echo "fish completion: OK"
-if [[ -f /usr/share/man/man1/sshm.1 || -f /usr/local/share/man/man1/sshm.1 ]]; then
+if [[ -f /usr/share/man/man1/sshm.1 || -f /usr/share/man/man1/sshm.1.gz \
+      || -f /usr/local/share/man/man1/sshm.1 || -f /usr/local/share/man/man1/sshm.1.gz ]]; then
     echo "man page: OK"
 else
     echo "ERROR: man page sshm.1 not found" >&2

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- RPM packaging: pre-compress the man page in `%install` (`sshm.1.gz`) so Fedora `brp-compress` no longer breaks the `%files` check; rpm now builds cleanly on Fedora/RHEL
+- CI (Tests · rpm): install the unsigned local rpm with `rpm -ivh --nosignature` (dnf's `tsflags=nodocs` silently skips man pages) and add `openssh-clients` to the fedora container so `verify-install.sh`'s dependency check passes
+
 ## [0.5.5] - 2026-07-16
 
 

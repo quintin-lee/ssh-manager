@@ -166,10 +166,13 @@ mkdir -p %{buildroot}/usr/share/man/man1
 cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/bin/* %{buildroot}/usr/bin/
 cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/etc/ssh-manager/* %{buildroot}/etc/ssh-manager/
 cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/ssh-manager/* %{buildroot}/usr/share/ssh-manager/
-cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/bash-completion/completions/* %{buildroot}/usr/share/bash-completion/completions/ 2>/dev/null || true
-cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/zsh/site-functions/* %{buildroot}/usr/share/zsh/site-functions/ 2>/dev/null || true
-cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/fish/vendor_completions.d/* %{buildroot}/usr/share/fish/vendor_completions.d/ 2>/dev/null || true
-cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/man/man1/* %{buildroot}/usr/share/man/man1/ 2>/dev/null || true
+cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/bash-completion/completions/* %{buildroot}/usr/share/bash-completion/completions/
+cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/zsh/site-functions/* %{buildroot}/usr/share/zsh/site-functions/
+cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/fish/vendor_completions.d/* %{buildroot}/usr/share/fish/vendor_completions.d/
+cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/man/man1/* %{buildroot}/usr/share/man/man1/
+# brp-compress (Fedora post-install scripts) gzip's man pages and rpm's %files
+# check does not fall back to .gz, so pre-compress and list the .gz explicitly.
+gzip -9 -n %{buildroot}/usr/share/man/man1/sshm.1
 %files
 /usr/bin/sshm
 %config(noreplace) /etc/ssh-manager/config.yaml
@@ -186,7 +189,7 @@ cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/man/man1/* %{buildroot}/usr/share/
 /usr/share/bash-completion/completions/sshm
 /usr/share/zsh/site-functions/_sshm
 /usr/share/fish/vendor_completions.d/sshm.fish
-/usr/share/man/man1/sshm.1
+/usr/share/man/man1/sshm.1.gz
 EOF
         rpmbuild --define "_topdir ${RPM_ROOT}" -bb "${RPM_ROOT}/SPECS/${APP_NAME}.spec"
         find "${RPM_ROOT}/RPMS" -name "*.rpm" -exec cp {} "${OUTPUT_DIR}/" \;
