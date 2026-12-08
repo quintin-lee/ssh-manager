@@ -10,7 +10,7 @@
 
 ## 项目状态
 
-- **稳定性**：核心功能（连接管理、交互式列表、配置导入/导出）已稳定，覆盖 86 个单元测试（含 Expect 模拟连接测试）
+- **稳定性**：核心功能（连接管理、交互式列表、配置导入/导出）已稳定，覆盖 97 个单元测试（含 Expect 模拟连接测试）
 - **CI**：每次 push / PR 自动执行静态检查（ShellCheck）、语法与测试（Bats），以及五种包格式（deb/rpm/run/tarball/Arch）的安装→运行→卸载验证；支持 GitHub Actions、GitLab CI、Gitea Actions 与本地 Git Hooks
 - **支持平台**：Linux（deb/rpm/run/tarball）、macOS（源码直接运行）
 - **打包格式**：`.deb`、`.rpm`、`.run`（自解压）、通用 `tarball`、Arch `pkg.tar.zst`
@@ -63,16 +63,16 @@ sshm
 | 操作 | 按键 |
 |------|------|
 | 选择节点 | `↑` `↓` |
-| 连接选中节点 | `Enter` |
-| 实时过滤 | 直接输入关键词 |
+| 连接选中节点 | `Enter` / `1-9` |
+| 实时过滤 | 直接输入关键词（支持 `#tag`） |
 | 清除过滤 | `ESC` |
 | 跳到顶部/底部 | `g` / `G` |
 | 排序切换 | `s`（按组→按名→按状态） |
 | 添加节点 | `a`（表单模式，数字键改字段，Enter 保存） |
-| 删除节点 | `d`（再按退出删除模式） |
+| 删除 / 撤销删除 | `d`（再按退出删除模式）/ `u` |
 | 编辑/预览节点 | `e` / `p` |
 | 导出/导入配置 | `x` / `i` |
-| 连接历史 | `r` |
+| 连接历史 / 主题 | `r` / `t` |
 | 帮助 | `h` |
 | 退出 | `q` |
 | 优雅中断 | `Ctrl+C`（清过滤回顶部，不退出） |
@@ -92,6 +92,8 @@ sshm db-server      # 多结果列出选项
 sshm --help                  # 帮助
 sshm --version               # 版本
 sshm --config <path>         # 指定配置文件
+sshm --list                  # 列出所有节点
+sshm --list --format json    # 以 JSON 格式列出节点
 sshm --validate              # 校验配置文件
 sshm --import-ssh-config f   # 导入 ~/.ssh/config 的 Host 条目
 sshm --export-ssh-config     # 导出为 SSH config 格式
@@ -153,7 +155,7 @@ sshm --export-ssh-config
 
 ```bash
 ./bin/sshm.sh               # 从源码运行
-bats tests/                  # 运行测试 (73 tests)
+bats tests/                  # 运行测试 (97 tests)
 shellcheck bin/sshm.sh       # 静态检查
 ```
 
@@ -161,7 +163,7 @@ shellcheck bin/sshm.sh       # 静态检查
 
 每次 push 触发 `Tests` 工作流：
 
-- `lint-and-test`：ShellCheck 静态检查 + 73 个 bats 单元测试（Ubuntu 与 macOS 双平台）
+- `lint-and-test`：ShellCheck 静态检查 + 97 个 bats 单元测试（Ubuntu 与 macOS 双平台）
 - `package-verify`：deb/rpm/run/tarball/arch 五种包格式的安装→运行→卸载循环
 
 tag `v*` 触发 Release 自动构建全格式包并发布到 GitHub Releases。

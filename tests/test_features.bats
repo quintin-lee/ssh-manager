@@ -170,3 +170,45 @@ EOF
     padded=$(_pad_right $'\033[31mabc\033[0m' 6)
     [[ "$padded" == $'\033[31mabc\033[0m   ' ]]
 }
+
+@test "_record_connection deduplicates by name+host and _get_recent orders latest first" {
+    export _SSHM_HISTORY_FILE="${WORK_DIR}/history"
+    _record_connection "web1" "10.0.0.1"
+    _record_connection "db1" "10.0.0.2"
+    _record_connection "web1" "10.0.0.1"
+
+    [[ "$(wc -l < "$_SSHM_HISTORY_FILE" | tr -d ' ')" -eq 2 ]]
+    local latest
+    latest=$(_get_recent | head -n 1)
+    [[ "$latest" == web1\|10.0.0.1\|* ]]
+}
+
+@test "_backup_config rotates old backups keeping at most 5" {
+    _SSHM_CONF="${WORK_DIR}/config.yaml"
+    echo "nodes:" > "$_SSHM_CONF"
+    local i
+    for i in 1 2 3 4 5 6 7; do
+        cp "$_SSHM_CONF" "${_SSHM_CONF}.bak.$((1700000000 + i))"
+    done
+    _backup_config
+    local count
+    count=$(find "$WORK_DIR" -name "config.yaml.bak.*" | wc -l | tr -d ' ')
+    [[ "$count" -le 5 ]]
+}
+
+@test "_truncate_plain_var and _highlight_match_var preserve case" {
+    _truncate_plain_var "VeryLongServerName" 10
+    [[ "$_TRUNC_OUT" == "VeryLongS…" ]]
+
+    _highlight_match_var "Production-Web" "prod"
+    [[ "$_HL_OUT" == $'\033[7mProd\033[0muction-Web' ]]
+}
+
+@test "sanitize_yaml_value quotes YAML indicators and flattens newlines" {
+    local out
+    out=$(sanitize_yaml_value "-leading")
+    [[ "$out" == '"-leading"' ]]
+
+    out=$(sanitize_yaml_value $'line1\nline2')
+    [[ "$out" == "line1 line2" ]]
+}

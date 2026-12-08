@@ -19,8 +19,8 @@ nodes:
     host: <string>        # 主机名或 IP 地址（必填）
     port: <integer>       # SSH 端口，默认 22
     user: <string>        # 登录用户名（必填）
-    type: <string>        # 认证类型：pass | key | env（必填）
-    pass: <string>        # 密码明文（type=pass 时必填，type=key 时可选用于解密密钥）
+    type: <string>        # 认证类型：pass | key（必填）
+    pass: <string>        # 密码或环境变量引用（type=pass 时必填，type=key 时可选用于解密密钥）
     keypath: <string>     # SSH 私钥路径（type=key 时必填）
     tags: <string>        # 逗号分隔的标签（可选，TUI 中显示）
 ```
@@ -29,9 +29,8 @@ nodes:
 
 | 值 | 说明 | 需配合字段 |
 |----|------|-----------|
-| `pass` | 密码认证 | `pass` |
+| `pass` | 密码认证（支持明文或环境变量引用） | `pass` |
 | `key` | SSH 密钥认证 | `keypath` |
-| `env` | 环境变量引用 | 见下方 |
 
 ### 密码/密钥的引用方式
 

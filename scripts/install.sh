@@ -83,7 +83,8 @@ DOC_PATH="${DOC_DIR:-$DEFAULT_DOC_PATH}"
 LICENSE_PATH="${LICENSE_DIR:-$DEFAULT_LICENSE_PATH}"
 LIB_PATH="${LIB_DIR:-$DEFAULT_LIB_PATH}"
 CONF_TEMPLATE_PATH="$CONF_DIR/config.yaml.example"
-UNINSTALL_BIN="/usr/local/bin/ssh-manager-uninstall"
+UNINSTALL_BIN="/usr/local/bin/sshm-uninstall"
+UNINSTALL_ALIAS="/usr/local/bin/ssh-manager-uninstall"
 
 # 解析命令行参数
 case "${1:-}" in
@@ -305,7 +306,7 @@ SSH Manager $VERSION 安装说明
 1. 运行命令：sshm
 2. 默认配置路径：~/.config/ssh-manager/config.yaml（自动创建）
 3. 系统配置模板：$CONF_TEMPLATE_PATH
-4. 卸载命令：sudo ssh-manager-uninstall
+4. 卸载命令：sudo sshm-uninstall
 EOF
 then
     log_success "安装说明已写入 $DOC_PATH/INSTALL_NOTES"
@@ -360,6 +361,7 @@ DOC_PATH="${DOC_PATH}"
 LICENSE_PATH="${LICENSE_PATH}"
 LIB_PATH="${LIB_PATH}"
 UNINSTALL_BIN="${UNINSTALL_BIN}"
+UNINSTALL_ALIAS="${UNINSTALL_ALIAS}"
 EOF
     cat >> "$UNINSTALL_BIN" << 'EOF'
 
@@ -406,7 +408,8 @@ else
     log_warn "删除主程序失败或文件不存在"
 fi
 
-# 删除卸载脚本本身
+# 删除卸载脚本本身及兼容软链
+rm -f "$UNINSTALL_ALIAS" 2>/dev/null || true
 if rm -f "$UNINSTALL_BIN"; then
     log_success "已删除卸载脚本"
 else
@@ -455,6 +458,7 @@ EOF
 }
 then
     if chmod 755 "$UNINSTALL_BIN"; then
+        ln -sf "$UNINSTALL_BIN" "$UNINSTALL_ALIAS" 2>/dev/null || true
         log_success "卸载脚本已安装并设置权限"
     else
         log_error "设置卸载脚本权限失败"
@@ -467,5 +471,5 @@ fi
 
 log_success "=== 安装完成 ==="
 log_info "运行命令：sshm"
-log_info "卸载命令：sudo ssh-manager-uninstall"
+log_info "卸载命令：sudo sshm-uninstall"
 log_info "配置模板位置：$CONF_TEMPLATE_PATH"

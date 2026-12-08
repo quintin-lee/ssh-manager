@@ -169,7 +169,7 @@ jobs:
           sshm --version && sshm --help
           printf 'nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n' > /tmp/test-config.yaml
           sshm --config /tmp/test-config.yaml --validate
-          sudo ssh-manager-uninstall || true
+          sudo sshm-uninstall || true
 
       - name: Verify Arch
         if: matrix.format == 'arch'

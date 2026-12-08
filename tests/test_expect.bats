@@ -38,6 +38,19 @@ case "${SSHM_MOCK_MODE:-pass_ok}" in
         printf "ssh: connect to host 127.0.0.1 port 22: Connection refused\n"
         exit 255
         ;;
+    no_last_login)
+        printf "User Password: "
+        IFS= read -r pw
+        printf '%s' "$pw" > "${SSHM_MOCK_SSH_INPUT_FILE}"
+        exit 0
+        ;;
+    upper_prompt)
+        printf "Password: "
+        IFS= read -r pw
+        printf '%s' "$pw" > "${SSHM_MOCK_SSH_INPUT_FILE}"
+        printf "\nLast login: Mon Jan  1 00:00:00 2026\n"
+        exit 0
+        ;;
 esac
 EOF
     chmod +x "${WORK_DIR}/bin/ssh"
@@ -112,4 +125,34 @@ teardown() {
     export SSHM_MOCK_MODE="conn_refused"
     run ssh_connect 1
     [[ "$status" -eq 3 ]]
+}
+
+@test "expect ssh_connect succeeds when server omits Last login" {
+    if ! command -v expect >/dev/null 2>&1; then
+        skip "expect not installed"
+    fi
+    local cfg="${WORK_DIR}/config.yaml"
+    echo "nodes:" > "$cfg"
+    _yaml_append_node "$cfg" "srv-nolast" "Prod" "127.0.0.1" "22" "root" "pass" "secret" "" ""
+    _SSHM_CONF="$cfg"
+
+    export SSHM_MOCK_MODE="no_last_login"
+    run ssh_connect 1
+    [[ "$status" -eq 0 ]]
+    [[ "$(cat "$SSHM_MOCK_SSH_INPUT_FILE")" == "secret" ]]
+}
+
+@test "expect ssh_connect matches uppercase Password prompt" {
+    if ! command -v expect >/dev/null 2>&1; then
+        skip "expect not installed"
+    fi
+    local cfg="${WORK_DIR}/config.yaml"
+    echo "nodes:" > "$cfg"
+    _yaml_append_node "$cfg" "srv-upper" "Prod" "127.0.0.1" "22" "root" "pass" "secret2" "" ""
+    _SSHM_CONF="$cfg"
+
+    export SSHM_MOCK_MODE="upper_prompt"
+    run ssh_connect 1
+    [[ "$status" -eq 0 ]]
+    [[ "$(cat "$SSHM_MOCK_SSH_INPUT_FILE")" == "secret2" ]]
 }

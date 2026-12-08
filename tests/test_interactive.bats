@@ -2,29 +2,29 @@
 
 load test_helper
 
-@test "_read_key detects ENTER on empty input" {
-    result=$(printf '' | bash -c '
-        _read_key() {
-            local key
-            IFS= read -r -s -n 1 key
-            if [[ "$key" == "" ]]; then echo "ENTER"
-            else echo "$key"; fi
-        }
-        _read_key
-    ')
+@test "_read_key detects ENTER on empty newline" {
+    source "${TEST_DIR}/../bin/sshm.sh"
+    result=$(printf '\n' | _read_key)
     [[ "$result" == "ENTER" ]]
 }
 
+@test "_read_key detects EOF on closed stdin" {
+    source "${TEST_DIR}/../bin/sshm.sh"
+    result=$(printf '' | _read_key)
+    [[ "$result" == "EOF" ]]
+}
+
+@test "_read_key consumes CSI PGUP and Delete without leaking tilde" {
+    source "${TEST_DIR}/../bin/sshm.sh"
+    result=$(printf '\033[5~' | _read_key)
+    [[ "$result" == "PGUP" ]]
+    result=$(printf '\033[3~' | _read_key)
+    [[ "$result" == "ESC" ]]
+}
+
 @test "_read_key detects printable character" {
-    result=$(printf 'a' | bash -c '
-        _read_key() {
-            local key
-            IFS= read -r -s -n 1 key
-            if [[ "$key" == "" ]]; then echo "ENTER"
-            else echo "$key"; fi
-        }
-        _read_key
-    ')
+    source "${TEST_DIR}/../bin/sshm.sh"
+    result=$(printf 'a' | _read_key)
     [[ "$result" == "a" ]]
 }
 
