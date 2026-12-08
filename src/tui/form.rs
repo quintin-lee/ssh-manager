@@ -46,6 +46,10 @@ impl FormField {
             Self::Probe => "探活",
         }
     }
+
+    pub fn is_choice(self) -> bool {
+        matches!(self, Self::AuthType | Self::Probe)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +57,7 @@ pub struct NodeFormState {
     pub edit_id: Option<usize>,
     pub focused: usize,
     pub editing: bool,
+    pub cursor: usize,
     pub values: [String; 11],
     pub error: Option<String>,
 }
@@ -63,6 +68,7 @@ impl NodeFormState {
             edit_id: None,
             focused: 0,
             editing: false,
+            cursor: 0,
             values: [
                 String::new(),
                 "Default".to_string(),
@@ -85,6 +91,7 @@ impl NodeFormState {
             edit_id: Some(one_based_id),
             focused: 0,
             editing: false,
+            cursor: 0,
             values: [
                 node.name.clone(),
                 node.group.clone(),
@@ -101,6 +108,48 @@ impl NodeFormState {
                     .unwrap_or_default(),
             ],
             error: None,
+        }
+    }
+
+    pub fn new_clone(node: &Node) -> Self {
+        let mut cloned = Self::from_node(0, node);
+        cloned.edit_id = None;
+        cloned.values[Self::field_index(FormField::Name)] = format!("{}-copy", node.name);
+        cloned
+    }
+
+    pub fn begin_edit(&mut self) {
+        self.editing = true;
+        self.cursor = self.values[self.focused].len();
+    }
+
+    pub fn cycle_active_choice(&mut self, forward: bool) -> bool {
+        match self.active_field() {
+            FormField::AuthType => {
+                let next = if self.values[self.focused].trim().eq_ignore_ascii_case("key") {
+                    "pass"
+                } else {
+                    "key"
+                };
+                self.values[self.focused] = next.to_string();
+                true
+            }
+            FormField::Probe => {
+                let cur = self.values[self.focused].trim().to_ascii_lowercase();
+                let next = match (cur.as_str(), forward) {
+                    ("", true) => "tcp",
+                    ("tcp", true) | ("icmp", true) => "none",
+                    ("none", true) => "",
+                    ("", false) => "none",
+                    ("none", false) => "tcp",
+                    ("tcp", false) | ("icmp", false) => "",
+                    (_, true) => "tcp",
+                    (_, false) => "",
+                };
+                self.values[self.focused] = next.to_string();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -180,7 +229,7 @@ impl NodeFormState {
             "none" => Some(ProbeMode::None),
             other => {
                 return Err(AppError::ConfigValidation(format!(
-                    "探活模式必须为 tcp / none（或留空），当前: {other}"
+                    "探活模式必须为 tcp / icmp / none（或留空），当前: {other}"
                 )))
             }
         };

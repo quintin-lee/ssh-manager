@@ -4,6 +4,7 @@ use crate::history::HistoryEntry;
 use crate::probe::ProbeStatus;
 use crate::tui::filter::{highlight_byte_ranges, SortMode, VisibleNode};
 use crate::tui::form::{FormField, NodeFormState};
+use crate::tui::input::clamp_char_boundary;
 use crate::tui::theme::{ThemePalette, THEME_NAMES};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -33,6 +34,7 @@ pub struct IoPromptState {
     pub title: String,
     pub prompt: String,
     pub input: String,
+    pub input_cursor: usize,
     pub output_preview: Option<String>,
     pub mode: IoInputMode,
 }
@@ -53,11 +55,14 @@ pub struct RenderContext<'a> {
     pub selected_idx: usize,
     pub scroll_offset: usize,
     pub filter_key: &'a str,
+    pub filter_cursor: usize,
     pub delete_mode: bool,
     pub sort_mode: SortMode,
     pub theme: &'a ThemePalette,
     pub statuses: &'a HashMap<usize, ProbeStatus>,
     pub history: &'a [HistoryEntry],
+    pub history_cursor: usize,
+    pub now_ts: i64,
     pub theme_cursor: usize,
     pub form: Option<&'a NodeFormState>,
     pub io_prompt: Option<&'a IoPromptState>,
@@ -107,6 +112,61 @@ pub fn pad_to_display_width(s: &str, width: usize) -> String {
     } else {
         format!("{trunc}{}", " ".repeat(width - cur))
     }
+}
+
+pub fn format_relative_time(ts: i64, now_ts: i64) -> String {
+    if ts <= 0 || now_ts <= ts {
+        return "刚刚".to_string();
+    }
+    let diff = now_ts - ts;
+    if diff < 60 {
+        "刚刚".to_string()
+    } else if diff < 3600 {
+        format!("{}分钟前", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}小时前", diff / 3600)
+    } else if diff < 86_400 * 30 {
+        format!("{}天前", diff / 86_400)
+    } else {
+        format!("{}个月前", diff / (86_400 * 30))
+    }
+}
+
+fn text_with_cursor_spans<'a>(
+    value: &str,
+    cursor: usize,
+    text_style: Style,
+    cursor_bg: Color,
+    cursor_fg: Color,
+) -> Vec<Span<'a>> {
+    let idx = clamp_char_boundary(value, cursor);
+    let (before, rest) = value.split_at(idx);
+    let mut spans = Vec::new();
+    if !before.is_empty() {
+        spans.push(Span::styled(before.to_string(), text_style));
+    }
+    if let Some(ch) = rest.chars().next() {
+        let ch_len = ch.len_utf8();
+        spans.push(Span::styled(
+            ch.to_string(),
+            Style::default()
+                .fg(cursor_fg)
+                .bg(cursor_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        let after = &rest[ch_len..];
+        if !after.is_empty() {
+            spans.push(Span::styled(after.to_string(), text_style));
+        }
+    } else {
+        spans.push(Span::styled(
+            "█",
+            Style::default()
+                .fg(cursor_bg)
+                .bg(text_style.bg.unwrap_or(Color::Reset)),
+        ));
+    }
+    spans
 }
 
 fn highlighted_spans<'a>(
@@ -257,22 +317,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         )
     };
 
-    let filter_span = if ctx.filter_key.is_empty() {
-        Span::styled(
-            " ⌕ 输入关键字或 #tag 过滤 ",
-            Style::default().fg(theme.muted),
-        )
-    } else {
-        Span::styled(
-            format!(" ⌕ {} ", ctx.filter_key),
-            Style::default()
-                .fg(theme.yellow)
-                .bg(theme.badge_bg)
-                .add_modifier(Modifier::BOLD),
-        )
-    };
-
-    let title_line = Line::from(vec![
+    let mut title_spans = vec![
         Span::styled(
             format!(" ◆ SSH Manager v{VERSION} "),
             Style::default()
@@ -295,8 +340,30 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         Span::raw(" "),
         mode_tag,
         Span::styled("  │ ", Style::default().fg(theme.border)),
-        filter_span,
-    ]);
+    ];
+
+    if ctx.filter_key.is_empty() {
+        title_spans.push(Span::styled(
+            " ⌕ 输入关键字或 #tag 过滤 ",
+            Style::default().fg(theme.muted),
+        ));
+    } else {
+        let filter_style = Style::default()
+            .fg(theme.yellow)
+            .bg(theme.badge_bg)
+            .add_modifier(Modifier::BOLD);
+        title_spans.push(Span::styled(" ⌕ ", filter_style));
+        title_spans.extend(text_with_cursor_spans(
+            ctx.filter_key,
+            ctx.filter_cursor,
+            filter_style,
+            theme.accent,
+            theme.bg,
+        ));
+        title_spans.push(Span::styled(" ", filter_style));
+    }
+
+    let title_line = Line::from(title_spans);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -544,8 +611,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
     let avail = (inner.width as usize).saturating_sub(used_width);
 
     if let Some(msg) = ctx.status_message {
+        let clipped = truncate_display_width(msg, avail.saturating_sub(4));
         spans.push(Span::styled(
-            format!(" ★ {msg} "),
+            format!(" ★ {clipped} "),
             Style::default()
                 .fg(theme.yellow)
                 .bg(theme.badge_bg)
@@ -556,11 +624,13 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             ("Enter/1-9", "连接"),
             ("a", "添加"),
             ("e", "编辑"),
+            ("c", "克隆"),
             ("d", "删除"),
             ("p", "预览"),
             ("s", "排序"),
-            ("t", "主题"),
             ("r", "历史"),
+            ("F5", "探活"),
+            ("t", "主题"),
             ("x/i", "导出入"),
             ("u", "撤销"),
             ("h", "帮助"),
@@ -624,6 +694,11 @@ fn render_preview_modal(
         ProbeStatus::Disabled => "已禁用探活",
     };
 
+    let mut preview_hints = keycap_spans("Enter", "连接", theme);
+    preview_hints.extend(keycap_spans("e", "编辑", theme));
+    preview_hints.extend(keycap_spans("c", "克隆", theme));
+    preview_hints.extend(keycap_spans("ESC", "关闭", theme));
+
     let lines = vec![
         kv_line("ID", &format!("#{}", v.original_id), theme.accent, theme),
         kv_line("名称", &n.name, theme.bold, theme),
@@ -670,7 +745,7 @@ fn render_preview_modal(
             theme,
         ),
         Line::from(""),
-        Line::from(keycap_spans("任意键", "关闭预览", theme)),
+        Line::from(preview_hints),
     ];
 
     let block = modal_block("节点详情预览", theme);
@@ -713,11 +788,10 @@ fn help_row<'a>(k1: &str, d1: &str, k2: &str, d2: &str, theme: &ThemePalette) ->
 }
 
 fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
-    let popup = centered_rect_bounded(74, 72, 66, 92, 19, 24, area);
+    let popup = centered_rect_bounded(76, 76, 68, 94, 21, 26, area);
     frame.render_widget(Clear, popup);
 
-    let lines =
-        vec![
+    let lines = vec![
         Line::from(Span::styled(
             format!("SSH Manager v{VERSION} 快捷键指南"),
             Style::default()
@@ -729,20 +803,44 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             "导航与过滤",
             Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
         )),
-        help_row("↑ ↓ / PgUp PgDn", "选择节点", "g / G", "跳到首/尾", theme),
+        help_row(
+            "↑ ↓ / PgUp PgDn",
+            "选择节点",
+            "g G / Home End",
+            "跳到首/尾",
+            theme,
+        ),
         help_row("Enter / 1-9", "连接节点", "直接输入", "过滤 (#tag)", theme),
-        help_row("ESC / Backspace", "清除/删减过滤", "Ctrl+C", "重置过滤", theme),
+        help_row(
+            "← → / Ctrl+U",
+            "光标移动 / 清空",
+            "ESC / Ctrl+C",
+            "退出删除/清过滤",
+            theme,
+        ),
         Line::from(""),
         Line::from(Span::styled(
             "节点管理与视图",
             Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
         )),
-        help_row("a / e", "添加 / 编辑节点", "d / u", "删除 / 撤销", theme),
-        help_row("p / s", "详情预览 / 排序", "r / t", "历史 / 主题", theme),
+        help_row(
+            "a / e / c",
+            "添加 / 编辑 / 克隆",
+            "d / u",
+            "删除 / 撤销",
+            theme,
+        ),
+        help_row(
+            "p / s / F5",
+            "预览 / 排序 / 探活",
+            "r / t",
+            "历史重连 / 主题",
+            theme,
+        ),
         help_row("x / i", "导出 / 导入配置", "h / q", "帮助 / 退出", theme),
         Line::from(""),
         Line::from(Span::styled(
-            "安全提示: 推荐使用 SSH 密钥或 (env:VAR) 引用密码，支持 jump 跳板机与异步 TCP 探活。",
+            "表单提示: ↑↓/Tab 切字段 · ←→/Enter 切选项或编辑 · Ctrl+S 保存 · Ctrl+U 清空行",
             Style::default().fg(theme.yellow),
         )),
         Line::from(""),
@@ -759,35 +857,99 @@ fn render_history_modal(
     ctx: &RenderContext<'_>,
     theme: &ThemePalette,
 ) {
-    let popup = centered_rect_bounded(65, 62, 48, 80, 12, 22, area);
+    let popup = centered_rect_bounded(68, 66, 52, 84, 14, 24, area);
     frame.render_widget(Clear, popup);
 
-    let mut lines: Vec<Line<'_>> = if ctx.history.is_empty() {
-        vec![Line::from(Span::styled(
-            "暂无连接历史",
-            Style::default().fg(theme.yellow),
-        ))]
+    let block = modal_block("最近连接（Enter 直连）", theme);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(2)])
+        .split(inner);
+
+    if ctx.history.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "暂无连接历史",
+                Style::default().fg(theme.yellow),
+            )))
+            .style(Style::default().bg(theme.surface)),
+            chunks[0],
+        );
     } else {
-        ctx.history
+        let cursor = ctx.history_cursor.min(ctx.history.len() - 1);
+        let max_rows = chunks[0].height as usize;
+        let start = cursor.saturating_sub(max_rows.saturating_sub(1));
+        let end = (start + max_rows).min(ctx.history.len());
+        let name_w = (chunks[0].width as usize / 3).clamp(14, 24);
+        let host_w = (chunks[0].width as usize / 3).clamp(16, 28);
+
+        let items: Vec<ListItem<'_>> = ctx.history[start..end]
             .iter()
             .enumerate()
-            .map(|(i, h)| {
-                Line::from(vec![
-                    Span::styled(format!("{:2}. ", i + 1), Style::default().fg(theme.muted)),
+            .map(|(rel_idx, h)| {
+                let abs_idx = start + rel_idx;
+                let selected = abs_idx == cursor;
+                let row_bg = if selected {
+                    theme.sel_bg
+                } else {
+                    theme.surface
+                };
+                let marker = if selected { "▎" } else { " " };
+                let rel_time = format_relative_time(h.ts, ctx.now_ts);
+                let name_style = if selected {
+                    Style::default()
+                        .fg(theme.bold)
+                        .bg(row_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.white).bg(row_bg)
+                };
+                let spans = vec![
                     Span::styled(
-                        format!("{:<18} ", h.name),
-                        Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+                        format!("{marker} "),
+                        Style::default()
+                            .fg(theme.accent)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(h.host.clone(), Style::default().fg(theme.green)),
-                ])
+                    Span::styled(
+                        format!("{:2}. ", abs_idx + 1),
+                        Style::default().fg(theme.muted).bg(row_bg),
+                    ),
+                    Span::styled(
+                        format!("{} ", pad_to_display_width(&h.name, name_w)),
+                        name_style,
+                    ),
+                    Span::styled(
+                        format!("{} ", pad_to_display_width(&h.host, host_w)),
+                        Style::default().fg(theme.green).bg(row_bg),
+                    ),
+                    Span::styled(rel_time, Style::default().fg(theme.muted).bg(row_bg)),
+                ];
+                ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
             })
-            .collect()
-    };
-    lines.push(Line::from(""));
-    lines.push(Line::from(keycap_spans("任意键", "返回列表", theme)));
+            .collect();
 
-    let block = modal_block("最近连接", theme);
-    frame.render_widget(Paragraph::new(lines).block(block), popup);
+        frame.render_widget(
+            List::new(items).style(Style::default().bg(theme.surface)),
+            chunks[0],
+        );
+    }
+
+    let mut hint_spans = Vec::new();
+    if !ctx.history.is_empty() {
+        hint_spans.extend(keycap_spans("↑↓", "选择", theme));
+        hint_spans.extend(keycap_spans("Enter", "直连", theme));
+    }
+    hint_spans.extend(keycap_spans("ESC", "关闭", theme));
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(""), Line::from(hint_spans)])
+            .style(Style::default().bg(theme.surface)),
+        chunks[1],
+    );
 }
 
 fn render_theme_modal(
@@ -915,17 +1077,6 @@ fn render_form_modal(
         };
         let raw_val = &form.values[idx];
         let is_empty = raw_val.is_empty();
-        let shown = if *field == FormField::Pass && !form.editing && !is_empty {
-            if raw_val.starts_with("(env:") || raw_val.starts_with("${") {
-                raw_val.clone()
-            } else {
-                "••••••••".to_string()
-            }
-        } else if is_empty {
-            "(空)".to_string()
-        } else {
-            raw_val.clone()
-        };
 
         let label_style = Style::default()
             .fg(if is_focus { theme.cyan } else { theme.muted })
@@ -953,13 +1104,39 @@ fn render_form_modal(
                 format!("{}: ", pad_to_display_width(field.label(), 9)),
                 label_style,
             ),
-            Span::styled(shown, val_style),
         ];
+
         if is_focus && form.editing {
-            spans.push(Span::styled(
-                "█",
-                Style::default().fg(theme.accent).bg(row_bg),
+            spans.extend(text_with_cursor_spans(
+                raw_val,
+                form.cursor,
+                val_style,
+                theme.accent,
+                theme.bg,
             ));
+        } else {
+            let shown = if *field == FormField::Pass && !is_empty {
+                if raw_val.starts_with("(env:") || raw_val.starts_with("${") {
+                    raw_val.clone()
+                } else {
+                    "••••••••".to_string()
+                }
+            } else if is_empty {
+                if *field == FormField::Probe {
+                    "(自动)".to_string()
+                } else {
+                    "(空)".to_string()
+                }
+            } else {
+                raw_val.clone()
+            };
+            spans.push(Span::styled(shown, val_style));
+            if is_focus && field.is_choice() {
+                spans.push(Span::styled(
+                    "  ◂ ←→/Space 切换",
+                    Style::default().fg(theme.muted).bg(row_bg),
+                ));
+            }
         }
         items.push(ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg)));
     }
@@ -987,10 +1164,17 @@ fn render_form_modal(
         bottom_lines.push(Line::from(""));
     }
     let mut hint_spans = Vec::new();
-    hint_spans.extend(keycap_spans("↑↓/Tab", "切换", theme));
-    hint_spans.extend(keycap_spans("Enter", "编辑/确认", theme));
-    hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
-    hint_spans.extend(keycap_spans("ESC", "取消", theme));
+    if form.editing {
+        hint_spans.extend(keycap_spans("←→/Home/End", "光标", theme));
+        hint_spans.extend(keycap_spans("Ctrl+U", "清空", theme));
+        hint_spans.extend(keycap_spans("Enter/Tab", "完成", theme));
+        hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
+    } else {
+        hint_spans.extend(keycap_spans("↑↓/Tab", "切换", theme));
+        hint_spans.extend(keycap_spans("Enter", "编辑/切换", theme));
+        hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
+        hint_spans.extend(keycap_spans("ESC", "取消", theme));
+    }
     bottom_lines.push(Line::from(hint_spans));
 
     frame.render_widget(
@@ -1029,19 +1213,26 @@ fn render_io_modal(
         lines.push(Line::from(""));
         lines.push(Line::from(keycap_spans("任意键", "返回", theme)));
     } else {
-        lines.push(Line::from(vec![
-            Span::styled(" ❯ ", Style::default().fg(theme.accent).bg(theme.badge_bg)),
-            Span::styled(
-                format!("{} ", io.input),
-                Style::default()
-                    .fg(theme.bold)
-                    .bg(theme.badge_bg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("█", Style::default().fg(theme.accent).bg(theme.badge_bg)),
-        ]));
+        let input_style = Style::default()
+            .fg(theme.bold)
+            .bg(theme.badge_bg)
+            .add_modifier(Modifier::BOLD);
+        let mut input_spans = vec![Span::styled(
+            " ❯ ",
+            Style::default().fg(theme.accent).bg(theme.badge_bg),
+        )];
+        input_spans.extend(text_with_cursor_spans(
+            &io.input,
+            io.input_cursor,
+            input_style,
+            theme.accent,
+            theme.bg,
+        ));
+        input_spans.push(Span::styled(" ", Style::default().bg(theme.badge_bg)));
+        lines.push(Line::from(input_spans));
         lines.push(Line::from(""));
         let mut hints = keycap_spans("Enter", "确认", theme);
+        hints.extend(keycap_spans("Ctrl+U", "清空", theme));
         hints.extend(keycap_spans("ESC", "取消", theme));
         lines.push(Line::from(hints));
     }

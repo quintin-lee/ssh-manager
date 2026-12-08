@@ -64,10 +64,11 @@ Options:
   --format <fmt>        Output format: text (default), json
 
 Interactive keys:
-  ↑↓ / g G Navigate   Enter / 1-9 Connect   type Filter (ESC clear)
-  a Add    e Edit     d Delete   u Undo     p Preview
-  s Sort   r Recent   t Theme    x Export   i Import
-  h Help   q Quit
+  ↑↓ / g G / Home End   Navigate     Enter / 1-9   Connect
+  type / ←→ / Ctrl+U    Filter       ESC / Ctrl+C  Exit delete / Clear filter
+  a Add    e Edit       c Clone      d Delete      u Undo
+  p Preview  s Sort     F5 Refresh   r Recent      t Theme
+  x Export   i Import   h Help       q Quit
 
 Environment:
   SSH_MANAGER_CONFIG    Path to config file"

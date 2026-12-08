@@ -1,9 +1,12 @@
 pub mod filter;
 pub mod form;
+pub mod input;
 pub mod render;
 pub mod theme;
 
-use crate::config::model::{parse_config_str, validate_config, validate_config_str, ConfigFile};
+use crate::config::model::{
+    parse_config_str, validate_config, validate_config_str, ConfigFile, Node,
+};
 use crate::config::secret::expand_tilde;
 use crate::config::writer::{
     append_node_preserving_comments, delete_node_preserving_comments,
@@ -11,12 +14,15 @@ use crate::config::writer::{
 };
 use crate::config::{backup_config, enforce_permissions_600, ResolvedConfig};
 use crate::error::AppError;
-use crate::history::{default_history_path, load_recent_connections, record_connection};
+use crate::history::{
+    default_history_path, load_recent_connections, record_connection, HistoryEntry,
+};
 use crate::import_export::{decode_config_base64, encode_config_base64};
 use crate::probe::{resolve_probe_target, ProbeManager, ProbeStatus};
 use crate::ssh::{connect_node, default_known_hosts_path, TtyPrompter};
 use crate::tui::filter::{build_visible_nodes, SortMode};
 use crate::tui::form::{FormField, NodeFormState};
+use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
 use crate::tui::render::{render_app, AppView, IoInputMode, IoPromptState, RenderContext};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use crossterm::cursor::Show;
@@ -62,6 +68,20 @@ impl TuiMutationState {
 
 pub fn sanitize_base64_paste(raw: &str) -> String {
     raw.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+pub fn resolve_history_node<'a>(cfg: &'a ConfigFile, entry: &HistoryEntry) -> Option<&'a Node> {
+    cfg.nodes
+        .iter()
+        .find(|n| n.name == entry.name && n.host == entry.host)
+        .or_else(|| cfg.nodes.iter().find(|n| n.name == entry.name))
+}
+
+fn current_unix_ts() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 pub fn write_suspend_sequence(w: &mut impl io::Write) -> io::Result<()> {
@@ -158,14 +178,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     terminal.clear()?;
 
     let mut view = AppView::List;
-    let mut filter_key = String::new();
+    let mut filter_input = TextInput::default();
     let mut selected_idx: usize = 0;
     let mut scroll_offset: usize = 0;
+    let mut pending_select_id: Option<usize> = None;
     let mut delete_mode = false;
     let mut sort_mode = SortMode::Group;
     let mut mutation_state = TuiMutationState::default();
     let mut form: Option<NodeFormState> = None;
     let mut io_prompt: Option<IoPromptState> = None;
+    let mut history = load_recent_connections(&history_path, 10);
+    let mut history_cursor: usize = 0;
     let mut status_message: Option<String> =
         (!resolved.notes.is_empty()).then(|| resolved.notes.join(" | "));
 
@@ -186,7 +209,12 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             statuses.insert(idx + 1, probe_mgr.status_of(&target.key));
         }
 
-        let visible = build_visible_nodes(&cfg.nodes, &filter_key, sort_mode, &statuses);
+        let visible = build_visible_nodes(&cfg.nodes, filter_input.as_str(), sort_mode, &statuses);
+        if let Some(target_id) = pending_select_id.take() {
+            if let Some(pos) = visible.iter().position(|v| v.original_id == target_id) {
+                selected_idx = pos;
+            }
+        }
         if visible.is_empty() {
             selected_idx = 0;
             scroll_offset = 0;
@@ -204,7 +232,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             }
         }
 
-        let history = load_recent_connections(&history_path, 10);
+        let now_ts = current_unix_ts();
         let cfg_display = resolved.path.display().to_string();
         terminal.draw(|f| {
             let ctx = RenderContext {
@@ -212,12 +240,15 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 visible: &visible,
                 selected_idx,
                 scroll_offset,
-                filter_key: &filter_key,
+                filter_key: filter_input.as_str(),
+                filter_cursor: filter_input.clamped_cursor(),
                 delete_mode,
                 sort_mode,
                 theme: &theme,
                 statuses: &statuses,
                 history: &history,
+                history_cursor,
+                now_ts,
                 theme_cursor,
                 form: form.as_ref(),
                 io_prompt: io_prompt.as_ref(),
@@ -240,17 +271,25 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         let ev = event::read()?;
         if let Event::Paste(pasted) = ev {
             status_message = None;
+            let cleaned = pasted.trim_matches(&['\r', '\n'][..]);
             match view {
                 AppView::ImportMenu | AppView::ExportMenu => {
                     if let Some(io_state) = io_prompt.as_mut() {
                         match io_state.mode {
                             IoInputMode::ImportBase64 => {
-                                io_state.input.push_str(&sanitize_base64_paste(&pasted));
+                                let b64 = sanitize_base64_paste(&pasted);
+                                insert_str_at_cursor(
+                                    &mut io_state.input,
+                                    &mut io_state.input_cursor,
+                                    &b64,
+                                );
                             }
                             IoInputMode::ImportFilePath | IoInputMode::ExportFilePath => {
-                                io_state
-                                    .input
-                                    .push_str(pasted.trim_matches(&['\r', '\n'][..]));
+                                insert_str_at_cursor(
+                                    &mut io_state.input,
+                                    &mut io_state.input_cursor,
+                                    cleaned,
+                                );
                             }
                             _ => {}
                         }
@@ -259,13 +298,13 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 AppView::Form => {
                     if let Some(f) = form.as_mut() {
                         if f.editing {
-                            f.values[f.focused].push_str(pasted.trim_matches(&['\r', '\n'][..]));
+                            insert_str_at_cursor(&mut f.values[f.focused], &mut f.cursor, cleaned);
                         }
                     }
                 }
                 AppView::List => {
                     delete_mode = false;
-                    filter_key.push_str(pasted.trim_matches(&['\r', '\n'][..]));
+                    filter_input.insert_str(cleaned);
                     selected_idx = 0;
                 }
                 _ => {}
@@ -279,10 +318,96 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         status_message = None;
 
         match view {
-            AppView::Preview | AppView::Help | AppView::History => {
+            AppView::Help => {
                 view = AppView::List;
                 continue;
             }
+            AppView::Preview => match key.code {
+                KeyCode::Enter => {
+                    if let Some(v) = visible.get(selected_idx) {
+                        view = AppView::List;
+                        launch_ssh_from_tui(
+                            &rt,
+                            &mut screen,
+                            &mut terminal,
+                            &cfg,
+                            &v.node,
+                            &known_hosts_path,
+                            &history_path,
+                            &mut history,
+                            &mut probe_mgr,
+                            &mut status_message,
+                        )?;
+                    } else {
+                        view = AppView::List;
+                    }
+                }
+                KeyCode::Char('e' | 'E') => {
+                    if resolved.read_only {
+                        status_message = Some("只读配置无法编辑".to_string());
+                        view = AppView::List;
+                    } else if let Some(v) = visible.get(selected_idx) {
+                        form = Some(NodeFormState::from_node(v.original_id, &v.node));
+                        view = AppView::Form;
+                    }
+                }
+                KeyCode::Char('c' | 'C') => {
+                    if resolved.read_only {
+                        status_message = Some("只读配置无法添加".to_string());
+                        view = AppView::List;
+                    } else if let Some(v) = visible.get(selected_idx) {
+                        form = Some(NodeFormState::new_clone(&v.node));
+                        view = AppView::Form;
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('q' | 'Q' | 'p' | 'P' | ' ') => {
+                    view = AppView::List;
+                }
+                _ => {}
+            },
+            AppView::History => match key.code {
+                KeyCode::Up | KeyCode::Char('k') if !history.is_empty() => {
+                    history_cursor = if history_cursor == 0 {
+                        history.len() - 1
+                    } else {
+                        history_cursor - 1
+                    };
+                }
+                KeyCode::Down | KeyCode::Char('j') if !history.is_empty() => {
+                    history_cursor = (history_cursor + 1) % history.len();
+                }
+                KeyCode::Enter => {
+                    if let Some(entry) = history.get(history_cursor).cloned() {
+                        if let Some(target_node) = resolve_history_node(&cfg, &entry).cloned() {
+                            view = AppView::List;
+                            launch_ssh_from_tui(
+                                &rt,
+                                &mut screen,
+                                &mut terminal,
+                                &cfg,
+                                &target_node,
+                                &known_hosts_path,
+                                &history_path,
+                                &mut history,
+                                &mut probe_mgr,
+                                &mut status_message,
+                            )?;
+                        } else {
+                            status_message = Some(format!(
+                                "历史节点 '{}' ({}) 已不在当前配置中",
+                                entry.name, entry.host
+                            ));
+                            view = AppView::List;
+                        }
+                    } else {
+                        view = AppView::List;
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('q' | 'Q' | 'r' | 'R') => {
+                    view = AppView::List;
+                }
+                _ => {}
+            },
             AppView::ThemePicker => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     theme_cursor = if theme_cursor == 0 {
@@ -298,8 +423,12 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     let chosen = THEME_NAMES[theme_cursor];
                     if let Some(p) = ThemePalette::by_name(chosen) {
                         theme = p;
-                        let _ = save_theme(&resolved.path, chosen);
-                        status_message = Some(format!("主题已切换为: {}", theme.label));
+                        if resolved.read_only || save_theme(&resolved.path, chosen).is_err() {
+                            status_message =
+                                Some(format!("主题已切换为: {}（只读模式未持久化）", theme.label));
+                        } else {
+                            status_message = Some(format!("主题已切换为: {}", theme.label));
+                        }
                     }
                     view = AppView::List;
                 }
@@ -319,6 +448,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     &mut cfg,
                     &mut probe_mgr,
                     &mut mutation_state,
+                    &mut pending_select_id,
                     &mut status_message,
                 );
             }
@@ -338,14 +468,40 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             }
             AppView::List => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                    filter_key.clear();
+                    filter_input.clear();
                     selected_idx = 0;
                     scroll_offset = 0;
                     delete_mode = false;
                     continue;
                 }
 
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('r' | 'R'))
+                {
+                    probe_mgr.clear();
+                    status_message = Some("正在刷新节点探活状态...".to_string());
+                    continue;
+                }
+
+                if !filter_input.is_empty()
+                    && (matches!(
+                        key.code,
+                        KeyCode::Left | KeyCode::Right | KeyCode::Backspace | KeyCode::Delete
+                    ) || (key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('a' | 'A' | 'e' | 'E' | 'u' | 'U'))))
+                {
+                    if filter_input.handle_edit_key(key) {
+                        selected_idx = 0;
+                        scroll_offset = 0;
+                    }
+                    continue;
+                }
+
                 match key.code {
+                    KeyCode::F(5) => {
+                        probe_mgr.clear();
+                        status_message = Some("正在刷新节点探活状态...".to_string());
+                    }
                     KeyCode::Up => {
                         selected_idx = selected_idx.saturating_sub(1);
                     }
@@ -362,13 +518,27 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             selected_idx = (selected_idx + 10).min(visible.len() - 1);
                         }
                     }
-                    KeyCode::Esc => {
-                        filter_key.clear();
+                    KeyCode::Home => {
                         selected_idx = 0;
                         scroll_offset = 0;
                     }
+                    KeyCode::End => {
+                        if !visible.is_empty() {
+                            selected_idx = visible.len() - 1;
+                        }
+                    }
+                    KeyCode::Esc => {
+                        if delete_mode {
+                            delete_mode = false;
+                            status_message = Some("已取消删除模式".to_string());
+                        } else {
+                            filter_input.clear();
+                            selected_idx = 0;
+                            scroll_offset = 0;
+                        }
+                    }
                     KeyCode::Backspace => {
-                        filter_key.pop();
+                        filter_input.backspace();
                         selected_idx = 0;
                     }
                     KeyCode::Enter => {
@@ -414,13 +584,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                     &v.node,
                                     &known_hosts_path,
                                     &history_path,
+                                    &mut history,
                                     &mut probe_mgr,
                                     &mut status_message,
                                 )?;
                             }
                         }
                     }
-                    KeyCode::Char(c @ '1'..='9') if filter_key.is_empty() && !delete_mode => {
+                    KeyCode::Char(c @ '1'..='9') if filter_input.is_empty() && !delete_mode => {
                         let idx = (c as usize) - ('1' as usize);
                         if let Some(v) = visible.get(idx) {
                             launch_ssh_from_tui(
@@ -431,29 +602,32 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 &v.node,
                                 &known_hosts_path,
                                 &history_path,
+                                &mut history,
                                 &mut probe_mgr,
                                 &mut status_message,
                             )?;
                         }
                     }
-                    KeyCode::Char('g') if filter_key.is_empty() => {
+                    KeyCode::Char('g') if filter_input.is_empty() => {
                         selected_idx = 0;
                     }
-                    KeyCode::Char('G') if filter_key.is_empty() => {
+                    KeyCode::Char('G') if filter_input.is_empty() => {
                         if !visible.is_empty() {
                             selected_idx = visible.len() - 1;
                         }
                     }
-                    KeyCode::Char('s' | 'S') if filter_key.is_empty() => {
+                    KeyCode::Char('s' | 'S') if filter_input.is_empty() => {
+                        pending_select_id = visible.get(selected_idx).map(|v| v.original_id);
                         sort_mode = sort_mode.next();
-                        selected_idx = 0;
-                        scroll_offset = 0;
+                        status_message = Some(format!("排序方式: 按{}", sort_mode.label()));
                     }
-                    KeyCode::Char('d' | 'D') if filter_key.is_empty() => {
+                    KeyCode::Char('d' | 'D') if filter_input.is_empty() => {
                         delete_mode = !delete_mode;
                     }
-                    KeyCode::Char('u' | 'U') if filter_key.is_empty() => {
-                        if let Some(prev_yaml) = mutation_state.take_undo() {
+                    KeyCode::Char('u' | 'U') if filter_input.is_empty() => {
+                        if resolved.read_only {
+                            status_message = Some("只读配置无法撤销".to_string());
+                        } else if let Some(prev_yaml) = mutation_state.take_undo() {
                             let _ = backup_config(&resolved.path);
                             match fs::write(&resolved.path, &prev_yaml) {
                                 Ok(()) => {
@@ -471,7 +645,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             status_message = Some("没有可撤销的删除操作".to_string());
                         }
                     }
-                    KeyCode::Char('a' | 'A') if filter_key.is_empty() => {
+                    KeyCode::Char('a' | 'A') if filter_input.is_empty() => {
                         delete_mode = false;
                         if resolved.read_only {
                             status_message = Some("只读配置无法添加".to_string());
@@ -480,7 +654,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             view = AppView::Form;
                         }
                     }
-                    KeyCode::Char('e' | 'E') if filter_key.is_empty() => {
+                    KeyCode::Char('e' | 'E') if filter_input.is_empty() => {
                         delete_mode = false;
                         if resolved.read_only {
                             status_message = Some("只读配置无法编辑".to_string());
@@ -489,33 +663,44 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             view = AppView::Form;
                         }
                     }
-                    KeyCode::Char('p' | 'P') if filter_key.is_empty() => {
+                    KeyCode::Char('c' | 'C') if filter_input.is_empty() => {
+                        delete_mode = false;
+                        if resolved.read_only {
+                            status_message = Some("只读配置无法克隆".to_string());
+                        } else if let Some(v) = visible.get(selected_idx) {
+                            form = Some(NodeFormState::new_clone(&v.node));
+                            view = AppView::Form;
+                        }
+                    }
+                    KeyCode::Char('p' | 'P') if filter_input.is_empty() => {
                         if !visible.is_empty() {
                             view = AppView::Preview;
                         }
                     }
-                    KeyCode::Char('r' | 'R') if filter_key.is_empty() => {
+                    KeyCode::Char('r' | 'R') if filter_input.is_empty() => {
+                        history_cursor = 0;
                         view = AppView::History;
                     }
-                    KeyCode::Char('t' | 'T') if filter_key.is_empty() => {
+                    KeyCode::Char('t' | 'T') if filter_input.is_empty() => {
                         theme_cursor = theme.index();
                         view = AppView::ThemePicker;
                     }
-                    KeyCode::Char('h' | 'H') if filter_key.is_empty() => {
+                    KeyCode::Char('h' | 'H') if filter_input.is_empty() => {
                         view = AppView::Help;
                     }
-                    KeyCode::Char('x' | 'X') if filter_key.is_empty() => {
+                    KeyCode::Char('x' | 'X') if filter_input.is_empty() => {
                         delete_mode = false;
                         io_prompt = Some(IoPromptState {
                             title: "导出配置".to_string(),
                             prompt: "选择导出方式: 1) Base64 屏幕输出  2) 保存到文件".to_string(),
                             input: String::new(),
+                            input_cursor: 0,
                             output_preview: None,
                             mode: IoInputMode::ChooseExport,
                         });
                         view = AppView::ExportMenu;
                     }
-                    KeyCode::Char('i' | 'I') if filter_key.is_empty() => {
+                    KeyCode::Char('i' | 'I') if filter_input.is_empty() => {
                         delete_mode = false;
                         if resolved.read_only {
                             status_message = Some("只读配置无法导入".to_string());
@@ -524,18 +709,19 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 title: "导入配置".to_string(),
                                 prompt: "选择导入方式: 1) Base64 字符串  2) 从文件导入".to_string(),
                                 input: String::new(),
+                                input_cursor: 0,
                                 output_preview: None,
                                 mode: IoInputMode::ChooseImport,
                             });
                             view = AppView::ImportMenu;
                         }
                     }
-                    KeyCode::Char('q' | 'Q') if filter_key.is_empty() => {
+                    KeyCode::Char('q' | 'Q') if filter_input.is_empty() => {
                         return Ok(0);
                     }
                     KeyCode::Char(c) if !c.is_control() => {
                         delete_mode = false;
-                        filter_key.push(c);
+                        filter_input.insert_char(c);
                         selected_idx = 0;
                     }
                     _ => {}
@@ -554,23 +740,20 @@ fn launch_ssh_from_tui(
     node: &crate::config::model::Node,
     known_hosts_path: &std::path::Path,
     history_path: &std::path::Path,
+    history: &mut Vec<HistoryEntry>,
     probe_mgr: &mut ProbeManager,
     status_message: &mut Option<String>,
 ) -> Result<(), AppError> {
     screen.suspend();
     println!(">>> 连接中: {} ({})...", node.name, node.host);
 
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let ts = current_unix_ts();
     let _ = record_connection(history_path, &node.name, &node.host, ts);
+    *history = load_recent_connections(history_path, 10);
 
     let res = rt.block_on(connect_node(cfg, node, known_hosts_path, &TtyPrompter));
     if let Err(err) = &res {
-        eprintln!("连接错误 (退出码 {}): {err}", err.exit_code());
-        *status_message = Some(format!("连接失败: {err}"));
-        std::thread::sleep(Duration::from_secs(1));
+        *status_message = Some(format!("连接失败 (退出码 {}): {err}", err.exit_code()));
     } else if let Ok(code) = res {
         if code != 0 {
             *status_message = Some(format!("会话退出码: {code}"));
@@ -595,6 +778,7 @@ fn handle_form_key(
     cfg: &mut ConfigFile,
     probe_mgr: &mut ProbeManager,
     mutation_state: &mut TuiMutationState,
+    pending_select_id: &mut Option<usize>,
     status_message: &mut Option<String>,
 ) {
     let Some(form) = form_opt.as_mut() else {
@@ -605,6 +789,7 @@ fn handle_form_key(
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
         match form.to_node() {
             Ok(node) => {
+                let saved_id = form.edit_id.unwrap_or(cfg.nodes.len() + 1);
                 let candidate_yaml = if let Some(id) = form.edit_id {
                     match replace_node_preserving_comments(raw_yaml, id, &node) {
                         Ok(y) => y,
@@ -635,10 +820,20 @@ fn handle_form_key(
                 }
                 let _ = enforce_permissions_600(&resolved.path);
                 mutation_state.invalidate_undo();
+                let dup_count = candidate_cfg
+                    .nodes
+                    .iter()
+                    .filter(|n| n.name == node.name)
+                    .count();
                 *raw_yaml = candidate_yaml;
                 *cfg = candidate_cfg;
                 probe_mgr.clear();
-                *status_message = Some(format!("已保存节点: {}", node.name));
+                *pending_select_id = Some(saved_id);
+                *status_message = Some(if dup_count > 1 {
+                    format!("已保存节点: {} (提示: 存在同名节点)", node.name)
+                } else {
+                    format!("已保存节点: {}", node.name)
+                });
                 *form_opt = None;
                 *view = AppView::List;
             }
@@ -654,13 +849,17 @@ fn handle_form_key(
             KeyCode::Enter | KeyCode::Esc => {
                 form.editing = false;
             }
-            KeyCode::Backspace => {
-                form.values[form.focused].pop();
+            KeyCode::Tab => {
+                form.editing = false;
+                form.focused = (form.focused + 1) % FormField::ALL.len();
             }
-            KeyCode::Char(c) if !c.is_control() => {
-                form.values[form.focused].push(c);
+            _ => {
+                let idx = form.focused;
+                let mut cursor = form.cursor;
+                if edit_string_with_cursor(&mut form.values[idx], &mut cursor, key) {
+                    form.cursor = cursor;
+                }
             }
-            _ => {}
         }
         return;
     }
@@ -680,17 +879,17 @@ fn handle_form_key(
         KeyCode::Down | KeyCode::Tab => {
             form.focused = (form.focused + 1) % FormField::ALL.len();
         }
+        KeyCode::Left => {
+            form.cycle_active_choice(false);
+        }
+        KeyCode::Right | KeyCode::Char(' ') => {
+            form.cycle_active_choice(true);
+        }
+        KeyCode::Enter if form.active_field().is_choice() => {
+            form.cycle_active_choice(true);
+        }
         KeyCode::Enter => {
-            if form.active_field() == FormField::AuthType {
-                let next = if form.values[form.focused] == "key" {
-                    "pass"
-                } else {
-                    "key"
-                };
-                form.values[form.focused] = next.to_string();
-            } else {
-                form.editing = true;
-            }
+            form.begin_edit();
         }
         _ => {}
     }
@@ -732,6 +931,7 @@ fn handle_io_key(
                 io_state.prompt =
                     "请输入导出路径 (留空默认 ./ssh-manager-config.yaml):".to_string();
                 io_state.input.clear();
+                io_state.input_cursor = 0;
             }
             KeyCode::Esc => {
                 *io_opt = None;
@@ -743,12 +943,6 @@ fn handle_io_key(
             KeyCode::Esc => {
                 *io_opt = None;
                 *view = AppView::List;
-            }
-            KeyCode::Backspace => {
-                io_state.input.pop();
-            }
-            KeyCode::Char(c) if !c.is_control() => {
-                io_state.input.push(c);
             }
             KeyCode::Enter => {
                 let raw_target = if io_state.input.trim().is_empty() {
@@ -769,18 +963,22 @@ fn handle_io_key(
                 *io_opt = None;
                 *view = AppView::List;
             }
-            _ => {}
+            _ => {
+                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
+            }
         },
         IoInputMode::ChooseImport => match key.code {
             KeyCode::Char('1') => {
                 io_state.mode = IoInputMode::ImportBase64;
                 io_state.prompt = "粘贴 Base64 字符串（将覆盖当前配置）:".to_string();
                 io_state.input.clear();
+                io_state.input_cursor = 0;
             }
             KeyCode::Char('2') => {
                 io_state.mode = IoInputMode::ImportFilePath;
                 io_state.prompt = "请输入待导入 YAML 文件路径（将覆盖当前配置）:".to_string();
                 io_state.input.clear();
+                io_state.input_cursor = 0;
             }
             KeyCode::Esc => {
                 *io_opt = None;
@@ -792,12 +990,6 @@ fn handle_io_key(
             KeyCode::Esc => {
                 *io_opt = None;
                 *view = AppView::List;
-            }
-            KeyCode::Backspace => {
-                io_state.input.pop();
-            }
-            KeyCode::Char(c) if !c.is_control() => {
-                io_state.input.push(c);
             }
             KeyCode::Enter => {
                 match decode_config_base64(&io_state.input)
@@ -826,18 +1018,14 @@ fn handle_io_key(
                 *io_opt = None;
                 *view = AppView::List;
             }
-            _ => {}
+            _ => {
+                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
+            }
         },
         IoInputMode::ImportFilePath => match key.code {
             KeyCode::Esc => {
                 *io_opt = None;
                 *view = AppView::List;
-            }
-            KeyCode::Backspace => {
-                io_state.input.pop();
-            }
-            KeyCode::Char(c) if !c.is_control() => {
-                io_state.input.push(c);
             }
             KeyCode::Enter => {
                 let src = expand_tilde(io_state.input.trim(), home);
@@ -868,7 +1056,9 @@ fn handle_io_key(
                 *io_opt = None;
                 *view = AppView::List;
             }
-            _ => {}
+            _ => {
+                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
+            }
         },
         IoInputMode::ShowBase64 => {}
     }

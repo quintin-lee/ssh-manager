@@ -1,3 +1,4 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use ssh_manager::config::model::{AuthType, ConfigFile, Node, ProbeMode};
@@ -5,9 +6,12 @@ use ssh_manager::history::HistoryEntry;
 use ssh_manager::probe::ProbeStatus;
 use ssh_manager::tui::filter::{build_visible_nodes, highlight_byte_ranges, SortMode};
 use ssh_manager::tui::form::{FormField, NodeFormState};
+use ssh_manager::tui::input::TextInput;
 use ssh_manager::tui::render::{
-    pad_to_display_width, render_app, truncate_display_width, AppView, RenderContext,
+    format_relative_time, pad_to_display_width, render_app, truncate_display_width, AppView,
+    RenderContext,
 };
+use ssh_manager::tui::resolve_history_node;
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use std::collections::HashMap;
 use tempfile::TempDir;
@@ -206,11 +210,14 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             selected_idx: 1,
             scroll_offset: 0,
             filter_key: "",
+            filter_cursor: 0,
             delete_mode: false,
             sort_mode: SortMode::Group,
             theme: &theme,
             statuses: &statuses,
             history: &history,
+            history_cursor: 0,
+            now_ts: 1_700_000_300,
             theme_cursor: 0,
             form: None,
             io_prompt: None,
@@ -262,11 +269,14 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         selected_idx: 1,
         scroll_offset: 0,
         filter_key: "",
+        filter_cursor: 0,
         delete_mode: false,
         sort_mode: SortMode::Group,
         theme: &theme,
         statuses: &statuses,
         history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
         theme_cursor: 0,
         form: None,
         io_prompt: None,
@@ -309,4 +319,161 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
     assert!(form_text.contains("添加新节点"));
     assert!(form_text.contains("探活"));
     assert!(form_text.contains("Ctrl+S"));
+}
+
+#[test]
+fn test_text_input_utf8_cursor_navigation_and_editing() {
+    let mut input = TextInput::new("生产ab");
+    assert_eq!(input.cursor, "生产ab".len());
+
+    // Move left across ASCII and multi-byte CJK chars.
+    input.handle_edit_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    input.handle_edit_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    input.handle_edit_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    input.insert_char('X');
+    assert_eq!(input.value, "生X产ab");
+
+    // Delete forward removes '产', backspace removes 'X'.
+    input.handle_edit_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+    assert_eq!(input.value, "生Xab");
+    input.handle_edit_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(input.value, "生ab");
+
+    // Ctrl+A / Ctrl+E / insert_str / Ctrl+U.
+    input.handle_edit_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    input.insert_str("12");
+    assert_eq!(input.value, "生ab12");
+    input.handle_edit_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    input.insert_char('0');
+    assert_eq!(input.value, "0生ab12");
+    input.handle_edit_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    assert!(input.is_empty());
+    assert_eq!(input.cursor, 0);
+}
+
+#[test]
+fn test_form_clone_and_choice_cycling() {
+    let mut base = mk_node("web-prod", "Prod", "10.0.0.10", "web,prod", Some("bastion"));
+    base.probe = Some(ProbeMode::Tcp);
+
+    let mut cloned = NodeFormState::new_clone(&base);
+    assert_eq!(cloned.edit_id, None);
+    assert_eq!(cloned.get_field(FormField::Name), "web-prod-copy");
+    assert_eq!(cloned.get_field(FormField::Host), "10.0.0.10");
+    assert_eq!(cloned.get_field(FormField::Jump), "bastion");
+    assert_eq!(cloned.get_field(FormField::Probe), "tcp");
+
+    // AuthType toggles between key and pass.
+    cloned.focused = NodeFormState::field_index(FormField::AuthType);
+    assert!(cloned.cycle_active_choice(true));
+    assert_eq!(cloned.get_field(FormField::AuthType), "pass");
+    assert!(cloned.cycle_active_choice(false));
+    assert_eq!(cloned.get_field(FormField::AuthType), "key");
+
+    // Probe cycles "" -> "tcp" -> "none" -> "".
+    cloned.focused = NodeFormState::field_index(FormField::Probe);
+    assert!(cloned.cycle_active_choice(true));
+    assert_eq!(cloned.get_field(FormField::Probe), "none");
+    assert!(cloned.cycle_active_choice(true));
+    assert_eq!(cloned.get_field(FormField::Probe), "");
+    assert!(cloned.cycle_active_choice(true));
+    assert_eq!(cloned.get_field(FormField::Probe), "tcp");
+    assert!(cloned.cycle_active_choice(false));
+    assert_eq!(cloned.get_field(FormField::Probe), "");
+}
+
+#[test]
+fn test_history_lookup_and_interactive_modal_rendering() {
+    let nodes = vec![
+        mk_node("web-1", "Prod", "10.0.0.1", "web", None),
+        mk_node("db-1", "Prod", "10.0.0.2", "db", None),
+    ];
+    let cfg = ConfigFile {
+        nodes: nodes.clone(),
+    };
+
+    assert_eq!(
+        resolve_history_node(
+            &cfg,
+            &HistoryEntry {
+                name: "db-1".into(),
+                host: "10.0.0.2".into(),
+                ts: 100,
+            }
+        )
+        .map(|n| n.host.as_str()),
+        Some("10.0.0.2")
+    );
+    assert_eq!(
+        resolve_history_node(
+            &cfg,
+            &HistoryEntry {
+                name: "web-1".into(),
+                host: "10.0.0.99".into(),
+                ts: 100,
+            }
+        )
+        .map(|n| n.name.as_str()),
+        Some("web-1")
+    );
+    assert!(resolve_history_node(
+        &cfg,
+        &HistoryEntry {
+            name: "missing".into(),
+            host: "10.0.0.3".into(),
+            ts: 100,
+        }
+    )
+    .is_none());
+
+    assert_eq!(format_relative_time(1000, 1020), "刚刚");
+    assert_eq!(format_relative_time(1000, 1300), "5分钟前");
+    assert_eq!(format_relative_time(1000, 8200), "2小时前");
+    assert_eq!(format_relative_time(1000, 1000 + 3 * 86_400), "3天前");
+
+    let statuses = HashMap::new();
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let history = vec![
+        HistoryEntry {
+            name: "web-1".into(),
+            host: "10.0.0.1".into(),
+            ts: 1_700_000_000,
+        },
+        HistoryEntry {
+            name: "db-1".into(),
+            host: "10.0.0.2".into(),
+            ts: 1_699_999_700,
+        },
+    ];
+
+    let backend = TestBackend::new(100, 26);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::History,
+        visible: &visible,
+        selected_idx: 0,
+        scroll_offset: 0,
+        filter_key: "",
+        filter_cursor: 0,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &history,
+        history_cursor: 1,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        status_message: None,
+        total_nodes: nodes.len(),
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("最近连接"));
+    assert!(rendered.contains("5分钟前"));
+    assert!(rendered.contains("直连"));
 }
