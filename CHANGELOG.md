@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-08
+
+### Added
+- Pure-Rust single-binary architecture (`russh` + `ratatui` + `tokio`) with zero external runtime dependencies
+- Pure-Rust SSH client supporting key/password/keyboard-interactive/2FA authentication, `known_hosts` verification, interactive PTY, and `ProxyJump` multi-hop tunneling
+- Asynchronous TCP health-check scheduler with jump-host fallback and 30s TTL cache
+- Comment-preserving YAML config writer, encrypted/env-referenced secret resolution, config backup rotation, and SSH config / Base64 import-export
+- TUI polish: TrueColor semantic palettes for all 12 themes, full-row selection highlights, keycap footer hints, dimmed backdrop modals with padding, and theme color swatches
+- Compatible CLI flags (`--list`, `--format json`, `--validate`, `--init`, `--import-ssh-config`, etc.) and connection history tracking
+
+### Changed
+- Replaced legacy Bash/Expect runtime with native Rust binary across packaging, CI, and CLI black-box tests
+
+### Fixed
+- Restored terminal cursor visibility (`DECTCEM` show-cursor) when suspending TUI or entering SSH PTY sessions
 
 ## [0.6.0] - 2026-12-08
 

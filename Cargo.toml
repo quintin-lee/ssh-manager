@@ -1,6 +1,6 @@
 [package]
 name = "ssh-manager"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2021"
 description = "Interactive SSH connection manager with pure-Rust SSH, jump hosts, and TCP probing"
 license = "MIT"
