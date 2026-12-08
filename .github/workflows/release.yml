@@ -132,8 +132,8 @@ jobs:
         if: matrix.format == 'rpm'
         run: |
           docker run --rm -v "$PWD":/workspace -w /workspace fedora:latest bash -c '
-            dnf install -y expect iputils
-            rpm -ivh ssh-manager-*.noarch.rpm
+            dnf install -y expect iputils openssh-clients
+            rpm -ivh --nosignature ssh-manager-*.noarch.rpm
             sshm --version && sshm --help
             printf "nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n" > /tmp/test-config.yaml
             sshm --config /tmp/test-config.yaml --validate

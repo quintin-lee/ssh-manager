@@ -7,9 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [0.6.0] - 2026-12-08
+
+### Added
+- TUI: rounded card UI, alternate screen, row highlight, scrollbar, and calibrated themes
+- CI: multi-platform matrix (deb/rpm/run/tarball/Arch), Git hooks, verify scripts, and Expect mock tests
+- Expanded real unit/Expect test coverage; unified uninstaller naming across formats
+
+### Changed
+- TUI: optimized rendering; resize/highlight/truncation handling; config backup rotation; macOS history fixes
+- Hardened YAML parser/ops, SSH expect helper, and CLI import/export/json output
+- TUI: deduplicated node form, fixed tag filter, status sort, CJK padding, and ping auto-refresh
+
 ### Fixed
-- RPM packaging: pre-compress the man page in `%install` (`sshm.1.gz`) so Fedora `brp-compress` no longer breaks the `%files` check; rpm now builds cleanly on Fedora/RHEL
+- RPM packaging: `%install` now copies man pages/reliably and pre-compresses `sshm.1.gz` so Fedora `brp-compress` no longer breaks the `%files` check; rpm builds cleanly on Fedora/RHEL
 - CI (Tests · rpm): install the unsigned local rpm with `rpm -ivh --nosignature` (dnf's `tsflags=nodocs` silently skips man pages) and add `openssh-clients` to the fedora container so `verify-install.sh`'s dependency check passes
+- CJK/ANSI width calculation is portable on macOS bash 3.x
+- TUI: read-timeout no longer treated as EOF; `declare -gA` restored when sourcing associative arrays on IP hosts
+- SSH: keepalive options for LAN connections (ServerAliveInterval=30, TCPKeepAlive=yes); key auth via `$NODE_KEYPATH`; expect timeout so sessions stay alive; terminal state restored after `expect interact`
+- Hardened CLI parsing, expect login, ping polling, key reading, and input validation
+- Resolved critical config path, uninstaller, and lint issues
 
 ## [0.5.5] - 2026-07-16
 

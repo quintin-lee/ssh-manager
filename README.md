@@ -4,7 +4,7 @@
 
 [![Tests](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml)
 [![Package](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml)
-![Version](https://img.shields.io/badge/version-0.5.5-blue)
+![Version](https://img.shields.io/badge/version-0.6.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 
@@ -21,24 +21,24 @@
 
 ```bash
 ./scripts/build_makeself.sh
-sudo ./ssh-manager-0.5.5.run
+sudo ./ssh-manager-0.6.0.run
 ```
 
 ### 系统包管理器
 
 ```bash
 # Debian/Ubuntu
-sudo dpkg -i ssh-manager_0.5.5-1_all.deb
+sudo dpkg -i ssh-manager_0.6.0-1_all.deb
 
 # RHEL/Fedora
-sudo rpm -ivh ssh-manager-0.5.5-1.noarch.rpm
+sudo rpm -ivh ssh-manager-0.6.0-1.noarch.rpm
 
 # Arch Linux
-sudo pacman -U ssh-manager-0.5.5-4-any.pkg.tar.zst
+sudo pacman -U ssh-manager-0.6.0-4-any.pkg.tar.zst
 
 # 通用 tarball
-tar xzf ssh-manager-0.5.5.tar.gz
-cd ssh-manager-0.5.5 && sudo ./install.sh
+tar xzf ssh-manager-0.6.0.tar.gz
+cd ssh-manager-0.6.0 && sudo ./install.sh
 ```
 
 ### 从源码构建包
