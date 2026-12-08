@@ -15,8 +15,9 @@ use ssh_manager::tui::render::{
     RenderContext,
 };
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
+use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{handle_list_key_event, resolve_history_node, ListCommand, ListUiState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
 
 fn mk_node(name: &str, group: &str, host: &str, tags: &str, jump: Option<&str>) -> Node {
@@ -197,6 +198,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
     statuses.insert(1usize, ProbeStatus::Up);
     statuses.insert(2usize, ProbeStatus::Up);
     let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, false);
     let theme = ThemePalette::by_name("tokyo-night").unwrap();
 
     for view in [AppView::List, AppView::Preview, AppView::Help] {
@@ -210,8 +212,10 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
         let ctx = RenderContext {
             view,
             visible: &visible,
-            selected_idx: 1,
+            tree_rows: &tree_rows,
+            selected_idx: 3,
             scroll_offset: 0,
+            sidebar_visible: true,
             filter_key: "",
             filter_cursor: 0,
             group_filter: None,
@@ -263,16 +267,20 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
     statuses.insert(1usize, ProbeStatus::Up);
     statuses.insert(2usize, ProbeStatus::Down);
     let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, false);
     let theme = ThemePalette::by_name("catppuccin").unwrap();
 
     // Verify full-width row highlight extends to the trailing empty area of the selected row.
-    let backend = TestBackend::new(100, 24);
+    // Use narrow width (<90) to check single-pane trailing cell, then wide (>=90) for split layout.
+    let backend = TestBackend::new(84, 24);
     let mut terminal = Terminal::new(backend).unwrap();
     let list_ctx = RenderContext {
         view: AppView::List,
         visible: &visible,
+        tree_rows: &tree_rows,
         selected_idx: 1,
         scroll_offset: 0,
+        sidebar_visible: true,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -297,7 +305,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
     let buf = terminal.backend().buffer();
     // List starts at y=3 (header 0..3), inner starts at y=4, selected_idx=1 is at y=5.
-    let trailing_cell = buf.cell((95, 5)).unwrap();
+    let trailing_cell = buf.cell((80, 5)).unwrap();
     assert_eq!(trailing_cell.bg, theme.sel_bg);
 
     // Verify ThemePicker renders color swatches and theme labels.
@@ -440,6 +448,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
 
     let statuses = HashMap::new();
     let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, false);
     let theme = ThemePalette::by_name("dark").unwrap();
     let history = vec![
         HistoryEntry {
@@ -459,8 +468,10 @@ fn test_history_lookup_and_interactive_modal_rendering() {
     let ctx = RenderContext {
         view: AppView::History,
         visible: &visible,
+        tree_rows: &tree_rows,
         selected_idx: 0,
         scroll_offset: 0,
+        sidebar_visible: true,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -489,14 +500,21 @@ fn test_history_lookup_and_interactive_modal_rendering() {
 
 #[test]
 fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
+    let nodes = vec![
+        mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
+        mk_node("prod-web", "Prod", "10.0.0.10", "prod,web", None),
+        mk_node("prod-db", "Prod", "10.0.0.11", "prod,db", None),
+    ];
+    let statuses = HashMap::new();
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, false);
     let mut state = ListUiState::default();
 
     // Normal mode: shortcut letters trigger commands instead of mutating filter.
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
-        3,
-        Some(1),
+        &tree_rows,
     );
     assert_eq!(cmd, ListCommand::OpenPreview);
     assert!(state.filter.is_empty());
@@ -504,8 +522,7 @@ fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-        3,
-        Some(1),
+        &tree_rows,
     );
     assert_eq!(cmd, ListCommand::None);
     assert_eq!(state.selected_idx, 1);
@@ -514,8 +531,7 @@ fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
-        3,
-        Some(2),
+        &tree_rows,
     );
     assert_eq!(cmd, ListCommand::None);
     assert!(state.searching);
@@ -525,8 +541,7 @@ fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
         let (cmd, _) = handle_list_key_event(
             &mut state,
             KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
-            3,
-            Some(2),
+            &tree_rows,
         );
         assert_eq!(cmd, ListCommand::None);
     }
@@ -537,8 +552,7 @@ fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        2,
-        Some(2),
+        &tree_rows,
     );
     assert_eq!(cmd, ListCommand::None);
     assert!(!state.searching);
@@ -548,16 +562,14 @@ fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
-        2,
-        Some(2),
+        &tree_rows,
     );
     assert_eq!(cmd, ListCommand::OpenEdit);
 
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
-        2,
-        Some(2),
+        &tree_rows,
     );
     assert_eq!(cmd, ListCommand::ConnectIndex(0));
 
@@ -565,15 +577,13 @@ fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
     handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-        2,
-        Some(2),
+        &tree_rows,
     );
     assert!(state.searching);
     handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        2,
-        Some(2),
+        &tree_rows,
     );
     assert!(!state.searching);
     assert!(state.filter.is_empty());
@@ -584,6 +594,7 @@ fn test_search_mode_rendering_header_and_footer() {
     let nodes = vec![mk_node("prod-api", "Prod", "10.0.0.10", "prod", None)];
     let statuses = HashMap::new();
     let visible = build_visible_nodes(&nodes, "prod", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, true);
     let theme = ThemePalette::by_name("dark").unwrap();
     let cfg = ConfigFile {
         nodes: nodes.clone(),
@@ -594,8 +605,10 @@ fn test_search_mode_rendering_header_and_footer() {
     let ctx = RenderContext {
         view: AppView::List,
         visible: &visible,
+        tree_rows: &tree_rows,
         selected_idx: 0,
         scroll_offset: 0,
+        sidebar_visible: true,
         filter_key: "prod",
         filter_cursor: 4,
         group_filter: None,
@@ -660,43 +673,50 @@ fn test_group_counts_cycling_and_list_group_rendering() {
     assert_eq!(prod_only.len(), 2);
     assert!(prod_only.iter().all(|v| v.node.group == "Prod"));
 
+    let prod_rows = build_tree_rows(
+        &prod_only,
+        &statuses,
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+
     // Tab / [ / ] trigger CycleGroup commands and Esc clears group_filter
     let mut state = ListUiState::default();
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
-        3,
-        Some(1),
+        &prod_rows,
     );
     assert_eq!(cmd, ListCommand::CycleGroup(true));
     let (cmd, _) = handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE),
-        3,
-        Some(1),
+        &prod_rows,
     );
     assert_eq!(cmd, ListCommand::CycleGroup(false));
     state.group_filter = Some("Prod".to_string());
     handle_list_key_event(
         &mut state,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        2,
-        Some(2),
+        &prod_rows,
     );
     assert_eq!(state.group_filter, None);
 
-    // Render list and verify group tabs, row group badges, bottom summary, and footer group label
+    // Render narrow (<90) single-pane list to verify [Prod] row badge & tabs
     let theme = ThemePalette::by_name("tokyo-night").unwrap();
     let cfg = ConfigFile {
         nodes: nodes.clone(),
     };
-    let backend = TestBackend::new(110, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
-    let ctx = RenderContext {
+    let narrow_backend = TestBackend::new(86, 24);
+    let mut narrow_term = Terminal::new(narrow_backend).unwrap();
+    let narrow_ctx = RenderContext {
         view: AppView::List,
         visible: &prod_only,
-        selected_idx: 0,
+        tree_rows: &prod_rows,
+        selected_idx: 1,
         scroll_offset: 0,
+        sidebar_visible: true,
         filter_key: "",
         filter_cursor: 0,
         group_filter: Some("Prod"),
@@ -716,11 +736,107 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
     };
-    terminal.draw(|f| render_app(f, &ctx)).unwrap();
-    let rendered = buffer_text(terminal.backend().buffer());
-    assert!(rendered.contains("全部 3"));
-    assert!(rendered.contains("Infra 1"));
-    assert!(rendered.contains("Prod 2"));
-    assert!(rendered.contains("[Prod]"));
-    assert!(rendered.contains("分组: Prod (1/2 在线)"));
+    narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
+    let narrow_text = buffer_text(narrow_term.backend().buffer());
+    assert!(narrow_text.contains("全部 3"));
+    assert!(narrow_text.contains("Infra 1"));
+    assert!(narrow_text.contains("Prod 2"));
+    assert!(narrow_text.contains("[Prod]"));
+    assert!(narrow_text.contains("分组: Prod (1/2 在线)"));
+}
+
+#[test]
+fn test_xshell_tree_collapse_expand_and_split_inspector() {
+    let nodes = vec![
+        mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
+        mk_node("prod-web", "Prod", "10.0.0.10", "prod,web", Some("bastion")),
+        mk_node("prod-db", "Prod", "10.0.0.11", "prod,db", Some("bastion")),
+    ];
+    let mut statuses = HashMap::new();
+    statuses.insert(1usize, ProbeStatus::Up);
+    statuses.insert(2usize, ProbeStatus::Up);
+    statuses.insert(3usize, ProbeStatus::Down);
+
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let mut collapsed = HashSet::new();
+    let rows = build_tree_rows(&visible, &statuses, &collapsed, SortMode::Group, false);
+    // Rows: [Header(Infra), Node(bastion), Header(Prod), Node(prod-web), Node(prod-db)]
+    assert_eq!(rows.len(), 5);
+    assert!(matches!(rows[0], TreeRow::GroupHeader { ref group, .. } if group == "Infra"));
+    assert_eq!(
+        nth_shortcut_node(&rows, 1).map(|v| v.node.name.as_str()),
+        Some("prod-db")
+    );
+
+    // Collapse "Infra" via Enter on header row 0
+    let mut state = ListUiState::default();
+    let (cmd, _) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &rows,
+    );
+    assert_eq!(cmd, ListCommand::None);
+    assert!(state.collapsed_groups.contains("Infra"));
+
+    collapsed = state.collapsed_groups.clone();
+    let collapsed_rows = build_tree_rows(&visible, &statuses, &collapsed, SortMode::Group, false);
+    // Rows: [Header(Infra), Header(Prod), Node(prod-web), Node(prod-db)]
+    assert_eq!(collapsed_rows.len(), 4);
+    // Auto-expand when filtering overrides collapsed_groups
+    let expanded_for_search =
+        build_tree_rows(&visible, &statuses, &collapsed, SortMode::Group, true);
+    assert_eq!(expanded_for_search.len(), 5);
+
+    // Toggle sidebar visibility with '\\'
+    let (_, msg) = handle_list_key_event(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::NONE),
+        &collapsed_rows,
+    );
+    assert!(!state.sidebar_visible);
+    assert!(msg.unwrap().contains("隐藏左侧会话树"));
+
+    // Render wide split layout (>=90 cols) with Prod node selected (index 3 in full rows)
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let cfg = ConfigFile {
+        nodes: nodes.clone(),
+    };
+    let wide_backend = TestBackend::new(115, 28);
+    let mut wide_term = Terminal::new(wide_backend).unwrap();
+    let wide_ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &rows,
+        selected_idx: 4, // prod-web
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[HistoryEntry {
+            name: "prod-web".into(),
+            host: "10.0.0.10".into(),
+            ts: 1_700_000_000,
+        }],
+        history_cursor: 0,
+        now_ts: 1_700_000_120,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        status_message: None,
+        total_nodes: nodes.len(),
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+    };
+    wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
+    let wide_text = buffer_text(wide_term.backend().buffer());
+    assert!(wide_text.contains("会话详情与拓扑"));
+    assert!(wide_text.contains("连接链路拓扑"));
+    assert!(wide_text.contains("bastion(1.2.3.4:22)"));
+    assert!(wide_text.contains("2分钟前"));
 }

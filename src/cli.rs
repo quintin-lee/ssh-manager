@@ -66,6 +66,7 @@ Options:
 Interactive keys:
   ↑↓ / jk / Home End    Navigate     Enter / 1-9   Connect
   / or Ctrl+F           Search       Tab / [ ]     Switch group filter
+  ← → / Space           Fold group   \\ / Ctrl+B   Toggle sidebar
   ESC / Ctrl+C          Exit delete / Clear filter
   a Add    e Edit       c Clone      d Delete      u Undo
   p Preview  s Sort     F5 Refresh   r Recent      t Theme

@@ -3,6 +3,7 @@ pub mod form;
 pub mod input;
 pub mod render;
 pub mod theme;
+pub mod tree;
 
 use crate::config::model::{
     parse_config_str, validate_config, validate_config_str, ConfigFile, Node,
@@ -25,6 +26,10 @@ use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
 use crate::tui::render::{render_app, AppView, IoInputMode, IoPromptState, RenderContext};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
+use crate::tui::tree::{
+    build_tree_rows, find_group_header_row, find_row_for_node, nth_shortcut_node,
+    visible_node_at_row, TreeRow,
+};
 use crossterm::cursor::Show;
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
@@ -35,7 +40,7 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Stdout};
 use std::path::PathBuf;
@@ -74,10 +79,13 @@ pub fn sanitize_base64_paste(raw: &str) -> String {
 pub struct ListUiState {
     pub filter: TextInput,
     pub group_filter: Option<String>,
+    pub collapsed_groups: HashSet<String>,
+    pub sidebar_visible: bool,
     pub searching: bool,
     pub selected_idx: usize,
     pub scroll_offset: usize,
     pub pending_select_id: Option<usize>,
+    pub pending_select_group: Option<String>,
     pub delete_mode: bool,
     pub sort_mode: SortMode,
 }
@@ -87,10 +95,13 @@ impl Default for ListUiState {
         Self {
             filter: TextInput::default(),
             group_filter: None,
+            collapsed_groups: HashSet::new(),
+            sidebar_visible: true,
             searching: false,
             selected_idx: 0,
             scroll_offset: 0,
             pending_select_id: None,
+            pending_select_group: None,
             delete_mode: false,
             sort_mode: SortMode::Group,
         }
@@ -121,10 +132,10 @@ pub enum ListCommand {
 pub fn handle_list_key_event(
     state: &mut ListUiState,
     key: KeyEvent,
-    visible_len: usize,
-    selected_original_id: Option<usize>,
+    tree_rows: &[TreeRow],
 ) -> (ListCommand, Option<String>) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let row_count = tree_rows.len();
 
     if ctrl && key.code == KeyCode::Char('c') {
         state.searching = false;
@@ -158,7 +169,7 @@ pub fn handle_list_key_event(
                 state.selected_idx = state.selected_idx.saturating_sub(1);
             }
             KeyCode::Down => {
-                if visible_len > 0 && state.selected_idx + 1 < visible_len {
+                if row_count > 0 && state.selected_idx + 1 < row_count {
                     state.selected_idx += 1;
                 }
             }
@@ -166,8 +177,8 @@ pub fn handle_list_key_event(
                 state.selected_idx = state.selected_idx.saturating_sub(10);
             }
             KeyCode::PageDown => {
-                if visible_len > 0 {
-                    state.selected_idx = (state.selected_idx + 10).min(visible_len - 1);
+                if row_count > 0 {
+                    state.selected_idx = (state.selected_idx + 10).min(row_count - 1);
                 }
             }
             _ => {
@@ -184,6 +195,16 @@ pub fn handle_list_key_event(
         state.delete_mode = false;
         state.searching = true;
         return (ListCommand::None, None);
+    }
+
+    if (ctrl && matches!(key.code, KeyCode::Char('b' | 'B'))) || key.code == KeyCode::Char('\\') {
+        state.sidebar_visible = !state.sidebar_visible;
+        let msg = if state.sidebar_visible {
+            "已显示左侧会话树"
+        } else {
+            "已隐藏左侧会话树 (按 \\ 或 Ctrl+B 恢复)"
+        };
+        return (ListCommand::None, Some(msg.to_string()));
     }
 
     match key.code {
@@ -205,8 +226,65 @@ pub fn handle_list_key_event(
             (ListCommand::None, None)
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if visible_len > 0 && state.selected_idx + 1 < visible_len {
+            if row_count > 0 && state.selected_idx + 1 < row_count {
                 state.selected_idx += 1;
+            }
+            (ListCommand::None, None)
+        }
+        KeyCode::Left => {
+            match tree_rows.get(state.selected_idx) {
+                Some(TreeRow::GroupHeader {
+                    group, collapsed, ..
+                }) => {
+                    if !collapsed {
+                        state.collapsed_groups.insert(group.clone());
+                    }
+                }
+                Some(TreeRow::Node {
+                    visible,
+                    in_tree_group: true,
+                    ..
+                }) => {
+                    state.collapsed_groups.insert(visible.node.group.clone());
+                    state.pending_select_group = Some(visible.node.group.clone());
+                }
+                _ => {}
+            }
+            (ListCommand::None, None)
+        }
+        KeyCode::Right => {
+            if let Some(TreeRow::GroupHeader {
+                group, collapsed, ..
+            }) = tree_rows.get(state.selected_idx)
+            {
+                if *collapsed {
+                    state.collapsed_groups.remove(group);
+                } else if state.selected_idx + 1 < row_count {
+                    state.selected_idx += 1;
+                }
+            }
+            (ListCommand::None, None)
+        }
+        KeyCode::Char(' ') => {
+            match tree_rows.get(state.selected_idx) {
+                Some(TreeRow::GroupHeader {
+                    group, collapsed, ..
+                }) => {
+                    if *collapsed {
+                        state.collapsed_groups.remove(group);
+                    } else {
+                        state.collapsed_groups.insert(group.clone());
+                    }
+                }
+                Some(TreeRow::Node {
+                    visible,
+                    in_tree_group: true,
+                    ..
+                }) => {
+                    state.collapsed_groups.insert(visible.node.group.clone());
+                    state.pending_select_group = Some(visible.node.group.clone());
+                }
+                _ => {}
             }
             (ListCommand::None, None)
         }
@@ -215,8 +293,8 @@ pub fn handle_list_key_event(
             (ListCommand::None, None)
         }
         KeyCode::PageDown => {
-            if visible_len > 0 {
-                state.selected_idx = (state.selected_idx + 10).min(visible_len - 1);
+            if row_count > 0 {
+                state.selected_idx = (state.selected_idx + 10).min(row_count - 1);
             }
             (ListCommand::None, None)
         }
@@ -226,8 +304,8 @@ pub fn handle_list_key_event(
             (ListCommand::None, None)
         }
         KeyCode::End | KeyCode::Char('G') => {
-            if visible_len > 0 {
-                state.selected_idx = visible_len - 1;
+            if row_count > 0 {
+                state.selected_idx = row_count - 1;
             }
             (ListCommand::None, None)
         }
@@ -246,7 +324,18 @@ pub fn handle_list_key_event(
             }
         }
         KeyCode::Enter => {
-            if state.delete_mode {
+            if let Some(TreeRow::GroupHeader {
+                group, collapsed, ..
+            }) = tree_rows.get(state.selected_idx)
+            {
+                state.delete_mode = false;
+                if *collapsed {
+                    state.collapsed_groups.remove(group);
+                } else {
+                    state.collapsed_groups.insert(group.clone());
+                }
+                (ListCommand::None, None)
+            } else if state.delete_mode {
                 (ListCommand::DeleteSelected, None)
             } else {
                 (ListCommand::ConnectSelected, None)
@@ -257,7 +346,8 @@ pub fn handle_list_key_event(
             None,
         ),
         KeyCode::Char('s' | 'S') => {
-            state.pending_select_id = selected_original_id;
+            state.pending_select_id =
+                visible_node_at_row(tree_rows, state.selected_idx).map(|v| v.original_id);
             state.sort_mode = state.sort_mode.next();
             (
                 ListCommand::None,
@@ -265,8 +355,18 @@ pub fn handle_list_key_event(
             )
         }
         KeyCode::Char('d' | 'D') => {
-            state.delete_mode = !state.delete_mode;
-            (ListCommand::None, None)
+            if matches!(
+                tree_rows.get(state.selected_idx),
+                Some(TreeRow::GroupHeader { .. })
+            ) {
+                (
+                    ListCommand::None,
+                    Some("请先展开并选中具体节点再删除".to_string()),
+                )
+            } else {
+                state.delete_mode = !state.delete_mode;
+                (ListCommand::None, None)
+            }
         }
         KeyCode::Char('u' | 'U') => (ListCommand::UndoDelete, None),
         KeyCode::Char('a' | 'A') => {
@@ -445,16 +545,31 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             list_state.sort_mode,
             &statuses,
         );
+        let auto_expand = !list_state.filter.is_empty() || list_state.group_filter.is_some();
+        let tree_rows = build_tree_rows(
+            &visible,
+            &statuses,
+            &list_state.collapsed_groups,
+            list_state.sort_mode,
+            auto_expand,
+        );
+
         if let Some(target_id) = list_state.pending_select_id.take() {
-            if let Some(pos) = visible.iter().position(|v| v.original_id == target_id) {
+            if let Some(pos) = find_row_for_node(&tree_rows, target_id) {
                 list_state.selected_idx = pos;
             }
         }
-        if visible.is_empty() {
+        if let Some(target_group) = list_state.pending_select_group.take() {
+            if let Some(pos) = find_group_header_row(&tree_rows, &target_group) {
+                list_state.selected_idx = pos;
+            }
+        }
+
+        if tree_rows.is_empty() {
             list_state.selected_idx = 0;
             list_state.scroll_offset = 0;
         } else {
-            list_state.selected_idx = list_state.selected_idx.min(visible.len() - 1);
+            list_state.selected_idx = list_state.selected_idx.min(tree_rows.len() - 1);
             let list_rows = terminal
                 .size()
                 .map(|s| s.height.saturating_sub(8) as usize)
@@ -473,8 +588,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             let ctx = RenderContext {
                 view,
                 visible: &visible,
+                tree_rows: &tree_rows,
                 selected_idx: list_state.selected_idx,
                 scroll_offset: list_state.scroll_offset,
+                sidebar_visible: list_state.sidebar_visible,
                 filter_key: list_state.filter.as_str(),
                 filter_cursor: list_state.filter.clamped_cursor(),
                 group_filter: list_state.group_filter.as_deref(),
@@ -563,7 +680,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             }
             AppView::Preview => match key.code {
                 KeyCode::Enter => {
-                    if let Some(v) = visible.get(list_state.selected_idx) {
+                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
                         view = AppView::List;
                         launch_ssh_from_tui(
                             &rt,
@@ -585,7 +702,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if resolved.read_only {
                         status_message = Some("只读配置无法编辑".to_string());
                         view = AppView::List;
-                    } else if let Some(v) = visible.get(list_state.selected_idx) {
+                    } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
+                    {
                         form = Some(NodeFormState::from_node(v.original_id, &v.node));
                         view = AppView::Form;
                     }
@@ -594,7 +712,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if resolved.read_only {
                         status_message = Some("只读配置无法添加".to_string());
                         view = AppView::List;
-                    } else if let Some(v) = visible.get(list_state.selected_idx) {
+                    } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
+                    {
                         form = Some(NodeFormState::new_clone(&v.node));
                         view = AppView::Form;
                     }
@@ -706,9 +825,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 );
             }
             AppView::List => {
-                let selected_id = visible.get(list_state.selected_idx).map(|v| v.original_id);
-                let (cmd, msg) =
-                    handle_list_key_event(&mut list_state, key, visible.len(), selected_id);
+                let (cmd, msg) = handle_list_key_event(&mut list_state, key, &tree_rows);
                 if msg.is_some() {
                     status_message = msg;
                 }
@@ -733,7 +850,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         });
                     }
                     ListCommand::ConnectSelected => {
-                        if let Some(v) = visible.get(list_state.selected_idx) {
+                        if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
                             launch_ssh_from_tui(
                                 &rt,
                                 &mut screen,
@@ -749,7 +866,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                     ListCommand::ConnectIndex(idx) => {
-                        if let Some(v) = visible.get(idx) {
+                        if let Some(v) = nth_shortcut_node(&tree_rows, idx) {
                             launch_ssh_from_tui(
                                 &rt,
                                 &mut screen,
@@ -765,7 +882,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                     ListCommand::DeleteSelected => {
-                        if let Some(v) = visible.get(list_state.selected_idx) {
+                        if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
                             if resolved.read_only {
                                 status_message = Some("只读配置无法删除".to_string());
                             } else {
@@ -828,21 +945,29 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     ListCommand::OpenEdit => {
                         if resolved.read_only {
                             status_message = Some("只读配置无法编辑".to_string());
-                        } else if let Some(v) = visible.get(list_state.selected_idx) {
+                        } else if let Some(v) =
+                            visible_node_at_row(&tree_rows, list_state.selected_idx)
+                        {
                             form = Some(NodeFormState::from_node(v.original_id, &v.node));
                             view = AppView::Form;
+                        } else {
+                            status_message = Some("请先选中具体节点再编辑".to_string());
                         }
                     }
                     ListCommand::OpenClone => {
                         if resolved.read_only {
                             status_message = Some("只读配置无法克隆".to_string());
-                        } else if let Some(v) = visible.get(list_state.selected_idx) {
+                        } else if let Some(v) =
+                            visible_node_at_row(&tree_rows, list_state.selected_idx)
+                        {
                             form = Some(NodeFormState::new_clone(&v.node));
                             view = AppView::Form;
+                        } else {
+                            status_message = Some("请先选中具体节点再克隆".to_string());
                         }
                     }
                     ListCommand::OpenPreview => {
-                        if !visible.is_empty() {
+                        if visible_node_at_row(&tree_rows, list_state.selected_idx).is_some() {
                             view = AppView::Preview;
                         }
                     }

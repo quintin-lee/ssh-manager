@@ -1,11 +1,13 @@
 use crate::config::model::ConfigFile;
 use crate::error::VERSION;
 use crate::history::HistoryEntry;
-use crate::probe::ProbeStatus;
+use crate::probe::{resolve_probe_target, ProbeStatus};
+use crate::ssh::jump::resolve_jump_chain;
 use crate::tui::filter::{collect_group_counts, highlight_byte_ranges, SortMode, VisibleNode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::clamp_char_boundary;
 use crate::tui::theme::{ThemePalette, THEME_NAMES};
+use crate::tui::tree::{visible_node_at_row, TreeRow};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -52,8 +54,10 @@ pub enum IoInputMode {
 pub struct RenderContext<'a> {
     pub view: AppView,
     pub visible: &'a [VisibleNode],
+    pub tree_rows: &'a [TreeRow],
     pub selected_idx: usize,
     pub scroll_offset: usize,
+    pub sidebar_visible: bool,
     pub filter_key: &'a str,
     pub filter_cursor: usize,
     pub group_filter: Option<&'a str>,
@@ -277,7 +281,21 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         .split(area);
 
     render_header(frame, chunks[0], ctx, &theme);
-    render_list(frame, chunks[1], ctx, &theme);
+    if area.width >= 90 {
+        if ctx.sidebar_visible {
+            let sidebar_w = ((area.width as u32 * 34) / 100).clamp(30, 44) as u16;
+            let body = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(sidebar_w), Constraint::Min(40)])
+                .split(chunks[1]);
+            render_list(frame, body[0], ctx, &theme, true);
+            render_inspector(frame, body[1], ctx, &theme);
+        } else {
+            render_inspector(frame, chunks[1], ctx, &theme);
+        }
+    } else {
+        render_list(frame, chunks[1], ctx, &theme, false);
+    }
     render_footer(frame, chunks[2], ctx, &theme);
 
     if ctx.view != AppView::List {
@@ -473,29 +491,46 @@ fn build_list_group_title<'a>(
 fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) -> Line<'a> {
     let groups = collect_group_counts(&ctx.cfg.nodes);
     let mut spans = Vec::new();
-    if let Some(v) = ctx.visible.get(ctx.selected_idx) {
-        let grp = &v.node.group;
-        let mut grp_total = 0usize;
-        let mut grp_up = 0usize;
-        for (idx, n) in ctx.cfg.nodes.iter().enumerate() {
-            if &n.group == grp {
-                grp_total += 1;
-                if ctx.statuses.get(&(idx + 1)) == Some(&ProbeStatus::Up) {
-                    grp_up += 1;
+    match ctx.tree_rows.get(ctx.selected_idx) {
+        Some(TreeRow::GroupHeader {
+            group,
+            total,
+            up_count,
+            collapsed,
+        }) => {
+            let icon = if *collapsed { "▸" } else { "▾" };
+            spans.push(Span::styled(
+                format!(" {icon} {group} ({up_count}/{total} 在线) "),
+                Style::default()
+                    .fg(group_badge_color(group, theme))
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        Some(TreeRow::Node { visible: v, .. }) => {
+            let grp = &v.node.group;
+            let mut grp_total = 0usize;
+            let mut grp_up = 0usize;
+            for (idx, n) in ctx.cfg.nodes.iter().enumerate() {
+                if &n.group == grp {
+                    grp_total += 1;
+                    if ctx.statuses.get(&(idx + 1)) == Some(&ProbeStatus::Up) {
+                        grp_up += 1;
+                    }
                 }
             }
+            spans.push(Span::styled(
+                format!(" 分组: {grp} ({grp_up}/{grp_total} 在线) "),
+                Style::default()
+                    .fg(group_badge_color(grp, theme))
+                    .add_modifier(Modifier::BOLD),
+            ));
         }
-        spans.push(Span::styled(
-            format!(" 分组: {grp} ({grp_up}/{grp_total} 在线) "),
-            Style::default()
-                .fg(group_badge_color(grp, theme))
-                .add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        spans.push(Span::styled(
-            format!(" 共 {} 个分组 ", groups.len()),
-            Style::default().fg(theme.muted),
-        ));
+        None => {
+            spans.push(Span::styled(
+                format!(" 共 {} 个分组 ", groups.len()),
+                Style::default().fg(theme.muted),
+            ));
+        }
     }
     spans.push(Span::styled("│", Style::default().fg(theme.border)));
     spans.push(Span::styled(
@@ -505,7 +540,13 @@ fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) ->
     Line::from(spans)
 }
 
-fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme: &ThemePalette) {
+fn render_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+    compact_sidebar: bool,
+) {
     let title_top = build_list_group_title(ctx, theme, area.width.saturating_sub(2) as usize);
     let title_bottom = build_list_bottom_title(ctx, theme);
     let block = Block::default()
@@ -518,7 +559,7 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if ctx.visible.is_empty() {
+    if ctx.tree_rows.is_empty() {
         let msg = if ctx.total_nodes == 0 {
             "暂无节点 — 按 'a' 添加节点，或使用 --import-ssh-config 导入"
         } else {
@@ -537,35 +578,24 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
     }
 
     let list_height = inner.height as usize;
-    let start = ctx.scroll_offset.min(ctx.visible.len().saturating_sub(1));
-    let end = (start + list_height).min(ctx.visible.len());
+    let start = ctx.scroll_offset.min(ctx.tree_rows.len().saturating_sub(1));
+    let end = (start + list_height).min(ctx.tree_rows.len());
 
     let width = inner.width as usize;
-    let name_w = (width / 5).clamp(14, 24);
+    let name_w = if compact_sidebar {
+        width.saturating_sub(15).max(8)
+    } else {
+        (width / 5).clamp(14, 24)
+    };
     let group_w = (width / 6).clamp(12, 18);
     let addr_w = (width / 4).clamp(18, 28);
 
-    let items: Vec<ListItem<'_>> = ctx.visible[start..end]
+    let items: Vec<ListItem<'_>> = ctx.tree_rows[start..end]
         .iter()
         .enumerate()
-        .map(|(rel_idx, v)| {
+        .map(|(rel_idx, row)| {
             let abs_idx = start + rel_idx;
             let selected = abs_idx == ctx.selected_idx;
-            let is_group_head = ctx.sort_mode == SortMode::Group
-                && (abs_idx == 0 || ctx.visible[abs_idx - 1].node.group != v.node.group);
-            let status = ctx
-                .statuses
-                .get(&v.original_id)
-                .copied()
-                .unwrap_or(ProbeStatus::Checking);
-
-            let (dot, dot_color) = status_symbol_and_color(status, theme);
-
-            let shortcut = if abs_idx < 9 {
-                format!("{}", abs_idx + 1)
-            } else {
-                " ".to_string()
-            };
 
             let row_bg = if selected {
                 if ctx.delete_mode {
@@ -578,106 +608,196 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
             };
             let pill_bg = if selected { row_bg } else { theme.badge_bg };
 
-            let base_fg = if selected { theme.bold } else { theme.white };
-            let mut base_style = Style::default().fg(base_fg).bg(row_bg);
-            if selected {
-                base_style = base_style.add_modifier(Modifier::BOLD);
-            }
-            let hl_style = Style::default()
-                .fg(theme.yellow)
-                .bg(row_bg)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+            match row {
+                TreeRow::GroupHeader {
+                    group,
+                    total,
+                    up_count,
+                    collapsed,
+                } => {
+                    let grp_bg = if selected { row_bg } else { theme.surface };
+                    let arrow = if *collapsed { "▸" } else { "▾" };
+                    let grp_color = group_badge_color(group, theme);
+                    let spans = vec![
+                        Span::styled(
+                            if selected { "▎ " } else { "  " },
+                            Style::default()
+                                .fg(theme.accent)
+                                .bg(grp_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("{arrow} "),
+                            Style::default()
+                                .fg(grp_color)
+                                .bg(grp_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            group.clone(),
+                            Style::default()
+                                .fg(if selected { theme.bold } else { grp_color })
+                                .bg(grp_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!(" ({total})"),
+                            Style::default().fg(theme.muted).bg(grp_bg),
+                        ),
+                        Span::styled(
+                            format!("  ● {up_count}"),
+                            Style::default()
+                                .fg(if *up_count > 0 {
+                                    theme.green
+                                } else {
+                                    theme.muted
+                                })
+                                .bg(grp_bg),
+                        ),
+                    ];
+                    ListItem::new(Line::from(spans)).style(Style::default().bg(grp_bg))
+                }
+                TreeRow::Node {
+                    visible: v,
+                    shortcut_num,
+                    in_tree_group,
+                    is_last_in_group,
+                } => {
+                    let status = ctx
+                        .statuses
+                        .get(&v.original_id)
+                        .copied()
+                        .unwrap_or(ProbeStatus::Checking);
+                    let (dot, dot_color) = status_symbol_and_color(status, theme);
+                    let shortcut = shortcut_num
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| " ".to_string());
 
-            let name_padded = pad_to_display_width(&v.node.name, name_w);
-            let group_tag = format!(
-                "[{}]",
-                truncate_display_width(&v.node.group, group_w.saturating_sub(2))
-            );
-            let group_padded = pad_to_display_width(&group_tag, group_w);
-            let mut group_style = Style::default()
-                .fg(group_badge_color(&v.node.group, theme))
-                .bg(pill_bg);
-            if is_group_head || selected {
-                group_style = group_style.add_modifier(Modifier::BOLD);
-            }
-
-            let addr_str = format!("{}@{}:{}", v.node.user, v.node.host, v.node.port);
-            let addr_padded = pad_to_display_width(&addr_str, addr_w);
-
-            let auth_badge = match v.node.auth_type {
-                crate::config::model::AuthType::Key => " KEY ",
-                crate::config::model::AuthType::Pass => " PWD ",
-            };
-
-            let mut spans = vec![
-                Span::styled(
-                    if selected { "▎ " } else { "  " },
-                    Style::default()
-                        .fg(if ctx.delete_mode {
-                            theme.red
-                        } else {
-                            theme.accent
-                        })
+                    let base_fg = if selected { theme.bold } else { theme.white };
+                    let mut base_style = Style::default().fg(base_fg).bg(row_bg);
+                    if selected {
+                        base_style = base_style.add_modifier(Modifier::BOLD);
+                    }
+                    let hl_style = Style::default()
+                        .fg(theme.yellow)
                         .bg(row_bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("{shortcut} "),
-                    Style::default()
-                        .fg(if selected { theme.cyan } else { theme.muted })
-                        .bg(row_bg),
-                ),
-                Span::styled(format!("{dot} "), Style::default().fg(dot_color).bg(row_bg)),
-            ];
-            spans.extend(highlighted_spans(
-                &name_padded,
-                ctx.filter_key,
-                base_style,
-                hl_style,
-            ));
-            spans.push(Span::styled(" ", base_style));
-            spans.push(Span::styled(group_padded, group_style));
-            spans.push(Span::styled(" ", base_style));
-            spans.extend(highlighted_spans(
-                &addr_padded,
-                ctx.filter_key,
-                Style::default().fg(theme.green).bg(row_bg),
-                hl_style,
-            ));
-            spans.push(Span::styled(" ", base_style));
-            spans.push(Span::styled(
-                auth_badge,
-                Style::default().fg(theme.magenta).bg(pill_bg),
-            ));
+                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
 
-            if let Some(jump) = v.node.jump.as_deref().filter(|s| !s.is_empty()) {
-                spans.push(Span::styled(
-                    format!(" ↦ {jump}"),
-                    Style::default().fg(theme.yellow).bg(row_bg),
-                ));
-            }
-            for tag in v
-                .node
-                .tags
-                .split(',')
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-            {
-                spans.push(Span::styled(" ", base_style));
-                spans.push(Span::styled(
-                    format!(" #{tag} "),
-                    Style::default().fg(theme.cyan).bg(pill_bg),
-                ));
-            }
+                    let branch = if *in_tree_group {
+                        if *is_last_in_group {
+                            "└ "
+                        } else {
+                            "├ "
+                        }
+                    } else {
+                        ""
+                    };
+                    let lead_marker = if selected { "▎" } else { " " };
+                    let auth_badge = match v.node.auth_type {
+                        crate::config::model::AuthType::Key => " KEY ",
+                        crate::config::model::AuthType::Pass => " PWD ",
+                    };
 
-            ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
+                    let mut spans = vec![
+                        Span::styled(
+                            format!("{lead_marker} {branch}"),
+                            Style::default()
+                                .fg(if selected {
+                                    if ctx.delete_mode {
+                                        theme.red
+                                    } else {
+                                        theme.accent
+                                    }
+                                } else {
+                                    theme.border
+                                })
+                                .bg(row_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("{shortcut} "),
+                            Style::default()
+                                .fg(if selected { theme.cyan } else { theme.muted })
+                                .bg(row_bg),
+                        ),
+                        Span::styled(format!("{dot} "), Style::default().fg(dot_color).bg(row_bg)),
+                    ];
+
+                    let name_padded = pad_to_display_width(&v.node.name, name_w);
+                    spans.extend(highlighted_spans(
+                        &name_padded,
+                        ctx.filter_key,
+                        base_style,
+                        hl_style,
+                    ));
+
+                    if compact_sidebar {
+                        spans.push(Span::styled(" ", base_style));
+                        spans.push(Span::styled(
+                            auth_badge,
+                            Style::default().fg(theme.magenta).bg(pill_bg),
+                        ));
+                    } else {
+                        let group_tag = format!(
+                            "[{}]",
+                            truncate_display_width(&v.node.group, group_w.saturating_sub(2))
+                        );
+                        let group_padded = pad_to_display_width(&group_tag, group_w);
+                        let mut group_style = Style::default()
+                            .fg(group_badge_color(&v.node.group, theme))
+                            .bg(pill_bg);
+                        if selected {
+                            group_style = group_style.add_modifier(Modifier::BOLD);
+                        }
+                        let addr_str = format!("{}@{}:{}", v.node.user, v.node.host, v.node.port);
+                        let addr_padded = pad_to_display_width(&addr_str, addr_w);
+
+                        spans.push(Span::styled(" ", base_style));
+                        spans.push(Span::styled(group_padded, group_style));
+                        spans.push(Span::styled(" ", base_style));
+                        spans.extend(highlighted_spans(
+                            &addr_padded,
+                            ctx.filter_key,
+                            Style::default().fg(theme.green).bg(row_bg),
+                            hl_style,
+                        ));
+                        spans.push(Span::styled(" ", base_style));
+                        spans.push(Span::styled(
+                            auth_badge,
+                            Style::default().fg(theme.magenta).bg(pill_bg),
+                        ));
+
+                        if let Some(jump) = v.node.jump.as_deref().filter(|s| !s.is_empty()) {
+                            spans.push(Span::styled(
+                                format!(" ↦ {jump}"),
+                                Style::default().fg(theme.yellow).bg(row_bg),
+                            ));
+                        }
+                        for tag in v
+                            .node
+                            .tags
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                        {
+                            spans.push(Span::styled(" ", base_style));
+                            spans.push(Span::styled(
+                                format!(" #{tag} "),
+                                Style::default().fg(theme.cyan).bg(pill_bg),
+                            ));
+                        }
+                    }
+
+                    ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
+                }
+            }
         })
         .collect();
 
     frame.render_widget(List::new(items).style(Style::default().bg(theme.bg)), inner);
 
-    if ctx.visible.len() > list_height {
-        let mut sb_state = ScrollbarState::new(ctx.visible.len()).position(ctx.selected_idx);
+    if ctx.tree_rows.len() > list_height {
+        let mut sb_state = ScrollbarState::new(ctx.tree_rows.len()).position(ctx.selected_idx);
         frame.render_stateful_widget(
             Scrollbar::new(ScrollbarOrientation::VerticalRight)
                 .thumb_style(Style::default().fg(theme.accent))
@@ -685,6 +805,304 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme
             inner,
             &mut sb_state,
         );
+    }
+}
+
+fn render_inspector(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let sidebar_hint = if ctx.sidebar_visible {
+        " \\ 隐藏侧边栏 "
+    } else {
+        " \\ 显示侧边栏 "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.border).bg(theme.surface))
+        .style(Style::default().bg(theme.surface))
+        .title(Span::styled(
+            " 会话详情与拓扑 ",
+            Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(Line::from(vec![Span::styled(
+            sidebar_hint,
+            Style::default().fg(theme.muted),
+        )]));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    match ctx.tree_rows.get(ctx.selected_idx) {
+        Some(TreeRow::GroupHeader {
+            group,
+            total,
+            up_count,
+            collapsed,
+        }) => {
+            let grp_color = group_badge_color(group, theme);
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::styled(" 分组名称: ", Style::default().fg(theme.muted)),
+                    Span::styled(
+                        group.clone(),
+                        Style::default().fg(grp_color).add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::from(vec![
+                    Span::styled(" 节点统计: ", Style::default().fg(theme.muted)),
+                    Span::styled(
+                        format!("{total} 个节点  "),
+                        Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("● {up_count} 在线  "),
+                        Style::default().fg(theme.green),
+                    ),
+                    Span::styled(
+                        format!("● {} 离线/待测", total.saturating_sub(*up_count)),
+                        Style::default().fg(theme.muted),
+                    ),
+                ]),
+                Line::from(vec![
+                    Span::styled(" 展开状态: ", Style::default().fg(theme.muted)),
+                    Span::styled(
+                        if *collapsed { "已折叠" } else { "已展开" },
+                        Style::default().fg(theme.yellow),
+                    ),
+                ]),
+                Line::from(""),
+                Line::from(Span::styled(
+                    " 组内节点一览",
+                    Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
+                )),
+            ];
+
+            for (idx, v) in ctx
+                .visible
+                .iter()
+                .filter(|v| &v.node.group == group)
+                .enumerate()
+            {
+                let status = ctx
+                    .statuses
+                    .get(&v.original_id)
+                    .copied()
+                    .unwrap_or(ProbeStatus::Checking);
+                let (dot, dot_color) = status_symbol_and_color(status, theme);
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("  {:2}. ", idx + 1),
+                        Style::default().fg(theme.muted),
+                    ),
+                    Span::styled(format!("{dot} "), Style::default().fg(dot_color)),
+                    Span::styled(
+                        pad_to_display_width(&v.node.name, 20),
+                        Style::default()
+                            .fg(theme.white)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(" {}@{}:{}", v.node.user, v.node.host, v.node.port),
+                        Style::default().fg(theme.green),
+                    ),
+                ]));
+            }
+
+            lines.push(Line::from(""));
+            let mut hints = keycap_spans("Enter/Space", "折叠/展开", theme);
+            hints.extend(keycap_spans("→", "进入组内", theme));
+            hints.extend(keycap_spans("a", "新增节点", theme));
+            lines.push(Line::from(hints));
+
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .style(Style::default().bg(theme.surface))
+                    .wrap(Wrap { trim: false }),
+                inner,
+            );
+        }
+        Some(TreeRow::Node { visible: v, .. }) => {
+            let n = &v.node;
+            let status = ctx
+                .statuses
+                .get(&v.original_id)
+                .copied()
+                .unwrap_or(ProbeStatus::Checking);
+            let (status_dot, status_color) = status_symbol_and_color(status, theme);
+            let status_text = match status {
+                ProbeStatus::Up => "在线 (Up)",
+                ProbeStatus::Down => "不可达 (Down)",
+                ProbeStatus::Checking => "探测中...",
+                ProbeStatus::Disabled => "已禁用探活",
+            };
+            let probe_target = resolve_probe_target(ctx.cfg, n);
+            let probe_desc = if probe_target.enabled {
+                format!(
+                    "{status_dot} {status_text}  ({}:{})",
+                    probe_target.key.0, probe_target.key.1
+                )
+            } else {
+                format!("{status_dot} {status_text}")
+            };
+
+            let mut lines = vec![
+                kv_line(
+                    "节点",
+                    &format!("{}  (#{})", n.name, v.original_id),
+                    theme.bold,
+                    theme,
+                ),
+                kv_line("分组", &n.group, group_badge_color(&n.group, theme), theme),
+                kv_line(
+                    "连接地址",
+                    &format!("{}@{}:{}", n.user, n.host, n.port),
+                    theme.green,
+                    theme,
+                ),
+                kv_line("探活状态", &probe_desc, status_color, theme),
+                kv_line(
+                    "认证方式",
+                    match n.auth_type {
+                        crate::config::model::AuthType::Key => "SSH 私钥 (key)",
+                        crate::config::model::AuthType::Pass => "密码 / 交互 (pass)",
+                    },
+                    theme.magenta,
+                    theme,
+                ),
+                kv_line(
+                    "私钥路径",
+                    if n.keypath.is_empty() {
+                        "-"
+                    } else {
+                        &n.keypath
+                    },
+                    theme.white,
+                    theme,
+                ),
+                kv_line(
+                    "标签",
+                    if n.tags.is_empty() { "-" } else { &n.tags },
+                    theme.cyan,
+                    theme,
+                ),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "连接链路拓扑",
+                    Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
+                )),
+            ];
+
+            match resolve_jump_chain(ctx.cfg, n) {
+                Ok(hops) if hops.is_empty() => {
+                    lines.push(Line::from(vec![
+                        Span::styled("  本机 ", Style::default().fg(theme.muted)),
+                        Span::styled("───▶ ", Style::default().fg(theme.accent)),
+                        Span::styled(
+                            format!("{} ({}:{})", n.name, n.host, n.port),
+                            Style::default()
+                                .fg(theme.green)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled("  [直连]", Style::default().fg(theme.muted)),
+                    ]));
+                }
+                Ok(hops) => {
+                    let mut chain_spans =
+                        vec![Span::styled("  本机", Style::default().fg(theme.muted))];
+                    for hop in &hops {
+                        chain_spans.push(Span::styled(" ──▶ ", Style::default().fg(theme.yellow)));
+                        let label = hop
+                            .node_name
+                            .as_deref()
+                            .map(|name| format!("{name}({}:{})", hop.host, hop.port))
+                            .unwrap_or_else(|| format!("{}@{}:{}", hop.user, hop.host, hop.port));
+                        chain_spans.push(Span::styled(
+                            label,
+                            Style::default()
+                                .fg(theme.yellow)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                    chain_spans.push(Span::styled(" ──▶ ", Style::default().fg(theme.accent)));
+                    chain_spans.push(Span::styled(
+                        format!("{} ({}:{})", n.name, n.host, n.port),
+                        Style::default()
+                            .fg(theme.green)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::from(chain_spans));
+                }
+                Err(err) => {
+                    lines.push(Line::from(Span::styled(
+                        format!("  ⚠ 跳板配置异常: {err}"),
+                        Style::default().fg(theme.red),
+                    )));
+                }
+            }
+
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "最近连接记录",
+                Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
+            )));
+            let node_history: Vec<&HistoryEntry> = ctx
+                .history
+                .iter()
+                .filter(|h| h.name == n.name || h.host == n.host)
+                .take(4)
+                .collect();
+            if node_history.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "  暂无该节点的历史连接记录",
+                    Style::default().fg(theme.muted),
+                )));
+            } else {
+                for h in node_history {
+                    lines.push(Line::from(vec![
+                        Span::styled("  • ", Style::default().fg(theme.accent)),
+                        Span::styled(
+                            pad_to_display_width(&h.name, 18),
+                            Style::default().fg(theme.white),
+                        ),
+                        Span::styled(format!(" {}  ", h.host), Style::default().fg(theme.green)),
+                        Span::styled(
+                            format_relative_time(h.ts, ctx.now_ts),
+                            Style::default().fg(theme.muted),
+                        ),
+                    ]));
+                }
+            }
+
+            lines.push(Line::from(""));
+            let mut action_hints = keycap_spans("Enter", "SSH 连接", theme);
+            action_hints.extend(keycap_spans("e", "编辑", theme));
+            action_hints.extend(keycap_spans("c", "克隆", theme));
+            action_hints.extend(keycap_spans("d", "删除", theme));
+            lines.push(Line::from(action_hints));
+
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .style(Style::default().bg(theme.surface))
+                    .wrap(Wrap { trim: false }),
+                inner,
+            );
+        }
+        None => {
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  暂无可预览节点 — 按 'a' 新增节点，或按 ESC 重置过滤条件",
+                    Style::default().fg(theme.yellow),
+                )),
+            ];
+            frame.render_widget(
+                Paragraph::new(lines).style(Style::default().bg(theme.surface)),
+                inner,
+            );
+        }
     }
 }
 
@@ -696,10 +1114,21 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         .style(Style::default().bg(theme.surface));
     let inner = block.inner(area);
 
-    let (selected_dot, dot_color, selected_info) = ctx
-        .visible
-        .get(ctx.selected_idx)
-        .map(|v| {
+    let (selected_dot, dot_color, selected_info) = match ctx.tree_rows.get(ctx.selected_idx) {
+        Some(TreeRow::GroupHeader {
+            group,
+            total,
+            up_count,
+            collapsed,
+        }) => {
+            let icon = if *collapsed { "▸" } else { "▾" };
+            (
+                icon,
+                group_badge_color(group, theme),
+                format!("分组 {group} ({up_count}/{total} 在线)"),
+            )
+        }
+        Some(TreeRow::Node { visible: v, .. }) => {
             let status = ctx
                 .statuses
                 .get(&v.original_id)
@@ -721,8 +1150,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                     v.node.group, v.node.name, v.node.host, v.node.port
                 ),
             )
-        })
-        .unwrap_or(("○", theme.muted, "无选中节点".to_string()));
+        }
+        None => ("○", theme.muted, "无选中节点".to_string()),
+    };
 
     let mut spans = vec![
         Span::styled(format!(" {selected_dot} "), Style::default().fg(dot_color)),
@@ -827,7 +1257,7 @@ fn render_preview_modal(
     let popup = centered_rect_bounded(68, 65, 54, 84, 16, 22, area);
     frame.render_widget(Clear, popup);
 
-    let Some(v) = ctx.visible.get(ctx.selected_idx) else {
+    let Some(v) = visible_node_at_row(ctx.tree_rows, ctx.selected_idx) else {
         return;
     };
     let n = &v.node;
@@ -970,6 +1400,13 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         help_row(
             "Tab / [ ]",
             "切换分组过滤",
+            "←→ / Space",
+            "折叠/展开分组",
+            theme,
+        ),
+        help_row(
+            "\\ / Ctrl+B",
+            "显隐侧边栏",
             "ESC / Ctrl+C",
             "退出删除/清过滤",
             theme,
