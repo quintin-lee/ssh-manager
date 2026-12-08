@@ -8,12 +8,11 @@
 # Key functions:
 #   _render_list        — draw scrollable node table with column headers
 #   _preview_node       — show selected node details in preview pane
-#   _add_node_form      — multi-field form for creating a node
-#   _edit_node_form     — multi-field form for modifying a node
 #   _init_ping_checks   — batch async ping spawning (runs in background)
+#   _poll_ping_results  — poll & reap finished ping jobs
+#   _interactive_list   — main event loop
 #
-# States: LIST (browse), PREVIEW (node details), ADD_FORM, EDIT_FORM,
-#         CONFIRM_DELETE, EXPORT, IMPORT
+# States: LIST (browse), PREVIEW (node details), THEME_PICKER, HELP
 # ============================================================================
 # Base colors
 RED=$'\033[31m'
@@ -482,39 +481,145 @@ if printf '中' | wc -L &>/dev/null; then
     _HAS_WC_L=1
 fi
 
-# Compute terminal display width (handles ANSI escapes and East Asian wide chars).
-_display_width() {
+# Strip ANSI SGR sequences into _STRIP_OUT without spawning sed.
+_strip_ansi_var() {
+    local s="$1" out="" rest=""
+    local esc=$'\033'
+    while [[ "$s" == *"${esc}["* ]]; do
+        out+="${s%%"${esc}["*}"
+        rest="${s#*"${esc}["}"
+        if [[ "$rest" != *m* ]]; then
+            s="${esc}[${rest}"
+            break
+        fi
+        s="${rest#*m}"
+    done
+    _STRIP_OUT="${out}${s}"
+}
+
+# Compute visual display width into _DW_OUT (zero-fork fast path for pure ASCII).
+_display_width_var() {
     local stripped="$1"
-    if [[ $_HAS_WC_L -eq 1 ]]; then
-        printf '%s' "$stripped" | wc -L
+    if [[ -z "$stripped" ]]; then
+        _DW_OUT=0
         return 0
     fi
-    local chars=${#stripped}
-    local bytes
-    bytes=$(LC_ALL=C; printf '%s' "$stripped" | wc -c | tr -d '[:space:]')
-    echo $((chars + (bytes - chars) / 2))
+    local had_lc=0 old_lc=""
+    if [[ -n "${LC_ALL+x}" ]]; then
+        had_lc=1
+        old_lc="$LC_ALL"
+    fi
+    LC_ALL=C
+    local byte_len=${#stripped}
+    if [[ $had_lc -eq 1 ]]; then
+        LC_ALL="$old_lc"
+    else
+        unset LC_ALL
+    fi
+    local char_len=${#stripped}
+    if (( byte_len == char_len )); then
+        _DW_OUT=$char_len
+        return 0
+    fi
+    if [[ $_HAS_WC_L -eq 1 ]]; then
+        _DW_OUT=$(printf '%s' "$stripped" | wc -L)
+    else
+        _DW_OUT=$((char_len + (byte_len - char_len) / 2))
+    fi
+}
+
+# Compute terminal display width (handles ANSI escapes and East Asian wide chars).
+_display_width() {
+    _display_width_var "$1"
+    printf '%s\n' "$_DW_OUT"
+}
+
+# Truncate a plain string to fit max visual width into _TRUNC_OUT.
+_truncate_plain_var() {
+    local str="$1" max_w="$2"
+    if (( max_w <= 0 )); then
+        _TRUNC_OUT=""
+        return 0
+    fi
+    _display_width_var "$str"
+    if (( _DW_OUT <= max_w )); then
+        _TRUNC_OUT="$str"
+        return 0
+    fi
+    if (( max_w == 1 )); then
+        _TRUNC_OUT="…"
+        return 0
+    fi
+    local target=$((max_w - 1))
+    local out="$str"
+    while [[ -n "$out" ]]; do
+        out="${out%?}"
+        _display_width_var "$out"
+        if (( _DW_OUT <= target )); then
+            _TRUNC_OUT="${out}…"
+            return 0
+        fi
+    done
+    _TRUNC_OUT="…"
+}
+
+# Case-insensitive substring highlight into _HL_OUT preserving original casing.
+_highlight_match_var() {
+    local str="$1" key="$2"
+    if [[ -z "$key" || "$key" == \#* ]]; then
+        _HL_OUT="$str"
+        return 0
+    fi
+    local str_lc="${str,,}"
+    if [[ "$str_lc" != *"$key"* ]]; then
+        _HL_OUT="$str"
+        return 0
+    fi
+    local prefix_lc="${str_lc%%"$key"*}"
+    local offset=${#prefix_lc}
+    local klen=${#key}
+    _HL_OUT="${str:0:offset}"$'\033[7m'"${str:offset:klen}"$'\033[0m'"${str:offset+klen}"
+}
+
+# Right-pad a string into _PAD_OUT (zero-fork for ASCII strings).
+_pad_right_var() {
+    local str="$1" width="$2"
+    _strip_ansi_var "$str"
+    _display_width_var "$_STRIP_OUT"
+    local pad=$((width - _DW_OUT))
+    [[ $pad -lt 0 ]] && pad=0
+    printf -v _PAD_OUT '%s%*s' "$str" "$pad" ""
 }
 
 # Right-pad a string to a fixed visual width, ignoring ANSI escape codes.
 _pad_right() {
-    local str="$1"
-    local width="$2"
-    local stripped
-    stripped=$(printf '%s' "$str" | sed 's/\x1b\[[0-9;]*m//g')
-    local disp_w
-    disp_w=$(_display_width "$stripped")
-    local pad=$((width - disp_w))
-    [[ $pad -lt 0 ]] && pad=0
-    printf '%s%*s' "$str" "$pad" ""
+    _pad_right_var "$1" "$2"
+    printf '%s' "$_PAD_OUT"
 }
 
 _render_list() {
     local selected_idx="$1"
     local filter_key="${2,,}"
     local highlight="${3:-0}"
-    local term_h visible_h
+    local term_h term_w visible_h
     term_h=$(tput lines 2>/dev/null || echo 24)
+    term_w=$(_term_width)
+    [[ "$term_h" =~ ^[0-9]+$ ]] || term_h=24
+    [[ "$term_w" =~ ^[0-9]+$ ]] || term_w=80
     visible_h=$((term_h - 4))
+    (( visible_h < 3 )) && visible_h=3
+
+    local col_group=12 col_name=14 col_hp=26
+    if (( term_w < 74 )); then
+        local avail=$((term_w - 18))
+        (( avail < 18 )) && avail=18
+        col_group=$((avail * 22 / 100))
+        col_name=$((avail * 28 / 100))
+        col_hp=$((avail - col_group - col_name))
+        (( col_group < 5 )) && col_group=5
+        (( col_name < 6 )) && col_name=6
+        (( col_hp < 7 )) && col_hp=7
+    fi
 
     local current_mtime
     current_mtime=$(stat -c %Y "$_SSHM_CONF" 2>/dev/null || stat -f %m "$_SSHM_CONF" 2>/dev/null || echo 0)
@@ -534,7 +639,7 @@ _render_list() {
                 status)
                     local ranked_lines=() rhost rstat rrank
                     for node in "${NODES_ARRAY[@]}"; do
-                        rhost=$(echo "$node" | cut -d'|' -f4)
+                        IFS='|' read -r _ _ _ rhost _ _ _ <<<"$node"
                         rstat="${_SSHM_PING_STATUS[$rhost]:-checking}"
                         case "$rstat" in
                             up)   rrank=0 ;;
@@ -587,10 +692,10 @@ _render_list() {
         _NEW_LINES+=(" ${DIM}sshm v${VERSION} | 按 ${BOLD}h${RESET}${DIM} 查看帮助 | ${BOLD}q${RESET}${DIM} 退出${RESET}")
     else
         local hdr_id hdr_group hdr_name hdr_hp
-        hdr_id=$(_pad_right "#" 2)
-        hdr_group=$(_pad_right "Group" 12)
-        hdr_name=$(_pad_right "Name" 14)
-        hdr_hp=$(_pad_right "Host:Port" 26)
+        _pad_right_var "#" 2; hdr_id="$_PAD_OUT"
+        _pad_right_var "Group" "$col_group"; hdr_group="$_PAD_OUT"
+        _pad_right_var "Name" "$col_name"; hdr_name="$_PAD_OUT"
+        _pad_right_var "Host:Port" "$col_hp"; hdr_hp="$_PAD_OUT"
         _NEW_LINES+=("${DIM}   ${hdr_id}   ● ${hdr_group} ${hdr_name} ${hdr_hp}${RESET}")
         local display_id=1 idx=0 row=0
         for node in "${disp_nodes[@]}"; do
@@ -607,8 +712,8 @@ _render_list() {
                 prefix="${BOLD}${RED}▶${RESET}"
                 cursor="${BOLD}${RED}▸${RESET}"
             fi
-            local auth_icon
-            auth_icon=$(_auth_icon "$type")
+            local auth_icon="🔒"
+            [[ "$type" == "key" ]] && auth_icon="🔑"
             # Ping status indicator (pure array lookup — pings initialized in batch via _init_ping_checks)
             local ping_status ping_indicator
             ping_status="${_SSHM_PING_STATUS[$host]:-checking}"
@@ -618,20 +723,20 @@ _render_list() {
                 *)    ping_indicator="${YELLOW}◐${RESET}" ;;  # checking
             esac
             local id_str
-            id_str=$(printf "%2d" $display_id)
-            local group_display="$group"
-            [[ -z "$group_display" ]] && group_display="Default"
-            local name_display="$name"
-            if [[ -n "$filter_key" && "$filter_key" != \#* ]]; then
-                local hl_name="${name//${filter_key}/$'\033'[7m${filter_key}$'\033'[0m}"
-                [[ "$hl_name" != "$name" ]] && name_display="$hl_name"
-            fi
+            printf -v id_str "%2d" "$display_id"
+            local group_display="${group:-Default}"
+            _truncate_plain_var "$group_display" "$col_group"; group_display="$_TRUNC_OUT"
+            local name_plain name_display
+            _truncate_plain_var "$name" "$col_name"; name_plain="$_TRUNC_OUT"
+            _highlight_match_var "$name_plain" "$filter_key"; name_display="$_HL_OUT"
+            local hp_display
+            _truncate_plain_var "${host}:${port}" "$col_hp"; hp_display="$_TRUNC_OUT"
             local tag_display=""
             [[ -n "${tags:-}" ]] && tag_display=" ${CYAN}#${tags//,/ #}${RESET}"
             local pad_group pad_name pad_hp
-            pad_group=$(_pad_right "$group_display" 12)
-            pad_name=$(_pad_right "$name_display" 14)
-            pad_hp=$(_pad_right "${host}:${port}" 26)
+            _pad_right_var "$group_display" "$col_group"; pad_group="$_PAD_OUT"
+            _pad_right_var "$name_display" "$col_name"; pad_name="$_PAD_OUT"
+            _pad_right_var "$hp_display" "$col_hp"; pad_hp="$_PAD_OUT"
             _NEW_LINES+=(" ${prefix} ${YELLOW}${id_str}${RESET} ${cursor} ${DIM}●${RESET} ${pad_group} ${pad_name} ${pad_hp} ${ping_indicator} ${auth_icon}${tag_display}")
             ((display_id++)); ((idx++)); ((row++))
         done
@@ -644,7 +749,8 @@ _render_list() {
         [[ "$highlight" -eq 2 ]] && mode_hint="${BOLD}${RED}[删除模式]${RESET} "
         local sel_info=""
         if [[ $total -gt 0 && $selected_idx -lt $total ]]; then
-            local sn sh; sn=$(echo "${disp_nodes[$selected_idx]}" | cut -d'|' -f2); sh=$(echo "${disp_nodes[$selected_idx]}" | cut -d'|' -f4)
+            local sn sh
+            IFS='|' read -r _ sn _ sh _ _ _ <<<"${disp_nodes[$selected_idx]}"
             sel_info="${BOLD}${BLUE}${sn}${RESET}@${GREEN}${sh}${RESET} "
         fi
         _NEW_LINES+=(" ${mode_hint}${total}个节点 ${sel_info}${DIM}| 1-9直连 Enter连接 e编辑 p预览 s排序 r历史 u撤销 d删除 x导出 i导入 t主题 h帮助 q退出${RESET}")
@@ -709,6 +815,34 @@ _preview_node() {
     esac
 }
 
+_tui_connect_node() {
+    local target_node="$1"
+    local node_id node_name node_host
+    IFS='|' read -r node_id node_name _ node_host _ _ _ <<<"$target_node"
+    _record_connection "$node_name" "$node_host"
+    printf '\033[H\033[J'
+    _echo "\n  ${BLUE}╔══════════════════════════════════════════════════════╗${RESET}"
+    _echo "  ${BLUE}║${RESET}  ${YELLOW}${BOLD}连接中:${RESET} ${node_name}"
+    _echo "  ${BLUE}║${RESET}  ${GREEN}${node_host}${RESET}"
+    _echo "  ${BLUE}╚══════════════════════════════════════════════════════╝${RESET}"
+    echo ""
+    ssh_connect "$node_id"
+    local conn_status=$?
+    if [[ $conn_status -ne 0 ]]; then
+        case $conn_status in
+            1) _echo "${RED}连接超时${RESET}" ;;
+            2) _echo "${RED}认证失败${RESET}" ;;
+            3) _echo "${RED}连接被拒绝${RESET}" ;;
+            4) _echo "${RED}主机不可达${RESET}" ;;
+            5) _echo "${RED}主机密钥验证失败${RESET}" ;;
+            6) _echo "${RED}无法解析主机名${RESET}" ;;
+            *) _echo "${RED}连接异常退出 ($conn_status)${RESET}" ;;
+        esac
+        sleep 1.5
+    fi
+    _SSHM_LAST_RENDERED=()
+}
+
 _interactive_list() {
     local filter_key=""
     local selected_idx=0
@@ -716,13 +850,24 @@ _interactive_list() {
     _SSHM_RENDERED_NODES=()
     _SSHM_SORT_MODE="group"
     _SSHM_SCROLL_OFFSET=0
+    _SSHM_RESIZED=0
 
-    trap 'filter_key=""; selected_idx=0' SIGINT
+    trap 'filter_key=""; selected_idx=0; _SSHM_SCROLL_OFFSET=0' SIGINT
+    trap '_SSHM_RESIZED=1' SIGWINCH
     trap '_cleanup_ping_jobs' EXIT
 
+    local need_render=1
     while true; do
         _poll_ping_results
-        _render_list "$selected_idx" "$filter_key" "$([[ "$mode" == "delete" ]] && echo 2 || echo 1)"
+        if [[ $_SSHM_RESIZED -eq 1 ]]; then
+            _SSHM_LAST_RENDERED=()
+            _SSHM_RESIZED=0
+            need_render=1
+        fi
+        if [[ $need_render -eq 1 || ${_SSHM_PING_CHANGED:-0} -eq 1 || ${_SSHM_SORT_DIRTY:-0} -eq 1 ]]; then
+            _render_list "$selected_idx" "$filter_key" "$([[ "$mode" == "delete" ]] && echo 2 || echo 1)"
+            need_render=0
+        fi
 
         local has_pending_ping=0 p_pid
         for p_pid in "${_SSHM_PING_PID[@]}"; do
@@ -739,6 +884,7 @@ _interactive_list() {
             key=$(_read_key)
         fi
         [[ "$key" == "TIMEOUT" ]] && continue
+        need_render=1
 
         case "$key" in
         UP)
@@ -752,7 +898,7 @@ _interactive_list() {
             if [[ $selected_idx -ge 0 && $selected_idx -lt ${#_SSHM_RENDERED_NODES[@]} ]]; then
                 local target_node="${_SSHM_RENDERED_NODES[$selected_idx]}"
                 local original_id
-                original_id=$(echo "$target_node" | cut -d'|' -f1)
+                IFS='|' read -r original_id _ _ _ _ _ _ <<<"$target_node"
                 if [[ "$mode" == "delete" ]]; then
                     _echo "\n"
                     perform_delete "$original_id"
@@ -760,31 +906,7 @@ _interactive_list() {
                     selected_idx=0
                     _SSHM_LAST_RENDERED=()
                 else
-                    local conn_name conn_host
-                    conn_name=$(echo "$target_node" | cut -d'|' -f2)
-                    conn_host=$(echo "$target_node" | cut -d'|' -f4)
-                    _record_connection "$conn_name" "$conn_host"
-                    printf '\033[H\033[J'
-                    _echo "\n  ${BLUE}╔══════════════════════════════════════════════════════╗${RESET}"
-                    _echo "  ${BLUE}║${RESET}  ${YELLOW}${BOLD}连接中:${RESET} ${conn_name}"
-                    _echo "  ${BLUE}║${RESET}  ${GREEN}${conn_host}${RESET}"
-                    _echo "  ${BLUE}╚══════════════════════════════════════════════════════╝${RESET}"
-                    echo ""
-                    ssh_connect "$original_id"
-                    local conn_status=$?
-                    if [[ $conn_status -ne 0 ]]; then
-                        case $conn_status in
-                            1) _echo "${RED}连接超时${RESET}" ;;
-                            2) _echo "${RED}认证失败${RESET}" ;;
-                            3) _echo "${RED}连接被拒绝${RESET}" ;;
-                            4) _echo "${RED}主机不可达${RESET}" ;;
-                            5) _echo "${RED}主机密钥验证失败${RESET}" ;;
-                            6) _echo "${RED}无法解析主机名${RESET}" ;;
-                            *) _echo "${RED}连接异常退出 ($conn_status)${RESET}" ;;
-                        esac
-                        sleep 1.5
-                    fi
-                    _SSHM_LAST_RENDERED=()
+                    _tui_connect_node "$target_node"
                 fi
             fi
             ;;
@@ -886,29 +1008,7 @@ _interactive_list() {
             else
                 local num_idx=$((key - 1))
                 if [[ $num_idx -lt ${#_SSHM_RENDERED_NODES[@]} ]]; then
-                    local tn node_id node_name node_host
-                    tn="${_SSHM_RENDERED_NODES[$num_idx]}"
-                    node_id=$(echo "$tn" | cut -d'|' -f1)
-                    node_name=$(echo "$tn" | cut -d'|' -f2)
-                    node_host=$(echo "$tn" | cut -d'|' -f4)
-                    _record_connection "$node_name" "$node_host"
-                    printf '\033[H\033[J'
-                    _echo "\n  ${BLUE}>>> ${YELLOW}${node_name}${RESET} @ ${GREEN}${node_host}${RESET}\n"
-                    ssh_connect "$node_id"
-                    local cs=$?
-                    if [[ $cs -ne 0 ]]; then
-                        case $cs in
-                            1) _echo "${RED}连接超时${RESET}" ;;
-                            2) _echo "${RED}认证失败${RESET}" ;;
-                            3) _echo "${RED}连接被拒绝${RESET}" ;;
-                            4) _echo "${RED}主机不可达${RESET}" ;;
-                            5) _echo "${RED}主机密钥验证失败${RESET}" ;;
-                            6) _echo "${RED}无法解析主机名${RESET}" ;;
-                            *) _echo "${RED}连接异常退出 ($cs)${RESET}" ;;
-                        esac
-                        sleep 1.5
-                    fi
-                    _SSHM_LAST_RENDERED=()
+                    _tui_connect_node "${_SSHM_RENDERED_NODES[$num_idx]}"
                 fi
             fi
             ;;

@@ -6,12 +6,12 @@
 #
 # Key functions:
 #   _term_width              — get terminal width (cols)
-#   _pad_right <str> <len>   — right-pad string to byte length
-#   _pad_center <str> <len>  — center-pad string
-#   _record_connection       — log connection to history file
-#   _sshm_history_menu       — render connection history picker
+#   _record_connection       — log connection to history file (deduplicated)
+#   _get_recent              — read recent connection history (Linux/macOS)
+#   _ping_check              — single-host ICMP check
+#   _json_escape             — escape string for JSON output
 #
-# History file: ~/.cache/ssh-manager-history (last 100 entries)
+# History file: ~/.cache/ssh-manager-history (last 20 unique entries)
 # ============================================================================
 
 _term_width() {
@@ -23,17 +23,28 @@ _SSHM_HISTORY_FILE="${HOME}/.cache/ssh-manager-history"
 _record_connection() {
     local name="$1" host="$2"
     mkdir -p "$(dirname "$_SSHM_HISTORY_FILE")" 2>/dev/null
-    local entry
+    local entry tmp_file
     entry="${name}|${host}|$(date +%s)"
-    grep -vFx "$entry" "$_SSHM_HISTORY_FILE" 2>/dev/null > "${_SSHM_HISTORY_FILE}.tmp" || true
-    echo "$entry" >> "${_SSHM_HISTORY_FILE}.tmp"
-    tail -20 "${_SSHM_HISTORY_FILE}.tmp" > "$_SSHM_HISTORY_FILE"
-    rm -f "${_SSHM_HISTORY_FILE}.tmp"
+    tmp_file="${_SSHM_HISTORY_FILE}.tmp.$$"
+    if [[ -f "$_SSHM_HISTORY_FILE" ]]; then
+        awk -F'|' -v n="$name" -v h="$host" '!($1 == n && $2 == h)' "$_SSHM_HISTORY_FILE" 2>/dev/null > "$tmp_file" || true
+    else
+        : > "$tmp_file"
+    fi
+    printf '%s\n' "$entry" >> "$tmp_file"
+    tail -20 "$tmp_file" > "${_SSHM_HISTORY_FILE}.new.$$" && mv -f "${_SSHM_HISTORY_FILE}.new.$$" "$_SSHM_HISTORY_FILE"
+    rm -f "$tmp_file"
 }
 
 _get_recent() {
     if [[ -f "$_SSHM_HISTORY_FILE" ]]; then
-        tac "$_SSHM_HISTORY_FILE" 2>/dev/null | head -10
+        if command -v tac &>/dev/null; then
+            tac "$_SSHM_HISTORY_FILE" 2>/dev/null | head -10
+        elif tail -r "$_SSHM_HISTORY_FILE" &>/dev/null; then
+            tail -r "$_SSHM_HISTORY_FILE" 2>/dev/null | head -10
+        else
+            awk '{lines[NR]=$0} END{for(i=NR;i>=1;i--) print lines[i]}' "$_SSHM_HISTORY_FILE" | head -10
+        fi
     fi
 }
 

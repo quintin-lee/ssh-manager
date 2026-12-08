@@ -26,7 +26,24 @@ _SSHM_CONF_ARG="${_SSHM_CONF_ARG:-}"
 
 _backup_config() {
     if [[ -f "$_SSHM_CONF" ]]; then
-        cp "$_SSHM_CONF" "${_SSHM_CONF}.bak.$(date +%s)" 2>/dev/null || true
+        local bak_ts bak_file
+        bak_ts=$(date +%s)
+        bak_file="${_SSHM_CONF}.bak.${bak_ts}"
+        if cp "$_SSHM_CONF" "$bak_file" 2>/dev/null; then
+            chmod 600 "$bak_file" 2>/dev/null || true
+        fi
+        # Keep only the 5 most recent backups to avoid unbounded accumulation
+        local -a baks=()
+        local f
+        for f in "${_SSHM_CONF}.bak."*; do
+            [[ -f "$f" ]] && baks+=("$f")
+        done
+        if (( ${#baks[@]} > 5 )); then
+            local old_bak
+            while IFS= read -r old_bak; do
+                [[ -n "$old_bak" ]] && rm -f "$old_bak" 2>/dev/null || true
+            done < <(printf '%s\n' "${baks[@]}" | sort -r | tail -n +6)
+        fi
     fi
 }
 
@@ -156,7 +173,7 @@ _setup_config_permissions() {
 
 _check_dependencies() {
     local missing_tools=()
-    for tool in expect sed awk ping base64; do
+    for tool in ssh expect sed awk ping base64; do
         command -v "$tool" &>/dev/null || missing_tools+=("$tool")
     done
     if [[ ${#missing_tools[@]} -gt 0 ]]; then
