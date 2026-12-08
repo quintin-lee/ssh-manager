@@ -1,5 +1,6 @@
 pub mod model;
 pub mod secret;
+pub mod writer;
 
 use crate::error::AppError;
 use std::fs;
