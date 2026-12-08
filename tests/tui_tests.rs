@@ -163,6 +163,23 @@ fn test_tui_suspend_sequence_restores_cursor_visibility() {
     );
 }
 
+fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
+    let mut rendered = String::new();
+    let mut skip_next = false;
+    for cell in buf.content() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let sym = cell.symbol();
+        rendered.push_str(sym);
+        if unicode_width::UnicodeWidthStr::width(sym) >= 2 {
+            skip_next = true;
+        }
+    }
+    rendered
+}
+
 #[test]
 fn test_ratatui_test_backend_renders_cards_preview_and_help() {
     let nodes = vec![
@@ -205,20 +222,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             },
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
-        let buf = terminal.backend().buffer();
-        let mut rendered = String::new();
-        let mut skip_next = false;
-        for cell in buf.content() {
-            if skip_next {
-                skip_next = false;
-                continue;
-            }
-            let sym = cell.symbol();
-            rendered.push_str(sym);
-            if unicode_width::UnicodeWidthStr::width(sym) >= 2 {
-                skip_next = true;
-            }
-        }
+        let rendered = buffer_text(terminal.backend().buffer());
         match view {
             AppView::List => {
                 assert!(rendered.contains("生产应用"));
@@ -235,4 +239,74 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn test_ratatui_theme_picker_form_and_full_row_highlight() {
+    let nodes = vec![
+        mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
+        mk_node("生产应用", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
+    ];
+    let mut statuses = HashMap::new();
+    statuses.insert(1usize, ProbeStatus::Up);
+    statuses.insert(2usize, ProbeStatus::Down);
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
+    let theme = ThemePalette::by_name("catppuccin").unwrap();
+
+    // Verify full-width row highlight extends to the trailing empty area of the selected row.
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let list_ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        selected_idx: 1,
+        scroll_offset: 0,
+        filter_key: "",
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        status_message: None,
+        total_nodes: nodes.len(),
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &ConfigFile {
+            nodes: nodes.clone(),
+        },
+    };
+    terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
+    let buf = terminal.backend().buffer();
+    // List starts at y=3 (header 0..3), inner starts at y=4, selected_idx=1 is at y=5.
+    let trailing_cell = buf.cell((95, 5)).unwrap();
+    assert_eq!(trailing_cell.bg, theme.sel_bg);
+
+    // Verify ThemePicker renders color swatches and theme labels.
+    let theme_ctx = RenderContext {
+        view: AppView::ThemePicker,
+        theme_cursor: 9,
+        ..list_ctx
+    };
+    terminal.draw(|f| render_app(f, &theme_ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("TokyoNight"));
+    assert!(rendered.contains("Catppuccin"));
+    assert!(rendered.contains("██"));
+
+    // Verify Form modal renders cleanly on 80x24 terminals.
+    let small_backend = TestBackend::new(80, 24);
+    let mut small_term = Terminal::new(small_backend).unwrap();
+    let form = NodeFormState::new_add();
+    let form_ctx = RenderContext {
+        view: AppView::Form,
+        form: Some(&form),
+        ..list_ctx
+    };
+    small_term.draw(|f| render_app(f, &form_ctx)).unwrap();
+    let form_text = buffer_text(small_term.backend().buffer());
+    assert!(form_text.contains("添加新节点"));
+    assert!(form_text.contains("探活"));
+    assert!(form_text.contains("Ctrl+S"));
 }
