@@ -81,13 +81,28 @@ declare -gA _SSHM_PING_TIME      # host -> epoch seconds
 declare -gA _SSHM_PING_PID       # host -> background PID
 _SSHM_PING_TTL=30                # cache TTL in seconds
 _SSHM_PING_TIMEOUT=2             # ping timeout per host
-_SSHM_PING_DIR="${TMPDIR:-/tmp}/ssh-manager-ping-$$"
-mkdir -p "$_SSHM_PING_DIR" 2>/dev/null || true
+_SSHM_PING_DIR=""                # lazily initialized temp dir
+_SSHM_CONF_DIRTY=0
+_SSHM_SORT_DIRTY=0
+
+_ensure_ping_dir() {
+    if [[ -z "${_SSHM_PING_DIR:-}" || ! -d "${_SSHM_PING_DIR}" ]]; then
+        _SSHM_PING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ssh-manager-ping.XXXXXX")
+    fi
+}
+
+_ping_result_file() {
+    local host="$1"
+    local safe_host="${host//[^A-Za-z0-9._-]/_}"
+    printf '%s/%s' "$_SSHM_PING_DIR" "$safe_host"
+}
 
 # Background ping checker - writes result to temp file
 _ping_bg_check() {
     local host="$1"
-    local result_file="${_SSHM_PING_DIR}/${host//\//_}"
+    _ensure_ping_dir
+    local result_file
+    result_file=$(_ping_result_file "$host")
     _SSHM_PING_STATUS["$host"]="checking"
     _SSHM_PING_TIME["$host"]=$(date +%s)
 
@@ -112,7 +127,9 @@ _get_ping_status() {
     local host="$1"
     local now
     now=$(date +%s)
-    local result_file="${_SSHM_PING_DIR}/${host//\//_}"
+    _ensure_ping_dir
+    local result_file
+    result_file=$(_ping_result_file "$host")
 
     # Check if cached result file exists and is fresh
     if [[ -f "$result_file" ]]; then
@@ -142,10 +159,12 @@ _get_ping_status() {
 # Called once after node parsing, before rendering.
 # This decouples ping spawning from per-node render to avoid startup delay.
 _init_ping_checks() {
+    _ensure_ping_dir
     for node in "${NODES_ARRAY[@]}"; do
         local host
         host=$(echo "$node" | cut -d'|' -f4)
-        local result_file="${_SSHM_PING_DIR}/${host//\//_}"
+        local result_file
+        result_file=$(_ping_result_file "$host")
 
         # Use cached result if still fresh
         if [[ -f "$result_file" ]]; then
@@ -178,12 +197,16 @@ _poll_ping_results() {
         [[ -z "$pid" ]] && continue
         if ! kill -0 "$pid" 2>/dev/null; then
             # Process finished, read result
-            local result_file="${_SSHM_PING_DIR}/${host//\//_}"
+            local result_file
+            result_file=$(_ping_result_file "$host")
             if [[ -f "$result_file" ]]; then
                 local status
                 status=$(cat "$result_file" 2>/dev/null || echo "down")
                 _SSHM_PING_STATUS["$host"]="$status"
                 _SSHM_PING_TIME["$host"]=$(date +%s)
+                if [[ "${_SSHM_SORT_MODE:-group}" == "status" ]]; then
+                    _SSHM_SORT_DIRTY=1
+                fi
             fi
             _SSHM_PING_PID["$host"]=""
         fi
@@ -374,10 +397,18 @@ _choose_theme() {
 }
 
 _read_key() {
-    local key seq
-    IFS= read -r -s -n 1 key
+    local timeout="${1:-}"
+    local key="" seq=""
+    if [[ -n "$timeout" ]]; then
+        if ! IFS= read -r -s -n 1 -t "$timeout" key; then
+            echo "TIMEOUT"
+            return 0
+        fi
+    else
+        IFS= read -r -s -n 1 key
+    fi
     if [[ "$key" == $'\033' ]]; then
-        IFS= read -r -s -n 2 -t 0.1 seq 2>/dev/null
+        IFS= read -r -s -n 2 -t 0.1 seq 2>/dev/null || true
         case "$seq" in
             '[A') echo "UP" ;;
             '[B') echo "DOWN" ;;
@@ -399,13 +430,33 @@ _auth_label() {
     [[ "$1" == "key" ]] && echo "密钥" || echo "密码"
 }
 
+_HAS_WC_L=0
+if printf '中' | wc -L &>/dev/null; then
+    _HAS_WC_L=1
+fi
+
+# Compute terminal display width (handles ANSI escapes and East Asian wide chars).
+_display_width() {
+    local stripped="$1"
+    if [[ $_HAS_WC_L -eq 1 ]]; then
+        printf '%s' "$stripped" | wc -L
+        return 0
+    fi
+    local chars=${#stripped}
+    local bytes
+    bytes=$(LC_ALL=C; printf '%s' "$stripped" | wc -c | tr -d '[:space:]')
+    echo $((chars + (bytes - chars) / 2))
+}
+
 # Right-pad a string to a fixed visual width, ignoring ANSI escape codes.
 _pad_right() {
     local str="$1"
     local width="$2"
     local stripped
     stripped=$(printf '%s' "$str" | sed 's/\x1b\[[0-9;]*m//g')
-    local pad=$((width - ${#stripped}))
+    local disp_w
+    disp_w=$(_display_width "$stripped")
+    local pad=$((width - disp_w))
     [[ $pad -lt 0 ]] && pad=0
     printf '%s%*s' "$str" "$pad" ""
 }
@@ -420,44 +471,37 @@ _render_list() {
 
     local current_mtime
     current_mtime=$(stat -c %Y "$_SSHM_CONF" 2>/dev/null || stat -f %m "$_SSHM_CONF" 2>/dev/null || echo 0)
-    if [[ "$current_mtime" != "${_SSHM_CONF_MTIME:-0}" || "$filter_key" != "${_SSHM_LAST_FILTER:-}" ]]; then
+    if [[ "$current_mtime" != "${_SSHM_CONF_MTIME:-0}" || "$filter_key" != "${_SSHM_LAST_FILTER:-}" || "${_SSHM_CONF_DIRTY:-0}" -eq 1 || "${_SSHM_SORT_DIRTY:-0}" -eq 1 ]]; then
         get_all_nodes "$_SSHM_CONF" "$filter_key" ""
         _SSHM_CONF_MTIME="$current_mtime"
         _SSHM_LAST_FILTER="$filter_key"
+        _SSHM_CONF_DIRTY=0
+        _SSHM_SORT_DIRTY=0
         if [[ -z "$filter_key" ]]; then
             _SSHM_TOTAL_NODES=${#NODES_ARRAY[@]}
         fi
         if [[ ${#NODES_ARRAY[@]} -gt 0 ]]; then
             local sorted_output
-            local tag_filters=()
-            local name_filter="$filter_key"
-            for word in $filter_key; do
-                [[ "$word" == \#* ]] && tag_filters+=("${word#\#}") && name_filter="${name_filter//$word/}"
-            done
-            name_filter=$(echo "$name_filter" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-            if [[ ${#tag_filters[@]} -gt 0 ]]; then
-                local filtered=()
-                for node in "${NODES_ARRAY[@]}"; do
-                    local node_tags
-                    node_tags=$(echo "$node" | cut -d'|' -f7)
-                    local match=1
-                    for tf in "${tag_filters[@]}"; do
-                        [[ ",${node_tags}," != *",${tf},"* ]] && match=0 && break
+            case "${_SSHM_SORT_MODE:-group}" in
+                name)   sorted_output=$(printf "%s\n" "${NODES_ARRAY[@]}" | sort -t'|' -k2,2) ;;
+                status)
+                    local ranked_lines=() rhost rstat rrank
+                    for node in "${NODES_ARRAY[@]}"; do
+                        rhost=$(echo "$node" | cut -d'|' -f4)
+                        rstat="${_SSHM_PING_STATUS[$rhost]:-checking}"
+                        case "$rstat" in
+                            up)   rrank=0 ;;
+                            down) rrank=2 ;;
+                            *)    rrank=1 ;;
+                        esac
+                        ranked_lines+=("${rrank}|${node}")
                     done
-                    [[ $match -eq 1 ]] && filtered+=("$node")
-                done
-                NODES_ARRAY=("${filtered[@]}")
-            fi
-            if [[ ${#NODES_ARRAY[@]} -gt 0 ]]; then
-                local sorted_output
-                case "${_SSHM_SORT_MODE:-group}" in
-                    name)   sorted_output=$(printf "%s\n" "${NODES_ARRAY[@]}" | sort -t'|' -k2,2) ;;
-                    status) sorted_output=$(printf "%s\n" "${NODES_ARRAY[@]}") ;;
-                    *)      sorted_output=$(printf "%s\n" "${NODES_ARRAY[@]}" | sort -t'|' -k3,3 -k2,2) ;;
-                esac
-                NODES_ARRAY=()
-                while IFS= read -r line; do [[ -n "$line" ]] && NODES_ARRAY+=("$line"); done <<<"$sorted_output"
-            fi
+                    sorted_output=$(printf "%s\n" "${ranked_lines[@]}" | sort -t'|' -k1,1n -k3,3 | cut -d'|' -f2-)
+                    ;;
+                *)      sorted_output=$(printf "%s\n" "${NODES_ARRAY[@]}" | sort -t'|' -k3,3 -k2,2) ;;
+            esac
+            NODES_ARRAY=()
+            while IFS= read -r line; do [[ -n "$line" ]] && NODES_ARRAY+=("$line"); done <<<"$sorted_output"
         fi
     fi
 
@@ -531,8 +575,8 @@ _render_list() {
             local group_display="$group"
             [[ -z "$group_display" ]] && group_display="Default"
             local name_display="$name"
-            if [[ -n "$filter_key" ]]; then
-                local hl_name="${name//${filter_key}/\\033[7m${filter_key}\\033[0m}"
+            if [[ -n "$filter_key" && "$filter_key" != \#* ]]; then
+                local hl_name="${name//${filter_key}/$'\033'[7m${filter_key}$'\033'[0m}"
                 [[ "$hl_name" != "$name" ]] && name_display="$hl_name"
             fi
             local tag_display=""
@@ -556,7 +600,7 @@ _render_list() {
             local sn sh; sn=$(echo "${disp_nodes[$selected_idx]}" | cut -d'|' -f2); sh=$(echo "${disp_nodes[$selected_idx]}" | cut -d'|' -f4)
             sel_info="${BOLD}${BLUE}${sn}${RESET}@${GREEN}${sh}${RESET} "
         fi
-        _NEW_LINES+=(" ${mode_hint}${total}个节点 ${sel_info}${DIM}| 1-9直连 Enter连接 e编辑 p预览 s排序 u撤销 d删除 x导出 i导入 t主题 h帮助 q退出${RESET}")
+        _NEW_LINES+=(" ${mode_hint}${total}个节点 ${sel_info}${DIM}| 1-9直连 Enter连接 e编辑 p预览 s排序 r历史 u撤销 d删除 x导出 i导入 t主题 h帮助 q退出${RESET}")
     fi
 
     if [[ -n "${_SSHM_LAST_RENDERED[*]:-}" ]]; then
@@ -633,8 +677,21 @@ _interactive_list() {
         _poll_ping_results
         _render_list "$selected_idx" "$filter_key" "$([[ "$mode" == "delete" ]] && echo 2 || echo 1)"
 
+        local has_pending_ping=0 p_pid
+        for p_pid in "${_SSHM_PING_PID[@]}"; do
+            if [[ -n "$p_pid" ]]; then
+                has_pending_ping=1
+                break
+            fi
+        done
+
         local key
-        key=$(_read_key)
+        if [[ $has_pending_ping -eq 1 ]]; then
+            key=$(_read_key 0.5)
+        else
+            key=$(_read_key)
+        fi
+        [[ "$key" == "TIMEOUT" ]] && continue
 
         case "$key" in
         UP)
@@ -654,6 +711,7 @@ _interactive_list() {
                     perform_delete "$original_id"
                     mode="normal"
                     selected_idx=0
+                    _SSHM_LAST_RENDERED=()
                 else
                     local conn_name conn_host
                     conn_name=$(echo "$target_node" | cut -d'|' -f2)
@@ -706,6 +764,7 @@ _interactive_list() {
                 name)   _SSHM_SORT_MODE="status" ;;
                 status) _SSHM_SORT_MODE="group" ;;
             esac
+            _SSHM_SORT_DIRTY=1
             selected_idx=0
             _SSHM_SCROLL_OFFSET=0
             ;;
@@ -771,6 +830,7 @@ _interactive_list() {
             ;;
         u|U)
             _undo_delete
+            _SSHM_LAST_RENDERED=()
             ;;
         1|2|3|4|5|6|7|8|9)
             if [[ -n "$filter_key" ]]; then
