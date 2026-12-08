@@ -110,9 +110,7 @@ pub fn parse_jump_list(raw: &str) -> Result<Vec<JumpSpec>, AppError> {
     for part in raw.split(',') {
         let token = part.trim();
         if token.is_empty() {
-            return Err(AppError::JumpConfig(format!(
-                "跳板配置包含空项: '{raw}'"
-            )));
+            return Err(AppError::JumpConfig(format!("跳板配置包含空项: '{raw}'")));
         }
         let is_inline = token.contains('@')
             || token.contains(':')
@@ -135,9 +133,7 @@ fn find_unique_node_index(cfg: &ConfigFile, name: &str) -> Result<usize, AppErro
         .filter_map(|(i, n)| (n.name == name).then_some(i))
         .collect();
     match matches.len() {
-        0 => Err(AppError::JumpConfig(format!(
-            "未找到跳板节点 '{name}'"
-        ))),
+        0 => Err(AppError::JumpConfig(format!("未找到跳板节点 '{name}'"))),
         1 => Ok(matches[0]),
         _ => Err(AppError::JumpConfig(format!(
             "跳板引用 '{name}' 存在多个同名节点，请保持名称唯一"
@@ -152,7 +148,12 @@ fn expand_node_jumps(
     visiting: &mut HashSet<usize>,
     out: &mut Vec<ResolvedHop>,
 ) -> Result<(), AppError> {
-    let Some(raw_jump) = node.jump.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(raw_jump) = node
+        .jump
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return Ok(());
     };
 

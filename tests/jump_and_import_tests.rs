@@ -121,10 +121,7 @@ fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
 
 #[test]
 fn test_import_ssh_config_inherits_host_star_and_proxyjump() {
-    let existing = parse_config_str(
-        "nodes:\n  - name: existing\n    host: 10.0.0.1\n",
-    )
-    .unwrap();
+    let existing = parse_config_str("nodes:\n  - name: existing\n    host: 10.0.0.1\n").unwrap();
     let ssh_cfg = "\
 Host *
     User ops

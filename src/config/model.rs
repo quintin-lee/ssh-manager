@@ -121,9 +121,9 @@ where
             if trimmed.is_empty() {
                 Ok(default_port())
             } else {
-                trimmed.parse::<u16>().map_err(|_| {
-                    serde::de::Error::custom(format!("无效端口号: {trimmed}"))
-                })
+                trimmed
+                    .parse::<u16>()
+                    .map_err(|_| serde::de::Error::custom(format!("无效端口号: {trimmed}")))
             }
         }
     }

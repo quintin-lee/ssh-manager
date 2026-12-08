@@ -19,14 +19,10 @@ pub fn resolve_password<F>(raw: &str, lookup: F) -> SecretResult
 where
     F: Fn(&str) -> Option<String>,
 {
-    let var_name = if let Some(inner) = raw.strip_prefix("(env:").and_then(|s| s.strip_suffix(')'))
-    {
-        Some(inner)
-    } else if let Some(inner) = raw.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-        Some(inner)
-    } else {
-        None
-    };
+    let var_name = raw
+        .strip_prefix("(env:")
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| raw.strip_prefix("${").and_then(|s| s.strip_suffix('}')));
 
     if let Some(name) = var_name.filter(|n| is_valid_env_name(n)) {
         match lookup(name) {

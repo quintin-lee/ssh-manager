@@ -9,8 +9,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Scrollbar,
-    ScrollbarOrientation, ScrollbarState, Wrap,
+    Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, Wrap,
 };
 use ratatui::Frame;
 use std::collections::HashMap;
@@ -185,12 +185,7 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
     }
 }
 
-fn render_header(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    ctx: &RenderContext<'_>,
-    theme: &ThemePalette,
-) {
+fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme: &ThemePalette) {
     let up_count = ctx
         .visible
         .iter()
@@ -226,9 +221,7 @@ fn render_header(
     let title_line = Line::from(vec![
         Span::styled(
             format!(" SSH Manager v{VERSION} "),
-            Style::default()
-                .fg(theme.bold)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("({}/{}) ", ctx.visible.len(), ctx.total_nodes),
@@ -258,21 +251,14 @@ fn render_header(
     frame.render_widget(Paragraph::new(title_line).block(block), area);
 }
 
-fn render_list(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    ctx: &RenderContext<'_>,
-    theme: &ThemePalette,
-) {
+fn render_list(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme: &ThemePalette) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.accent))
         .title(Span::styled(
             " 节点列表 ",
-            Style::default()
-                .fg(theme.bold)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -357,10 +343,18 @@ fn render_list(
                     if selected { "▸ " } else { "  " },
                     Style::default().fg(theme.accent).bg(row_bg),
                 ),
-                Span::styled(format!("{shortcut} "), Style::default().fg(theme.cyan).bg(row_bg)),
+                Span::styled(
+                    format!("{shortcut} "),
+                    Style::default().fg(theme.cyan).bg(row_bg),
+                ),
                 Span::styled(format!("{dot} "), Style::default().fg(dot_color).bg(row_bg)),
             ];
-            spans.extend(highlighted_spans(&name_padded, ctx.filter_key, base_style, hl_style));
+            spans.extend(highlighted_spans(
+                &name_padded,
+                ctx.filter_key,
+                base_style,
+                hl_style,
+            ));
             spans.push(Span::styled(" ", base_style));
             spans.push(Span::styled(
                 group_padded,
@@ -407,12 +401,7 @@ fn render_list(
     }
 }
 
-fn render_footer(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    ctx: &RenderContext<'_>,
-    theme: &ThemePalette,
-) {
+fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, theme: &ThemePalette) {
     let selected_info = ctx
         .visible
         .get(ctx.selected_idx)
@@ -424,7 +413,10 @@ fn render_footer(
                 .filter(|s| !s.is_empty())
                 .map(|j| format!(" (via {j})"))
                 .unwrap_or_default();
-            format!("选中: {}@{}:{}{jump}", v.node.name, v.node.host, v.node.port)
+            format!(
+                "选中: {}@{}:{}{jump}",
+                v.node.name, v.node.host, v.node.port
+            )
         })
         .unwrap_or_else(|| "无选中节点".to_string());
 
@@ -470,12 +462,13 @@ fn render_preview_modal(
         Line::from(format!(" 认证    : {}", n.auth_type.as_str())),
         Line::from(format!(
             " 私钥    : {}",
-            if n.keypath.is_empty() { "-" } else { &n.keypath }
+            if n.keypath.is_empty() {
+                "-"
+            } else {
+                &n.keypath
+            }
         )),
-        Line::from(format!(
-            " 跳板机  : {}",
-            n.jump.as_deref().unwrap_or("-")
-        )),
+        Line::from(format!(" 跳板机  : {}", n.jump.as_deref().unwrap_or("-"))),
         Line::from(format!(
             " 探活    : {}",
             n.probe.map(|p| p.as_str()).unwrap_or("auto(tcp)")
@@ -499,7 +492,12 @@ fn render_preview_modal(
             " 节点详情预览 ",
             Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
         ));
-    frame.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        popup,
+    );
 }
 
 fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
@@ -556,9 +554,7 @@ fn render_history_modal(
         ctx.history
             .iter()
             .enumerate()
-            .map(|(i, h)| {
-                Line::from(format!(" {:2}. {:<18} {}", i + 1, h.name, h.host))
-            })
+            .map(|(i, h)| Line::from(format!(" {:2}. {:<18} {}", i + 1, h.name, h.host)))
             .collect()
     };
     lines.push(Line::from(""));
@@ -728,7 +724,9 @@ fn render_io_modal(
         .border_style(Style::default().fg(theme.accent))
         .title(format!(" {} ", io.title));
     frame.render_widget(
-        Paragraph::new(lines).block(block).wrap(Wrap { trim: false }),
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
         popup,
     );
 }

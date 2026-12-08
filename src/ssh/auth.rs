@@ -247,11 +247,7 @@ pub async fn authenticate_session(
                 resolved_pass
             };
 
-            if !pass.is_empty()
-                && handle
-                    .authenticate_password(&target.user, &pass)
-                    .await?
-            {
+            if !pass.is_empty() && handle.authenticate_password(&target.user, &pass).await? {
                 return Ok(AuthOutcome::Authenticated);
             }
 
@@ -266,14 +262,8 @@ pub async fn authenticate_session(
                         key_path.display()
                     )));
                 }
-                if authenticate_key_file(
-                    handle,
-                    &target.user,
-                    &key_path,
-                    &resolved_pass,
-                    prompter,
-                )
-                .await?
+                if authenticate_key_file(handle, &target.user, &key_path, &resolved_pass, prompter)
+                    .await?
                 {
                     return Ok(AuthOutcome::Authenticated);
                 }

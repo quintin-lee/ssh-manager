@@ -34,13 +34,7 @@ pub fn resolve_existing_config(
     home: &Path,
     cwd: &Path,
 ) -> Option<PathBuf> {
-    resolve_existing_config_with_etc(
-        cli_arg,
-        env_val,
-        home,
-        cwd,
-        Path::new(SYSTEM_CONFIG_PATH),
-    )
+    resolve_existing_config_with_etc(cli_arg, env_val, home, cwd, Path::new(SYSTEM_CONFIG_PATH))
 }
 
 pub fn resolve_existing_config_with_etc(
@@ -77,13 +71,7 @@ pub fn init_config(
     home: &Path,
     cwd: &Path,
 ) -> Result<ResolvedConfig, AppError> {
-    init_config_with_etc(
-        cli_arg,
-        env_val,
-        home,
-        cwd,
-        Path::new(SYSTEM_CONFIG_PATH),
-    )
+    init_config_with_etc(cli_arg, env_val, home, cwd, Path::new(SYSTEM_CONFIG_PATH))
 }
 
 pub fn init_config_with_etc(

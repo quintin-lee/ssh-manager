@@ -3,9 +3,7 @@ use ratatui::Terminal;
 use ssh_manager::config::model::{AuthType, ConfigFile, Node, ProbeMode};
 use ssh_manager::history::HistoryEntry;
 use ssh_manager::probe::ProbeStatus;
-use ssh_manager::tui::filter::{
-    build_visible_nodes, highlight_byte_ranges, SortMode,
-};
+use ssh_manager::tui::filter::{build_visible_nodes, highlight_byte_ranges, SortMode};
 use ssh_manager::tui::form::{FormField, NodeFormState};
 use ssh_manager::tui::render::{
     pad_to_display_width, render_app, truncate_display_width, AppView, RenderContext,
@@ -14,13 +12,7 @@ use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES}
 use std::collections::HashMap;
 use tempfile::TempDir;
 
-fn mk_node(
-    name: &str,
-    group: &str,
-    host: &str,
-    tags: &str,
-    jump: Option<&str>,
-) -> Node {
+fn mk_node(name: &str, group: &str, host: &str, tags: &str, jump: Option<&str>) -> Node {
     Node {
         name: name.to_string(),
         group: group.to_string(),

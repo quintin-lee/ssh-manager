@@ -223,8 +223,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 );
             }
             AppView::List => {
-                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
-                {
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
                     filter_key.clear();
                     selected_idx = 0;
                     scroll_offset = 0;
@@ -274,8 +273,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                             raw_yaml = updated;
                                             cfg = parse_config_str(&raw_yaml).unwrap_or_default();
                                             probe_mgr.clear();
-                                            status_message =
-                                                Some(format!("已删除节点: {} (按 u 撤销)", v.node.name));
+                                            status_message = Some(format!(
+                                                "已删除节点: {} (按 u 撤销)",
+                                                v.node.name
+                                            ));
                                         }
                                     }
                                     delete_mode = false;
@@ -584,8 +585,7 @@ fn handle_io_key(
         IoInputMode::ChooseExport => match key.code {
             KeyCode::Char('1') => {
                 io_state.mode = IoInputMode::ShowBase64;
-                io_state.prompt =
-                    "Base64 导出内容（包含明文凭据，请妥善保管）:".to_string();
+                io_state.prompt = "Base64 导出内容（包含明文凭据，请妥善保管）:".to_string();
                 io_state.output_preview = Some(encode_config_base64(raw_yaml));
             }
             KeyCode::Char('2') => {

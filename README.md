@@ -1,6 +1,6 @@
 # SSH Manager
 
-基于 expect 的 SSH 连接管理工具。方向键导航、实时过滤、命令行直连、5 种打包格式。
+基于纯 Rust（`russh` + `ratatui`）的单二进制 SSH 连接管理工具。方向键导航、实时过滤、跳板机穿透、异步 TCP 探活、命令行直连、5 种打包格式。
 
 [![Tests](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml)
 [![Package](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml)
@@ -10,9 +10,9 @@
 
 ## 项目状态
 
-- **稳定性**：核心功能（连接管理、交互式列表、配置导入/导出）已稳定，覆盖 99 个单元测试（含 Expect 模拟连接测试）
-- **CI**：每次 push / PR 自动执行静态检查（ShellCheck）、语法与测试（Bats），以及五种包格式（deb/rpm/run/tarball/Arch）的安装→运行→卸载验证；支持 GitHub Actions、GitLab CI、Gitea Actions 与本地 Git Hooks
-- **支持平台**：Linux（deb/rpm/run/tarball）、macOS（源码直接运行）
+- **稳定性**：纯 Rust 单二进制重构完成，零外部运行时依赖（无需 `bash 4.2+`、`expect`、`ssh` 或 `ping`），覆盖完整的 Rust 单元测试、内嵌 Mock SSH 集成测试、TUI 渲染测试及 CLI 黑盒测试
+- **CI**：每次 push / PR 自动执行 `cargo fmt`、`cargo clippy`、`cargo test`、ShellCheck 与 Bats CLI 黑盒测试，以及五种包格式（deb/rpm/run/tarball/Arch）的安装→运行→卸载验证
+- **支持平台**：Linux（`x86_64` / `aarch64`，`.deb`/`.rpm`/`.run`/`tarball`/Arch）、macOS（`x86_64` / `aarch64`）
 - **打包格式**：`.deb`、`.rpm`、`.run`（自解压）、通用 `tarball`、Arch `pkg.tar.zst`
 
 ## 安装
@@ -50,7 +50,8 @@ makepkg -si             # Arch (使用 PKGBUILD)
 
 ### 依赖
 
-`expect` `bash` `sed` `awk` `ping` `base64`（ping 用于节点健康检查）
+运行时**零外部二进制依赖**（单二进制内置纯 Rust SSH 协议栈与异步 TCP 探活）。
+从源码构建需要：`rust` / `cargo`（1.80+）。
 
 ## 使用
 
@@ -154,19 +155,19 @@ sshm --export-ssh-config
 ## 开发
 
 ```bash
-./bin/sshm.sh               # 从源码运行
-bats tests/                  # 运行测试 (99 tests)
-shellcheck bin/sshm.sh       # 静态检查
+cargo run                   # 从源码运行
+cargo test                  # 运行 Rust 单元与 Mock SSH / TUI 集成测试
+./scripts/ci-check.sh       # 完整 CI 检查 (fmt + clippy + test + bats)
 ```
 
 ## CI/CD
 
 每次 push 触发 `Tests` 工作流：
 
-- `lint-and-test`：ShellCheck 静态检查 + 99 个 bats 单元测试（Ubuntu 与 macOS 双平台）
+- `lint-and-test`：`cargo fmt`、`cargo clippy`、`cargo test`、ShellCheck 与 Bats CLI 黑盒测试（Ubuntu 与 macOS 双平台）
 - `package-verify`：deb/rpm/run/tarball/arch 五种包格式的安装→运行→卸载循环
 
-tag `v*` 触发 Release 自动构建全格式包并发布到 GitHub Releases。
+tag `v*` 触发 Release 自动构建 Linux（`x86_64`/`aarch64`）与 macOS（`x86_64`/`aarch64`）全格式包并发布到 GitHub Releases。
 
 ## 安全
 

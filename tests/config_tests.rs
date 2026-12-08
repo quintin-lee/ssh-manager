@@ -29,7 +29,13 @@ fn test_config_priority_chain() {
     }
 
     assert_eq!(
-        resolve_existing_config_with_etc(Some(&cli_cfg), Some(env_cfg.to_str().unwrap()), &home, &cwd, &etc),
+        resolve_existing_config_with_etc(
+            Some(&cli_cfg),
+            Some(env_cfg.to_str().unwrap()),
+            &home,
+            &cwd,
+            &etc
+        ),
         Some(cli_cfg.clone())
     );
     assert_eq!(
@@ -171,7 +177,11 @@ fn test_backup_rotates_to_max_5() {
     enforce_permissions_600(&cfg).unwrap();
 
     for i in 1..=7 {
-        fs::write(&cfg, format!("nodes:\n  - name: n{i}\n    host: 1.1.1.{i}\n")).unwrap();
+        fs::write(
+            &cfg,
+            format!("nodes:\n  - name: n{i}\n    host: 1.1.1.{i}\n"),
+        )
+        .unwrap();
         backup_config(&cfg).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }

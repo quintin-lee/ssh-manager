@@ -5,9 +5,7 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{PrivateKey, PublicKey};
 use ssh_manager::config::model::{AuthType, ConfigFile, Node};
 use ssh_manager::error::AppError;
-use ssh_manager::ssh::{
-    connect_node_with_options, ConnectOptions, InteractionPrompt, SessionIo,
-};
+use ssh_manager::ssh::{connect_node_with_options, ConnectOptions, InteractionPrompt, SessionIo};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
@@ -22,7 +20,10 @@ use tokio::net::TcpListener;
 enum MockAuthMode {
     Password(String),
     PublicKey(PublicKey),
-    KeyboardInteractive2FA { expected_pass: String, expected_otp: String },
+    KeyboardInteractive2FA {
+        expected_pass: String,
+        expected_otp: String,
+    },
 }
 
 #[derive(Clone)]
@@ -238,12 +239,13 @@ impl server::Handler for MockServerHandler {
 
 async fn spawn_mock_server(seed: u8, mode: MockAuthMode, allow_tcpip: bool) -> SocketAddr {
     let key = PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
-    let mut cfg = server::Config::default();
-    cfg.inactivity_timeout = Some(Duration::from_secs(10));
-    cfg.auth_rejection_time = Duration::from_millis(50);
-    cfg.auth_rejection_time_initial = Some(Duration::from_millis(0));
-    cfg.keys.push(key);
-    let cfg = Arc::new(cfg);
+    let cfg = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        auth_rejection_time: Duration::from_millis(50),
+        auth_rejection_time_initial: Some(Duration::from_millis(0)),
+        keys: vec![key],
+        ..Default::default()
+    });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -389,7 +391,11 @@ async fn test_public_key_with_passphrase_succeeds() {
     let encrypted = client_key
         .encrypt(&mut ssh_key::rand_core::OsRng, "my-phrase")
         .unwrap();
-    fs::write(&key_path, encrypted.to_openssh(ssh_key::LineEnding::LF).unwrap()).unwrap();
+    fs::write(
+        &key_path,
+        encrypted.to_openssh(ssh_key::LineEnding::LF).unwrap(),
+    )
+    .unwrap();
 
     let addr = spawn_mock_server(3, MockAuthMode::PublicKey(pubkey), false).await;
     let mut node = make_node("srv-key", addr, AuthType::Key, "my-phrase");

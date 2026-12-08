@@ -77,8 +77,7 @@ impl ProbeManager {
         let mut seen = HashSet::new();
         for target in targets {
             if !target.enabled {
-                self.cache
-                    .insert(target.key, (ProbeStatus::Disabled, now));
+                self.cache.insert(target.key, (ProbeStatus::Disabled, now));
                 continue;
             }
             if !seen.insert(target.key.clone()) {
@@ -98,11 +97,11 @@ impl ProbeManager {
             self.rt.spawn(async move {
                 let _permit = sem.acquire_owned().await;
                 let addr = format!("{}:{}", key.0, key.1);
-                let status = match tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(&addr)).await
-                {
-                    Ok(Ok(_stream)) => ProbeStatus::Up,
-                    _ => ProbeStatus::Down,
-                };
+                let status =
+                    match tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(&addr)).await {
+                        Ok(Ok(_stream)) => ProbeStatus::Up,
+                        _ => ProbeStatus::Down,
+                    };
                 let _ = tx.send((key, status));
             });
         }

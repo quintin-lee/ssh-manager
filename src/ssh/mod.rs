@@ -62,11 +62,12 @@ pub async fn connect_node_with_options(
     opts: ConnectOptions,
 ) -> Result<i32, AppError> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let mut russh_cfg = russh_client::Config::default();
-    russh_cfg.keepalive_interval = opts.keepalive_interval;
-    russh_cfg.keepalive_max = opts.keepalive_max;
-    russh_cfg.inactivity_timeout = None;
-    let russh_cfg = Arc::new(russh_cfg);
+    let russh_cfg = Arc::new(russh_client::Config {
+        keepalive_interval: opts.keepalive_interval,
+        keepalive_max: opts.keepalive_max,
+        inactivity_timeout: None,
+        ..Default::default()
+    });
 
     let chain = connect_session_chain(
         cfg,

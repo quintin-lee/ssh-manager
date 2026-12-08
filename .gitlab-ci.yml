@@ -7,10 +7,11 @@ variables:
 
 lint-and-test:
   stage: lint-and-test
-  image: ubuntu:24.04
+  image: rust:1-bookworm
   before_script:
     - apt-get update -qq
-    - apt-get install -y -qq bash git shellcheck expect iputils-ping python3
+    - apt-get install -y -qq bash git shellcheck python3
+    - rustup component add rustfmt clippy
     - git clone --depth 1 https://github.com/bats-core/bats-core.git /tmp/bats-core
     - /tmp/bats-core/install.sh /usr/local
   script:
@@ -18,16 +19,17 @@ lint-and-test:
 
 package-and-verify:
   stage: package
-  image: ubuntu:24.04
+  image: rust:1-bookworm
   needs: ["lint-and-test"]
   before_script:
     - apt-get update -qq
-    - apt-get install -y -qq bash dpkg expect iputils-ping python3 git
+    - apt-get install -y -qq bash dpkg python3 git
     - git clone --depth 1 https://github.com/megastep/makeself.git /tmp/makeself
     - cp /tmp/makeself/makeself.sh /usr/local/bin/makeself
     - cp /tmp/makeself/makeself-header.sh /usr/local/bin/makeself-header.sh
     - chmod +x /usr/local/bin/makeself
   script:
+    - cargo build --release --locked
     - ./scripts/package.sh
     - ./scripts/build_makeself.sh
     - dpkg -i dist/ssh-manager_*.deb

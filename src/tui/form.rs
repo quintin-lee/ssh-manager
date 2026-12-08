@@ -96,17 +96,16 @@ impl NodeFormState {
                 node.keypath.clone(),
                 node.tags.clone(),
                 node.jump.clone().unwrap_or_default(),
-                node.probe.map(|p| p.as_str().to_string()).unwrap_or_default(),
+                node.probe
+                    .map(|p| p.as_str().to_string())
+                    .unwrap_or_default(),
             ],
             error: None,
         }
     }
 
     pub fn field_index(field: FormField) -> usize {
-        FormField::ALL
-            .iter()
-            .position(|&f| f == field)
-            .unwrap_or(0)
+        FormField::ALL.iter().position(|&f| f == field).unwrap_or(0)
     }
 
     pub fn get_field(&self, field: FormField) -> &str {
@@ -135,12 +134,14 @@ impl NodeFormState {
         let port: u16 = if port_raw.is_empty() {
             22
         } else {
-            port_raw.parse::<u16>().map_err(|_| {
-                AppError::ConfigValidation(format!("无效端口号: {port_raw}"))
-            })?
+            port_raw
+                .parse::<u16>()
+                .map_err(|_| AppError::ConfigValidation(format!("无效端口号: {port_raw}")))?
         };
         if port == 0 {
-            return Err(AppError::ConfigValidation("端口必须在 1-65535 之间".to_string()));
+            return Err(AppError::ConfigValidation(
+                "端口必须在 1-65535 之间".to_string(),
+            ));
         }
 
         let group = self.get_field(FormField::Group).trim();
@@ -148,7 +149,10 @@ impl NodeFormState {
         let user = self.get_field(FormField::User).trim();
         let user = if user.is_empty() { "root" } else { user }.to_string();
 
-        let auth_raw = self.get_field(FormField::AuthType).trim().to_ascii_lowercase();
+        let auth_raw = self
+            .get_field(FormField::AuthType)
+            .trim()
+            .to_ascii_lowercase();
         let auth_type = match auth_raw.as_str() {
             "" | "pass" => AuthType::Pass,
             "key" => AuthType::Key,
@@ -161,7 +165,11 @@ impl NodeFormState {
 
         let jump = {
             let j = self.get_field(FormField::Jump).trim();
-            if j.is_empty() { None } else { Some(j.to_string()) }
+            if j.is_empty() {
+                None
+            } else {
+                Some(j.to_string())
+            }
         };
 
         let probe_raw = self.get_field(FormField::Probe).trim().to_ascii_lowercase();

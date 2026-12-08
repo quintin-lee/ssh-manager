@@ -19,7 +19,12 @@ impl client::Handler for SshClientHandler {
         &mut self,
         server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
-        match check_known_hosts_path(&self.host, self.port, server_public_key, &self.known_hosts_path) {
+        match check_known_hosts_path(
+            &self.host,
+            self.port,
+            server_public_key,
+            &self.known_hosts_path,
+        ) {
             Ok(true) => Ok(true),
             Ok(false) => {
                 if let Err(e) = learn_known_hosts_path(
@@ -39,9 +44,7 @@ impl client::Handler for SshClientHandler {
                 "{}:{} 主机密钥已变更 (known_hosts 第 {line} 行)",
                 self.host, self.port
             ))),
-            Err(err) => Err(AppError::Message(format!(
-                "校验 known_hosts 失败: {err}"
-            ))),
+            Err(err) => Err(AppError::Message(format!("校验 known_hosts 失败: {err}"))),
         }
     }
 }

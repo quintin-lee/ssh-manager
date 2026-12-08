@@ -67,7 +67,13 @@ fn test_list_json_and_text_flag_order() {
     .unwrap();
 
     let out = Command::new(sshm_bin())
-        .args(["--config", cfg.to_str().unwrap(), "--format", "json", "--list"])
+        .args([
+            "--config",
+            cfg.to_str().unwrap(),
+            "--format",
+            "json",
+            "--list",
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
@@ -89,7 +95,13 @@ fn test_list_json_and_text_flag_order() {
     assert!(txt.contains("[2] app-via-jump (10.0.0.2:2222) [Prod] [key]"));
 
     let out_bad_fmt = Command::new(sshm_bin())
-        .args(["--config", cfg.to_str().unwrap(), "--list", "--format", "xml"])
+        .args([
+            "--config",
+            cfg.to_str().unwrap(),
+            "--list",
+            "--format",
+            "xml",
+        ])
         .output()
         .unwrap();
     assert_eq!(out_bad_fmt.status.code(), Some(1));
@@ -140,7 +152,11 @@ fn test_validate_behavior_and_messages() {
     assert_eq!(out_cyclic.status.code(), Some(1));
 
     let valid = tmp.path().join("valid.yaml");
-    fs::write(&valid, "nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n").unwrap();
+    fs::write(
+        &valid,
+        "nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n",
+    )
+    .unwrap();
     let out_valid = Command::new(sshm_bin())
         .args(["--config", valid.to_str().unwrap(), "--validate"])
         .output()
@@ -221,7 +237,13 @@ fn test_history_deduplication_and_cap_20() {
     let hist = tmp.path().join("history");
 
     for i in 1..=25 {
-        record_connection(&hist, &format!("node-{i}"), &format!("10.0.0.{i}"), 1000 + i).unwrap();
+        record_connection(
+            &hist,
+            &format!("node-{i}"),
+            &format!("10.0.0.{i}"),
+            1000 + i,
+        )
+        .unwrap();
     }
     record_connection(&hist, "node-1", "10.0.0.1", 2000).unwrap();
 

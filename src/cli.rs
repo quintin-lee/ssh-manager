@@ -9,11 +9,7 @@ pub enum OutputFormat {
 }
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "sshm",
-    disable_help_flag = true,
-    disable_version_flag = true
-)]
+#[command(name = "sshm", disable_help_flag = true, disable_version_flag = true)]
 pub struct CliArgs {
     #[arg(short = 'h', long = "help")]
     pub help: bool,

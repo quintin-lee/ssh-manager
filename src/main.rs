@@ -53,21 +53,16 @@ fn run() -> Result<i32, AppError> {
     let env_conf = std::env::var("SSH_MANAGER_CONFIG").ok();
 
     if args.validate {
-        let target = resolve_existing_config(
-            args.config.as_deref(),
-            env_conf.as_deref(),
-            &home,
-            &cwd,
-        );
+        let target =
+            resolve_existing_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd);
         let Some(path) = target.as_ref().filter(|p| p.is_file()).cloned() else {
             let shown = target
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "~/.config/ssh-manager/config.yaml".to_string());
             return Err(AppError::ConfigNotFound(shown));
         };
-        let raw = fs::read_to_string(&path).map_err(|_| {
-            AppError::ConfigUnreadable(path.display().to_string())
-        })?;
+        let raw = fs::read_to_string(&path)
+            .map_err(|_| AppError::ConfigUnreadable(path.display().to_string()))?;
         let cfg = validate_config_str(&raw)?;
         println!("配置有效: {} 个节点", cfg.nodes.len());
         return Ok(0);
@@ -86,12 +81,7 @@ fn run() -> Result<i32, AppError> {
             )));
         }
 
-        let resolved = init_config(
-            args.config.as_deref(),
-            env_conf.as_deref(),
-            &home,
-            &cwd,
-        )?;
+        let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
         let raw_cfg = fs::read_to_string(&resolved.path)?;
         let existing = parse_config_str(&raw_cfg)?;
         let raw_ssh = fs::read_to_string(&ssh_path)?;
@@ -124,12 +114,7 @@ fn run() -> Result<i32, AppError> {
     }
 
     if args.export_ssh_config {
-        let resolved = init_config(
-            args.config.as_deref(),
-            env_conf.as_deref(),
-            &home,
-            &cwd,
-        )?;
+        let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
         let raw = fs::read_to_string(&resolved.path)?;
         let cfg = parse_config_str(&raw)?;
         print!("{}", export_ssh_config_str(&cfg));
@@ -137,12 +122,7 @@ fn run() -> Result<i32, AppError> {
     }
 
     if args.list {
-        let resolved = init_config(
-            args.config.as_deref(),
-            env_conf.as_deref(),
-            &home,
-            &cwd,
-        )?;
+        let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
         let raw = fs::read_to_string(&resolved.path)?;
         let cfg = parse_config_str(&raw)?;
         match args.format {
@@ -197,12 +177,7 @@ fn run() -> Result<i32, AppError> {
         return Ok(0);
     }
 
-    let resolved = init_config(
-        args.config.as_deref(),
-        env_conf.as_deref(),
-        &home,
-        &cwd,
-    )?;
+    let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
 
     if let Some(keyword) = args.keyword {
         let raw = fs::read_to_string(&resolved.path)?;

@@ -3,7 +3,13 @@ use ssh_manager::probe::{resolve_probe_target, ProbeManager, ProbeStatus, ProbeT
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-fn mk_node(name: &str, host: &str, port: u16, jump: Option<&str>, probe: Option<ProbeMode>) -> Node {
+fn mk_node(
+    name: &str,
+    host: &str,
+    port: u16,
+    jump: Option<&str>,
+    probe: Option<ProbeMode>,
+) -> Node {
     Node {
         name: name.to_string(),
         group: "Default".to_string(),
@@ -62,9 +68,21 @@ async fn test_probe_up_and_down_against_ephemeral_listener() {
 fn test_jump_node_defaults_to_probing_first_hop_and_respects_none() {
     let bastion = mk_node("bastion", "10.0.1.1", 2222, None, None);
     let app_default = mk_node("app", "192.168.99.5", 22, Some("bastion"), None);
-    let app_none = mk_node("app-none", "192.168.99.6", 22, Some("bastion"), Some(ProbeMode::None));
+    let app_none = mk_node(
+        "app-none",
+        "192.168.99.6",
+        22,
+        Some("bastion"),
+        Some(ProbeMode::None),
+    );
     let app_icmp = mk_node("app-icmp", "192.168.99.7", 22, None, Some(ProbeMode::Icmp));
-    let app_explicit_tcp = mk_node("app-tcp", "192.168.99.8", 22, Some("bastion"), Some(ProbeMode::Tcp));
+    let app_explicit_tcp = mk_node(
+        "app-tcp",
+        "192.168.99.8",
+        22,
+        Some("bastion"),
+        Some(ProbeMode::Tcp),
+    );
 
     let cfg = ConfigFile {
         nodes: vec![

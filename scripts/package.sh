@@ -1,78 +1,94 @@
 #!/usr/bin/env bash
 # ============================================================================
-# package.sh — Build distribution packages (.deb / .rpm / .tar.gz)
+# package.sh — Build distribution packages (.deb / .rpm / .tar.gz / Arch)
 #
 # Usage:
 #   ./scripts/package.sh              # Auto-detect OS and build matching format
+#   SSHM_BIN=/path/to/sshm ./scripts/package.sh
 #
-# Workflow:
-#   1. Detect OS  (debian / redhat / arch / generic)
-#   2. Prepare staging area  — copy files to build/stage/
-#   3. Build package(s)      — output to dist/
-#
-# Outputs:
-#   dist/ssh-manager_<ver>-1_all.deb         (Debian/Ubuntu)
-#   dist/ssh-manager-<ver>-1.noarch.rpm      (RHEL/Fedora)
-#   dist/ssh-manager-<ver>.tar.gz            (generic tarball)
-#
-# Dependencies: dpkg-deb, rpmbuild, tar (varies by platform)
+# Outputs (in dist/):
+#   ssh-manager_<ver>-1_<arch>.deb
+#   ssh-manager-<ver>-1.<arch>.rpm
+#   ssh-manager-<ver>-<arch>.tar.gz
 # ============================================================================
 
-set -e
+set -euo pipefail
 
-# Resolve Project Root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
-# Configuration
 APP_NAME="ssh-manager"
-APP_VERSION=$(cat "${PROJECT_ROOT}/VERSION" 2>/dev/null || echo "0.2")
+APP_VERSION=$(cat "${PROJECT_ROOT}/VERSION" 2>/dev/null || echo "0.5.5")
 RELEASE="1"
-ARCH="all"
-DESCRIPTION="Manager ssh connection in your terminal!"
+DESCRIPTION="Interactive SSH connection manager with pure-Rust SSH, jump hosts, and TCP probing"
 LICENSE="MIT"
 MAINTAINER="quintin <quintin@example.com>"
 
-# Directories
 BUILD_DIR="${PROJECT_ROOT}/build"
 STAGING_DIR="${BUILD_DIR}/stage"
 OUTPUT_DIR="${PROJECT_ROOT}/dist"
 
-# Clean previous builds
 rm -rf "${BUILD_DIR}"
-mkdir -p "${STAGING_DIR}"
-mkdir -p "${OUTPUT_DIR}"
+mkdir -p "${STAGING_DIR}" "${OUTPUT_DIR}"
 
-# -----------------------------------------------------------------------------
-# System Detection
-# -----------------------------------------------------------------------------
+HOST_ARCH="$(uname -m)"
+HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$HOST_ARCH" in
+    x86_64|amd64)
+        DEB_ARCH="amd64"
+        RPM_ARCH="x86_64"
+        TAR_ARCH="x86_64"
+        ;;
+    aarch64|arm64)
+        DEB_ARCH="arm64"
+        RPM_ARCH="aarch64"
+        TAR_ARCH="aarch64"
+        ;;
+    *)
+        DEB_ARCH="$HOST_ARCH"
+        RPM_ARCH="$HOST_ARCH"
+        TAR_ARCH="$HOST_ARCH"
+        ;;
+esac
+
+if command -v dpkg >/dev/null 2>&1; then
+    DEB_ARCH="$(dpkg --print-architecture)"
+fi
+
+SSHM_BIN="${SSHM_BIN:-${PROJECT_ROOT}/target/release/sshm}"
+if [[ ! -x "$SSHM_BIN" ]]; then
+    echo "Building release binary via cargo..."
+    (cd "${PROJECT_ROOT}" && cargo build --release --locked)
+fi
+if [[ ! -x "$SSHM_BIN" ]]; then
+    echo "Error: compiled binary not found at $SSHM_BIN" >&2
+    exit 1
+fi
+
 OS_TYPE="generic"
 if [ -f /etc/os-release ]; then
+    # shellcheck disable=SC1091
     . /etc/os-release
-    case "$ID" in
+    case "${ID:-}" in
         debian|ubuntu|kali|raspbian) OS_TYPE="debian" ;;
         centos|fedora|rhel|rocky|almalinux) OS_TYPE="redhat" ;;
         arch|manjaro) OS_TYPE="arch" ;;
-        *) 
-            # Check ID_LIKE
-            if [[ "$ID_LIKE" =~ "debian" ]]; then OS_TYPE="debian";
-            elif [[ "$ID_LIKE" =~ "rhel" || "$ID_LIKE" =~ "fedora" ]]; then OS_TYPE="redhat";
+        *)
+            if [[ "${ID_LIKE:-}" =~ debian ]]; then
+                OS_TYPE="debian"
+            elif [[ "${ID_LIKE:-}" =~ rhel|fedora ]]; then
+                OS_TYPE="redhat"
             fi
             ;;
     esac
 fi
 
-echo "Detected System Type: $OS_TYPE"
+echo "Detected System Type: $OS_TYPE ($HOST_OS/$HOST_ARCH)"
 echo "Starting build process for ${APP_NAME} v${APP_VERSION}..."
 
-# -----------------------------------------------------------------------------
-# 1. Prepare Staging Area
-# -----------------------------------------------------------------------------
-echo "Preparing staging area..."
 mkdir -p "${STAGING_DIR}/usr/bin"
 mkdir -p "${STAGING_DIR}/etc/ssh-manager"
 mkdir -p "${STAGING_DIR}/usr/share/ssh-manager"
-chmod 755 "${STAGING_DIR}/usr/share/ssh-manager" 2>/dev/null || true
 mkdir -p "${STAGING_DIR}/usr/share/doc/${APP_NAME}"
 mkdir -p "${STAGING_DIR}/usr/share/licenses/${APP_NAME}"
 mkdir -p "${STAGING_DIR}/usr/share/bash-completion/completions"
@@ -80,15 +96,8 @@ mkdir -p "${STAGING_DIR}/usr/share/zsh/site-functions"
 mkdir -p "${STAGING_DIR}/usr/share/fish/vendor_completions.d"
 mkdir -p "${STAGING_DIR}/usr/share/man/man1"
 
-cp "${PROJECT_ROOT}/bin/sshm.sh" "${STAGING_DIR}/usr/bin/sshm"
+cp "${SSHM_BIN}" "${STAGING_DIR}/usr/bin/sshm"
 chmod 755 "${STAGING_DIR}/usr/bin/sshm"
-# Copy all library modules
-for _f in yaml_parser.sh yaml_ops.sh config.sh util.sh ssh.sh node_cmd.sh tui.sh; do
-    cp "${PROJECT_ROOT}/lib/${_f}" "${STAGING_DIR}/usr/share/ssh-manager/${_f}"
-    chmod 644 "${STAGING_DIR}/usr/share/ssh-manager/${_f}"
-done
-cp "${PROJECT_ROOT}/lib/ssh_connect.tcl" "${STAGING_DIR}/usr/share/ssh-manager/ssh_connect.tcl"
-chmod 644 "${STAGING_DIR}/usr/share/ssh-manager/ssh_connect.tcl"
 cp "${PROJECT_ROOT}/VERSION" "${STAGING_DIR}/usr/share/ssh-manager/VERSION"
 chmod 644 "${STAGING_DIR}/usr/share/ssh-manager/VERSION"
 
@@ -101,20 +110,16 @@ chmod 644 "${STAGING_DIR}/etc/ssh-manager/config.yaml"
 cp "${PROJECT_ROOT}/conf/config.yaml" "${STAGING_DIR}/etc/ssh-manager/config.yaml.default"
 chmod 644 "${STAGING_DIR}/etc/ssh-manager/config.yaml.default"
 
-[ -f "${PROJECT_ROOT}/README.md" ] && cp "${PROJECT_ROOT}/README.md" "${STAGING_DIR}/usr/share/doc/${APP_NAME}/README.md"
-
-cat > "${STAGING_DIR}/usr/share/licenses/${APP_NAME}/LICENSE" << EOF
-MIT License
-Copyright (c) $(date +%Y) ${APP_NAME} Authors
-EOF
-
-# -----------------------------------------------------------------------------
-# 2. Build Functions
-# -----------------------------------------------------------------------------
+if [ -f "${PROJECT_ROOT}/README.md" ]; then
+    cp "${PROJECT_ROOT}/README.md" "${STAGING_DIR}/usr/share/doc/${APP_NAME}/README.md"
+fi
+if [ -f "${PROJECT_ROOT}/LICENSE" ]; then
+    cp "${PROJECT_ROOT}/LICENSE" "${STAGING_DIR}/usr/share/licenses/${APP_NAME}/LICENSE"
+fi
 
 build_deb() {
     if command -v dpkg-deb >/dev/null 2>&1; then
-        echo "Building .deb package..."
+        echo "Building .deb package (${DEB_ARCH})..."
         DEB_DIR="${BUILD_DIR}/deb"
         mkdir -p "${DEB_DIR}/DEBIAN"
         cp -r "${STAGING_DIR}/"* "${DEB_DIR}/"
@@ -123,12 +128,11 @@ Package: ${APP_NAME}
 Version: ${APP_VERSION}-${RELEASE}
 Section: utils
 Priority: optional
-Architecture: ${ARCH}
-Depends: expect, bash, sed, gawk, iputils-ping, coreutils
+Architecture: ${DEB_ARCH}
 Maintainer: ${MAINTAINER}
 Description: ${DESCRIPTION}
 EOF
-        dpkg-deb --build "${DEB_DIR}" "${OUTPUT_DIR}/${APP_NAME}_${APP_VERSION}-${RELEASE}_${ARCH}.deb"
+        dpkg-deb --build "${DEB_DIR}" "${OUTPUT_DIR}/${APP_NAME}_${APP_VERSION}-${RELEASE}_${DEB_ARCH}.deb"
     else
         echo "Error: 'dpkg-deb' not found. Cannot build .deb package."
         return 1
@@ -137,22 +141,20 @@ EOF
 
 build_rpm() {
     if command -v rpmbuild >/dev/null 2>&1; then
-        echo "Building .rpm package..."
+        echo "Building .rpm package (${RPM_ARCH})..."
         RPM_ROOT="${BUILD_DIR}/rpmbuild"
         mkdir -p "${RPM_ROOT}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
         TAR_NAME="${APP_NAME}-${APP_VERSION}"
         mkdir -p "${RPM_ROOT}/BUILD/${TAR_NAME}"
         cp -r "${STAGING_DIR}/"* "${RPM_ROOT}/BUILD/${TAR_NAME}/"
-        
+
         cat > "${RPM_ROOT}/SPECS/${APP_NAME}.spec" << EOF
 Name:       ${APP_NAME}
 Version:    ${APP_VERSION}
 Release:    ${RELEASE}%{?dist}
 Summary:    ${DESCRIPTION}
 License:    ${LICENSE}
-BuildArch:  noarch
-Requires:   expect, bash, sed, gawk, coreutils
-Recommends: iputils
+BuildArch:  ${RPM_ARCH}
 %description
 ${DESCRIPTION}
 %install
@@ -174,14 +176,6 @@ find ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/man/man1 -type f -exec cp {} %{buil
 /usr/bin/sshm
 %config(noreplace) /etc/ssh-manager/config.yaml
 /etc/ssh-manager/config.yaml.default
-/usr/share/ssh-manager/yaml_parser.sh
-/usr/share/ssh-manager/yaml_ops.sh
-/usr/share/ssh-manager/config.sh
-/usr/share/ssh-manager/util.sh
-/usr/share/ssh-manager/ssh.sh
-/usr/share/ssh-manager/node_cmd.sh
-/usr/share/ssh-manager/tui.sh
-/usr/share/ssh-manager/ssh_connect.tcl
 /usr/share/ssh-manager/VERSION
 /usr/share/bash-completion/completions/sshm
 /usr/share/zsh/site-functions/_sshm
@@ -199,43 +193,28 @@ EOF
 build_arch() {
     if [ -f "${PROJECT_ROOT}/PKGBUILD" ] && command -v makepkg >/dev/null 2>&1; then
         echo "Building Arch package..."
-        cd "${PROJECT_ROOT}"
-        makepkg -f
-        mv ./*.pkg.tar.zst "${OUTPUT_DIR}/" 2>/dev/null || true
-        cd - >/dev/null
+        (cd "${PROJECT_ROOT}" && makepkg -f --noconfirm && mv ./*.pkg.tar.zst "${OUTPUT_DIR}/" 2>/dev/null || true)
     else
         echo "Skipping Arch package: PKGBUILD or makepkg not found."
     fi
 }
 
 build_tarball() {
-    echo "Building generic tarball..."
-    TAR_NAME="${APP_NAME}-${APP_VERSION}"
+    echo "Building tarball (${HOST_OS}-${TAR_ARCH})..."
+    TAR_NAME="${APP_NAME}-${APP_VERSION}-${HOST_OS}-${TAR_ARCH}"
     TAR_DIR="${BUILD_DIR}/${TAR_NAME}"
-    mkdir -p "${TAR_DIR}/bin"
-    mkdir -p "${TAR_DIR}/conf"
-    mkdir -p "${TAR_DIR}/lib"
-    mkdir -p "${TAR_DIR}/doc"
-    mkdir -p "${TAR_DIR}/completions"
-    cp "${PROJECT_ROOT}/bin/sshm.sh" "${TAR_DIR}/bin/sshm.sh"
+    mkdir -p "${TAR_DIR}/bin" "${TAR_DIR}/conf" "${TAR_DIR}/doc" "${TAR_DIR}/completions"
+    cp "${SSHM_BIN}" "${TAR_DIR}/bin/sshm"
     cp "${PROJECT_ROOT}/conf/config.yaml" "${TAR_DIR}/conf/config.yaml"
-    for _f in yaml_parser.sh yaml_ops.sh config.sh util.sh ssh.sh node_cmd.sh tui.sh; do
-        cp "${PROJECT_ROOT}/lib/${_f}" "${TAR_DIR}/lib/${_f}"
-    done
-    cp "${PROJECT_ROOT}/lib/ssh_connect.tcl" "${TAR_DIR}/lib/ssh_connect.tcl"
     cp "${PROJECT_ROOT}/VERSION" "${TAR_DIR}/VERSION"
     cp "${PROJECT_ROOT}/completions/sshm.bash" "${TAR_DIR}/completions/sshm.bash" 2>/dev/null || true
     cp "${PROJECT_ROOT}/completions/_sshm" "${TAR_DIR}/completions/_sshm" 2>/dev/null || true
     cp "${PROJECT_ROOT}/completions/sshm.fish" "${TAR_DIR}/completions/sshm.fish" 2>/dev/null || true
     cp "${PROJECT_ROOT}/doc/sshm.1" "${TAR_DIR}/doc/sshm.1" 2>/dev/null || true
     cp "${PROJECT_ROOT}/scripts/install.sh" "${TAR_DIR}/install.sh"
-    chmod +x "${TAR_DIR}/install.sh" "${TAR_DIR}/bin/sshm.sh"
+    chmod +x "${TAR_DIR}/install.sh" "${TAR_DIR}/bin/sshm"
     tar -czf "${OUTPUT_DIR}/${TAR_NAME}.tar.gz" -C "${BUILD_DIR}" "${TAR_NAME}"
 }
-
-# -----------------------------------------------------------------------------
-# 3. Execution based on System Type
-# -----------------------------------------------------------------------------
 
 case "$OS_TYPE" in
     debian)
@@ -251,13 +230,12 @@ case "$OS_TYPE" in
         build_tarball
         ;;
     *)
-        echo "Unknown or generic system. Building all available or tarball..."
+        echo "Unknown or generic system. Building available formats..."
         build_deb 2>/dev/null || true
         build_rpm 2>/dev/null || true
         build_tarball
         ;;
 esac
 
-echo "----------------------------------------------------------------"
 echo "Build complete! Artifacts are in ${OUTPUT_DIR}"
 ls -lh "${OUTPUT_DIR}"
