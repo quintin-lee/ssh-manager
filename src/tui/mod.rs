@@ -19,13 +19,14 @@ use crate::tui::filter::{build_visible_nodes, SortMode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::render::{render_app, AppView, IoInputMode, IoPromptState, RenderContext};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
+use crossterm::cursor::Show;
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
 };
+use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use crossterm::{execute, ExecutableCommand};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::collections::HashMap;
@@ -63,6 +64,11 @@ pub fn sanitize_base64_paste(raw: &str) -> String {
     raw.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+pub fn write_suspend_sequence(w: &mut impl io::Write) -> io::Result<()> {
+    execute!(w, DisableBracketedPaste, Show, LeaveAlternateScreen)?;
+    w.flush()
+}
+
 struct TuiScreenGuard {
     active: bool,
 }
@@ -81,8 +87,7 @@ impl TuiScreenGuard {
     fn suspend(&mut self) {
         if self.active {
             let mut stdout = io::stdout();
-            let _ = stdout.execute(DisableBracketedPaste);
-            let _ = stdout.execute(LeaveAlternateScreen);
+            let _ = write_suspend_sequence(&mut stdout);
             let _ = disable_raw_mode();
             self.active = false;
         }

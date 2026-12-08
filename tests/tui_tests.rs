@@ -149,6 +149,21 @@ fn test_tui_state_undo_invalidation_and_paste_sanitization() {
 }
 
 #[test]
+fn test_tui_suspend_sequence_restores_cursor_visibility() {
+    let mut buf = Vec::new();
+    ssh_manager::tui::write_suspend_sequence(&mut buf).unwrap();
+    let seq = String::from_utf8_lossy(&buf);
+    assert!(
+        seq.contains("\x1b[?25h"),
+        "suspend sequence must emit DECTCEM show-cursor (\\x1b[?25h), got: {seq:?}"
+    );
+    assert!(
+        seq.contains("\x1b[?1049l"),
+        "suspend sequence must leave alternate screen, got: {seq:?}"
+    );
+}
+
+#[test]
 fn test_ratatui_test_backend_renders_cards_preview_and_help() {
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),

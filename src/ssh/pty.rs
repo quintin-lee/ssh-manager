@@ -115,12 +115,16 @@ struct RawModeGuard {
 impl RawModeGuard {
     fn enter() -> Self {
         let active = crossterm::terminal::enable_raw_mode().is_ok();
+        let mut stdout = io::stdout();
+        let _ = crossterm::execute!(stdout, crossterm::cursor::Show);
         Self { active }
     }
 }
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        let _ = crossterm::execute!(stdout, crossterm::cursor::Show);
         if self.active {
             let _ = crossterm::terminal::disable_raw_mode();
         }

@@ -233,11 +233,8 @@ fn run() -> Result<i32, AppError> {
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableBracketedPaste,
-            crossterm::terminal::LeaveAlternateScreen
-        );
+        let mut stdout = std::io::stdout();
+        let _ = ssh_manager::tui::write_suspend_sequence(&mut stdout);
         let _ = crossterm::terminal::disable_raw_mode();
         default_hook(info);
     }));
