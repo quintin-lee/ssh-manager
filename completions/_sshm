@@ -1,9 +1,17 @@
 #compdef sshm
 
 _sshm_nodes() {
-    local conf="${SSH_MANAGER_CONFIG:-${HOME}/.config/ssh-manager/config.yaml}"
-    [[ -f /etc/ssh-manager/config.yaml ]] && conf="/etc/ssh-manager/config.yaml"
-    [[ -f "$conf" ]] || return 1
+    local conf=""
+    if [[ -n "${SSH_MANAGER_CONFIG:-}" && -f "$SSH_MANAGER_CONFIG" ]]; then
+        conf="$SSH_MANAGER_CONFIG"
+    elif [[ -f "${HOME}/.config/ssh-manager/config.yaml" ]]; then
+        conf="${HOME}/.config/ssh-manager/config.yaml"
+    elif [[ -f /etc/ssh-manager/config.yaml ]]; then
+        conf="/etc/ssh-manager/config.yaml"
+    elif [[ -f ./config.yaml ]]; then
+        conf="./config.yaml"
+    fi
+    [[ -n "$conf" && -f "$conf" ]] || return 1
     grep -E '^\s*-?\s*name:\s*' "$conf" 2>/dev/null | sed 's/.*name:\s*//;s/^"//;s/"$//;s/^'\''//;s/'\''$//'
 }
 
@@ -15,6 +23,11 @@ _sshm() {
         '(--help -h)'{--help,-h}'[Show help message]' \
         '(--version -v)'{--version,-v}'[Show version information]' \
         '--config[Use specified config file]:config file:_files' \
+        '--validate[Validate config file syntax]' \
+        '--import-ssh-config[Import Host entries from SSH config]:ssh config:_files' \
+        '--export-ssh-config[Export nodes to SSH config format]' \
+        '--list[List nodes]' \
+        '--format[Output format for --list]:format:(text json)' \
         '*:node name:->nodes'
 
     case "$state" in

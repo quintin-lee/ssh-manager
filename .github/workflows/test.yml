@@ -41,7 +41,7 @@ jobs:
 
       - name: Lint scripts
         run: |
-          shellcheck --severity=warning bin/sshm.sh scripts/*.sh lib/*.sh
+          shellcheck bin/sshm.sh scripts/*.sh lib/*.sh completions/sshm.bash
 
       - name: Run tests
         run: |
@@ -56,7 +56,8 @@ jobs:
         run: |
           VERSION_FILE=$(cat VERSION)
           echo "VERSION file: $VERSION_FILE"
-          grep -q "v${VERSION_FILE}" bin/sshm.sh && echo "Version matches" || echo "WARNING: version mismatch"
+          [[ "$VERSION_FILE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(bash bin/sshm.sh --version)" == "SSH Manager v${VERSION_FILE}" ]]
 
   package-verify:
     needs: lint-and-test

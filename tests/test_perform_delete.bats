@@ -35,101 +35,76 @@ nodes:
     pass: "secret"
     keypath: ""
 EOF
+
+    source "${TEST_DIR}/../bin/sshm.sh"
+    _SSHM_CONF="$CONFIG_FILE"
+    sleep() { :; }
 }
 
 teardown() {
     rm -rf "$WORK_DIR"
 }
 
-perform_delete_sim() {
-    local config="$1"
-    local id="$2"
-    local tmp_file
-    tmp_file=$(mktemp)
-    local current_id=0
-    local skip=0
-
-    while IFS= read -r line; do
-        if [[ "$line" =~ ^[[:space:]]*-[[:space:]]*name:[[:space:]]* ]]; then
-            current_id=$((current_id + 1))
-            if [[ $current_id -eq $id ]]; then
-                skip=1
-                continue
-            else
-                skip=0
-            fi
-        fi
-
-        if [[ $skip -eq 1 ]]; then
-            if [[ "$line" =~ ^[[:space:]]*-[[:space:]]*name:[[:space:]]* ]]; then
-                skip=0
-                echo "$line" >>"$tmp_file"
-            fi
-            continue
-        fi
-
-        echo "$line" >>"$tmp_file"
-    done <"$config"
-
-    echo "$tmp_file"
-}
-
 @test "perform_delete removes middle node correctly" {
-    source "${TEST_DIR}/../lib/yaml_parser.sh"
+    perform_delete 2 <<< "y"
 
-    local result_file
-    result_file=$(perform_delete_sim "$CONFIG_FILE" 2)
-
-    get_all_nodes "$result_file"
+    get_all_nodes "$CONFIG_FILE"
     [[ ${#NODES_ARRAY[@]} -eq 2 ]]
 
-    get_all_nodes "$result_file" "delete-me"
+    get_all_nodes "$CONFIG_FILE" "delete-me"
     [[ ${#NODES_ARRAY[@]} -eq 0 ]]
 
-    get_all_nodes "$result_file" "keep1"
+    get_all_nodes "$CONFIG_FILE" "keep1"
     [[ ${#NODES_ARRAY[@]} -eq 1 ]]
 
-    get_all_nodes "$result_file" "keep2"
+    get_all_nodes "$CONFIG_FILE" "keep2"
     [[ ${#NODES_ARRAY[@]} -eq 1 ]]
-
-    rm -f "$result_file"
 }
 
-@test "perform_delete on non-existent id makes no changes" {
-    local result_file
-    result_file=$(perform_delete_sim "$CONFIG_FILE" 99)
+@test "perform_delete on non-existent id fails without modifying config" {
+    local before
+    before=$(cat "$CONFIG_FILE")
 
-    diff "$CONFIG_FILE" "$result_file"
-    rm -f "$result_file"
+    run perform_delete 99
+    [[ "$status" -ne 0 ]]
+    [[ "$(cat "$CONFIG_FILE")" == "$before" ]]
 }
 
 @test "perform_delete on first node works" {
-    source "${TEST_DIR}/../lib/yaml_parser.sh"
+    perform_delete 1 <<< "y"
 
-    local result_file
-    result_file=$(perform_delete_sim "$CONFIG_FILE" 1)
-
-    get_all_nodes "$result_file"
+    get_all_nodes "$CONFIG_FILE"
     [[ ${#NODES_ARRAY[@]} -eq 2 ]]
 
-    get_all_nodes "$result_file" "keep1"
+    get_all_nodes "$CONFIG_FILE" "keep1"
     [[ ${#NODES_ARRAY[@]} -eq 0 ]]
-
-    rm -f "$result_file"
 }
 
 @test "perform_delete on only node leaves empty nodes header" {
-    local config="${WORK_DIR}/single.yaml"
-    cat > "$config" << 'EOF'
+    local single="${WORK_DIR}/single.yaml"
+    cat > "$single" << 'EOF'
 nodes:
   - name: only
     host: 1.2.3.4
     user: root
 EOF
+    _SSHM_CONF="$single"
+    perform_delete 1 <<< "y"
 
-    local result_file
-    result_file=$(perform_delete_sim "$config" 1)
+    grep -q "^nodes:" "$single"
+    get_all_nodes "$single"
+    [[ ${#NODES_ARRAY[@]} -eq 0 ]]
+}
 
-    grep -q "^nodes:" "$result_file"
-    rm -f "$result_file"
+@test "_undo_delete restores last deleted node" {
+    perform_delete 2 <<< "y"
+    get_all_nodes "$CONFIG_FILE"
+    [[ ${#NODES_ARRAY[@]} -eq 2 ]]
+
+    _undo_delete
+    get_all_nodes "$CONFIG_FILE"
+    [[ ${#NODES_ARRAY[@]} -eq 3 ]]
+
+    get_all_nodes "$CONFIG_FILE" "delete-me"
+    [[ ${#NODES_ARRAY[@]} -eq 1 ]]
 }

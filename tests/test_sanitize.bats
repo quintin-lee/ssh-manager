@@ -2,23 +2,9 @@
 
 load test_helper
 
-sanitize_yaml_value() {
-    local val="$1"
-    local need_quote=0
-
-    if [[ "$val" == *:* || "$val" == *\#* || "$val" == *\"* || "$val" == *\\* ]]; then
-        need_quote=1
-    elif [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
-        need_quote=1
-    fi
-
-    if [[ "$need_quote" -eq 1 ]]; then
-        val="${val//\\/\\\\}"
-        val="${val//\"/\\\"}"
-        echo "\"$val\""
-    else
-        echo "$val"
-    fi
+setup() {
+    TEST_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)"
+    source "${TEST_DIR}/../lib/node_cmd.sh"
 }
 
 @test "sanitize: plain string passes through" {

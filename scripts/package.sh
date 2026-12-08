@@ -77,6 +77,8 @@ mkdir -p "${STAGING_DIR}/usr/share/doc/${APP_NAME}"
 mkdir -p "${STAGING_DIR}/usr/share/licenses/${APP_NAME}"
 mkdir -p "${STAGING_DIR}/usr/share/bash-completion/completions"
 mkdir -p "${STAGING_DIR}/usr/share/zsh/site-functions"
+mkdir -p "${STAGING_DIR}/usr/share/fish/vendor_completions.d"
+mkdir -p "${STAGING_DIR}/usr/share/man/man1"
 
 cp "${PROJECT_ROOT}/bin/sshm.sh" "${STAGING_DIR}/usr/bin/sshm"
 chmod 755 "${STAGING_DIR}/usr/bin/sshm"
@@ -92,12 +94,12 @@ chmod 644 "${STAGING_DIR}/usr/share/ssh-manager/VERSION"
 
 cp "${PROJECT_ROOT}/completions/sshm.bash" "${STAGING_DIR}/usr/share/bash-completion/completions/sshm"
 cp "${PROJECT_ROOT}/completions/_sshm" "${STAGING_DIR}/usr/share/zsh/site-functions/_sshm"
+cp "${PROJECT_ROOT}/completions/sshm.fish" "${STAGING_DIR}/usr/share/fish/vendor_completions.d/sshm.fish"
+cp "${PROJECT_ROOT}/doc/sshm.1" "${STAGING_DIR}/usr/share/man/man1/sshm.1"
 cp "${PROJECT_ROOT}/conf/config.yaml" "${STAGING_DIR}/etc/ssh-manager/config.yaml"
 chmod 644 "${STAGING_DIR}/etc/ssh-manager/config.yaml"
 cp "${PROJECT_ROOT}/conf/config.yaml" "${STAGING_DIR}/etc/ssh-manager/config.yaml.default"
 chmod 644 "${STAGING_DIR}/etc/ssh-manager/config.yaml.default"
-
-sed -i 's#^CONF="${SSH_MANAGER_CONFIG:-config\.yaml}"#CONF="${SSH_MANAGER_CONFIG:-/etc/ssh-manager/config.yaml}"#' "${STAGING_DIR}/usr/bin/sshm"
 
 [ -f "${PROJECT_ROOT}/README.md" ] && cp "${PROJECT_ROOT}/README.md" "${STAGING_DIR}/usr/share/doc/${APP_NAME}/README.md"
 
@@ -159,11 +161,15 @@ mkdir -p %{buildroot}/etc/ssh-manager
 mkdir -p %{buildroot}/usr/share/ssh-manager
 mkdir -p %{buildroot}/usr/share/bash-completion/completions
 mkdir -p %{buildroot}/usr/share/zsh/site-functions
+mkdir -p %{buildroot}/usr/share/fish/vendor_completions.d
+mkdir -p %{buildroot}/usr/share/man/man1
 cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/bin/* %{buildroot}/usr/bin/
 cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/etc/ssh-manager/* %{buildroot}/etc/ssh-manager/
 cp -r ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/ssh-manager/* %{buildroot}/usr/share/ssh-manager/
 find ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/bash-completion -type f -exec cp {} %{buildroot}/usr/share/bash-completion/completions/ \; 2>/dev/null || true
 find ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/zsh -type f -exec cp {} %{buildroot}/usr/share/zsh/site-functions/ \; 2>/dev/null || true
+find ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/fish -type f -exec cp {} %{buildroot}/usr/share/fish/vendor_completions.d/ \; 2>/dev/null || true
+find ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/man/man1 -type f -exec cp {} %{buildroot}/usr/share/man/man1/ \; 2>/dev/null || true
 %files
 /usr/bin/sshm
 %config(noreplace) /etc/ssh-manager/config.yaml
@@ -179,6 +185,8 @@ find ${RPM_ROOT}/BUILD/${TAR_NAME}/usr/share/zsh -type f -exec cp {} %{buildroot
 /usr/share/ssh-manager/VERSION
 /usr/share/bash-completion/completions/sshm
 /usr/share/zsh/site-functions/_sshm
+/usr/share/fish/vendor_completions.d/sshm.fish
+/usr/share/man/man1/sshm.1
 EOF
         rpmbuild --define "_topdir ${RPM_ROOT}" -bb "${RPM_ROOT}/SPECS/${APP_NAME}.spec"
         find "${RPM_ROOT}/RPMS" -name "*.rpm" -exec cp {} "${OUTPUT_DIR}/" \;
@@ -207,6 +215,7 @@ build_tarball() {
     mkdir -p "${TAR_DIR}/bin"
     mkdir -p "${TAR_DIR}/conf"
     mkdir -p "${TAR_DIR}/lib"
+    mkdir -p "${TAR_DIR}/doc"
     mkdir -p "${TAR_DIR}/completions"
     cp "${PROJECT_ROOT}/bin/sshm.sh" "${TAR_DIR}/bin/sshm.sh"
     cp "${PROJECT_ROOT}/conf/config.yaml" "${TAR_DIR}/conf/config.yaml"
@@ -217,6 +226,8 @@ build_tarball() {
     cp "${PROJECT_ROOT}/VERSION" "${TAR_DIR}/VERSION"
     cp "${PROJECT_ROOT}/completions/sshm.bash" "${TAR_DIR}/completions/sshm.bash" 2>/dev/null || true
     cp "${PROJECT_ROOT}/completions/_sshm" "${TAR_DIR}/completions/_sshm" 2>/dev/null || true
+    cp "${PROJECT_ROOT}/completions/sshm.fish" "${TAR_DIR}/completions/sshm.fish" 2>/dev/null || true
+    cp "${PROJECT_ROOT}/doc/sshm.1" "${TAR_DIR}/doc/sshm.1" 2>/dev/null || true
     cp "${PROJECT_ROOT}/scripts/install.sh" "${TAR_DIR}/install.sh"
     chmod +x "${TAR_DIR}/install.sh" "${TAR_DIR}/bin/sshm.sh"
     tar -czf "${OUTPUT_DIR}/${TAR_NAME}.tar.gz" -C "${BUILD_DIR}" "${TAR_NAME}"

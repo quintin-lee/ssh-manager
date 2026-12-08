@@ -1,4 +1,4 @@
-.TH SSHM 1 "2026-06-09" "SSH Manager v0.2" "User Commands"
+.TH SSHM 1 "2026-12-08" "SSH Manager" "User Commands"
 .SH NAME
 sshm \- SSH connection manager with interactive TUI
 .SH SYNOPSIS
@@ -12,14 +12,14 @@ It wraps \fBexpect\fR(1) to automate password and key-based authentication.
 .PP
 Run \fBsshm\fR without arguments to enter the interactive list view.
 .TP
-.B \(ua \(da
-Navigate between nodes (selected row is highlighted)
+.B \(ua \(da / g G
+Navigate between nodes or jump to top / bottom
 .TP
-.B Enter
-Connect to the selected node
+.B Enter / 1\-9
+Connect to the selected node or quick-connect by index
 .TP
 .B Type
-Filter nodes in real-time by name or host
+Filter nodes in real-time by name, host, or \fB#tag\fR
 .TP
 .B ESC
 Clear current filter
@@ -27,17 +27,23 @@ Clear current filter
 .B s
 Cycle sort mode: by group, by name, by status
 .TP
-.B a
-Add a new node
+.B a / e
+Add a new node or edit the selected node
 .TP
-.B d
-Toggle delete mode (select node with Enter to delete)
+.B d / u
+Toggle delete mode (Enter confirms) or undo last deletion
 .TP
-.B e / i
-Export/import configuration (base64 or file)
+.B p
+Preview selected node details
+.TP
+.B x / i
+Export/import configuration (Base64 or file)
 .TP
 .B r
 Show recent connections history
+.TP
+.B t
+Switch TUI color theme
 .TP
 .B h
 Show help
@@ -50,7 +56,7 @@ Clear filter and return to top of list
 .SS Command-line direct connect
 .PP
 \fBsshm \fIkeyword\fR
-Search nodes by keyword. If exactly one match, connect directly.
+Search nodes by keyword (supports \fB#tag\fR). If exactly one match, connect directly.
 If multiple matches, list them with details.
 .SH OPTIONS
 .TP
@@ -66,8 +72,17 @@ Use specified YAML config file
 .B \-\-validate
 Validate config file syntax and report node count
 .TP
-.BI \-\-import-ssh-config " file"
+.BI \-\-import\-ssh\-config " file"
 Import Host entries from \fB~/.ssh/config\fP format
+.TP
+.B \-\-export\-ssh\-config
+Export configured nodes in OpenSSH config format
+.TP
+.B \-\-list
+List configured nodes
+.TP
+.BI \-\-format " fmt"
+Output format for \fB\-\-list\fP: \fBtext\fP (default) or \fBjson\fP
 .SH CONFIGURATION
 .SS File format
 YAML file with a top-level \fBnodes:\fP list:
@@ -81,9 +96,12 @@ nodes:
     user: admin
     type: pass
     pass: "password"
+    keypath: ""
+    tags: "prod,web"
 .fi
 .PP
 For key-based auth, use \fBtype: key\fP and specify \fBkeypath\fP.
+Password fields also support \fB(env:VAR)\fP or \fB${VAR}\fP references.
 .SS Config file priority
 .TP
 1.
@@ -106,7 +124,7 @@ For key-based auth, use \fBtype: key\fP and specify \fBkeypath\fP.
 Default user configuration file
 .TP
 .I ~/.cache/ssh-manager-history
-Recent connection history (last 10)
+Recent connection history
 .TP
 .I /etc/ssh-manager/config.yaml
 System-wide default configuration
@@ -120,10 +138,10 @@ Bash: \fBsource /usr/share/bash-completion/completions/sshm\fP
 .br
 Zsh:  automatically loaded from \fB/usr/share/zsh/site-functions/_sshm\fP
 .br
-Fish: \fBsource /usr/share/fish/vendor_completions.d/sshm.fish\fP
+Fish: automatically loaded from \fB/usr/share/fish/vendor_completions.d/sshm.fish\fP
 .SH SEE ALSO
 .BR ssh (1),
 .BR expect (1),
-.BR ssh-keygen (1)
+.BR ssh\-keygen (1)
 .SH LICENSE
 MIT

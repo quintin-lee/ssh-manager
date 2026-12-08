@@ -67,6 +67,7 @@ package() {
     mkdir -p "${pkgdir}/usr/share/licenses/ssh-manager"
     mkdir -p "${pkgdir}/usr/share/bash-completion/completions"
     mkdir -p "${pkgdir}/usr/share/zsh/site-functions"
+    mkdir -p "${pkgdir}/usr/share/fish/vendor_completions.d"
     mkdir -p "${pkgdir}/usr/share/man/man1"
 
     cp "${startdir}/bin/sshm.sh" "${pkgdir}/usr/bin/sshm"
@@ -85,6 +86,8 @@ package() {
     chmod 644 "${pkgdir}/usr/share/bash-completion/completions/sshm"
     cp "${startdir}/completions/_sshm" "${pkgdir}/usr/share/zsh/site-functions/_sshm"
     chmod 644 "${pkgdir}/usr/share/zsh/site-functions/_sshm"
+    cp "${startdir}/completions/sshm.fish" "${pkgdir}/usr/share/fish/vendor_completions.d/sshm.fish"
+    chmod 644 "${pkgdir}/usr/share/fish/vendor_completions.d/sshm.fish"
     cp "${startdir}/doc/sshm.1" "${pkgdir}/usr/share/man/man1/sshm.1"
     chmod 644 "${pkgdir}/usr/share/man/man1/sshm.1"
 
@@ -94,8 +97,6 @@ package() {
     # Also provide the .default template
     cp "${startdir}/conf/config.yaml" "${pkgdir}/etc/ssh-manager/config.yaml.default"
     chmod 644 "${pkgdir}/etc/ssh-manager/config.yaml.default"  # 所有人可读
-
-    sed -i 's#^CONF="${SSH_MANAGER_CONFIG:-config\.yaml}"#CONF="${SSH_MANAGER_CONFIG:-/etc/ssh-manager/config.yaml}"#'  ${pkgdir}/usr/bin/sshm
 
     if [[ -f "${startdir}/README.md" ]]; then
         cp "${startdir}/README.md" "${pkgdir}/usr/share/doc/ssh-manager/README.md"

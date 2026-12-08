@@ -52,6 +52,8 @@ cp "${PROJECT_ROOT}/lib/ssh_connect.tcl" "${PAYLOAD_DIR}/lib/ssh_connect.tcl"
 cp "${PROJECT_ROOT}/VERSION" "${PAYLOAD_DIR}/VERSION"
 cp "${PROJECT_ROOT}/completions/sshm.bash" "${PAYLOAD_DIR}/completions/sshm.bash"
 cp "${PROJECT_ROOT}/completions/_sshm" "${PAYLOAD_DIR}/completions/_sshm"
+cp "${PROJECT_ROOT}/completions/sshm.fish" "${PAYLOAD_DIR}/completions/sshm.fish"
+cp "${PROJECT_ROOT}/doc/sshm.1" "${PAYLOAD_DIR}/doc/sshm.1"
 [ -f "${PROJECT_ROOT}/README.md" ] && cp "${PROJECT_ROOT}/README.md" "${PAYLOAD_DIR}/doc/README.md"
 
 # 3. Create the Internal Install Script
@@ -90,9 +92,6 @@ fi
 echo "Installing binary to ${INSTALL_BIN}..."
 cp bin/sshm "${INSTALL_BIN}"
 chmod 755 "${INSTALL_BIN}"
-
-# Update config path in the installed script to point to /etc/ssh-manager/config.yaml
-sed_i 's#^CONF="${SSH_MANAGER_CONFIG:-config\.yaml}"#CONF="${SSH_MANAGER_CONFIG:-/etc/ssh-manager/config.yaml}"#' "${INSTALL_BIN}"
 
 # Install library
 echo "Installing library..."
@@ -139,6 +138,16 @@ if [ -f completions/_sshm ]; then
     mkdir -p /usr/share/zsh/site-functions
     cp completions/_sshm /usr/share/zsh/site-functions/_sshm
     chmod 644 /usr/share/zsh/site-functions/_sshm
+fi
+if [ -f completions/sshm.fish ]; then
+    mkdir -p /usr/share/fish/vendor_completions.d
+    cp completions/sshm.fish /usr/share/fish/vendor_completions.d/sshm.fish
+    chmod 644 /usr/share/fish/vendor_completions.d/sshm.fish
+fi
+if [ -f doc/sshm.1 ]; then
+    mkdir -p /usr/local/share/man/man1
+    cp doc/sshm.1 /usr/local/share/man/man1/sshm.1
+    chmod 644 /usr/local/share/man/man1/sshm.1
 fi
 
 # Verify library files were installed correctly
@@ -199,6 +208,8 @@ rmdir ${INSTALL_LIB_DIR} 2>/dev/null || true
 rmdir /usr/share/ssh-manager 2>/dev/null || true
 rm -f /usr/share/bash-completion/completions/sshm
 rm -f /usr/share/zsh/site-functions/_sshm
+rm -f /usr/share/fish/vendor_completions.d/sshm.fish
+rm -f /usr/local/share/man/man1/sshm.1
 rm -f /usr/local/bin/sshm-uninstall
 # Optional: remove config dir?
 # rm -rf ${INSTALL_CONF_DIR}

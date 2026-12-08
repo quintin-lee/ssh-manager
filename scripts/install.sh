@@ -269,6 +269,18 @@ if [ -f "completions/_sshm" ]; then
     cp completions/_sshm /usr/share/zsh/site-functions/_sshm
     chmod 644 /usr/share/zsh/site-functions/_sshm
 fi
+if [ -f "completions/sshm.fish" ]; then
+    log_info "安装 fish 补全..."
+    mkdir -p /usr/share/fish/vendor_completions.d
+    cp completions/sshm.fish /usr/share/fish/vendor_completions.d/sshm.fish
+    chmod 644 /usr/share/fish/vendor_completions.d/sshm.fish
+fi
+if [ -f "doc/sshm.1" ]; then
+    log_info "安装 man 手册..."
+    mkdir -p /usr/local/share/man/man1
+    cp doc/sshm.1 /usr/local/share/man/man1/sshm.1
+    chmod 644 /usr/local/share/man/man1/sshm.1
+fi
 
 # 安装配置模板
 log_info "安装配置模板..."
@@ -410,10 +422,11 @@ rm -f "$LIB_PATH/VERSION" 2>/dev/null || true
 rmdir "$LIB_PATH" 2>/dev/null || true
 unset _f
 
-# 删除补全文件
+# 删除补全文件和 man 手册
 rm -f /usr/share/bash-completion/completions/sshm 2>/dev/null || true
 rm -f /usr/share/zsh/site-functions/_sshm 2>/dev/null || true
 rm -f /usr/share/fish/vendor_completions.d/sshm.fish 2>/dev/null || true
+rm -f /usr/local/share/man/man1/sshm.1 2>/dev/null || true
 
 # 删除配置目录（如果为空）
 if [ -d "$CONF_DIR" ]; then

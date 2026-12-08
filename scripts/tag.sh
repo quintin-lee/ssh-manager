@@ -34,8 +34,8 @@ else
     read -r -p "New version: " NEW_VERSION
 fi
 
-# Validate semver format (X.Y.Z)
-if ! echo "$NEW_VERSION" | grep -qP '^\d+\.\d+\.\d+$'; then
+# Validate semver format (X.Y.Z) - portable across GNU and macOS
+if [[ ! "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Error: version must be in X.Y.Z format (e.g. 0.6.0)"
     exit 1
 fi
