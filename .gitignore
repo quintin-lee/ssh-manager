@@ -22,3 +22,5 @@ Thumbs.db
 config.yaml
 .agent/
 .codegraph/
+.worktrees/
+.superpowers/
