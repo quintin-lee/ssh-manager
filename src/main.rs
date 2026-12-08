@@ -7,10 +7,13 @@ use ssh_manager::config::{
     backup_config, enforce_permissions_600, init_config, resolve_existing_config,
 };
 use ssh_manager::error::{AppError, VERSION};
+use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_str};
+use ssh_manager::ssh::{connect_node, default_known_hosts_path, TtyPrompter};
 use std::fs;
 use std::path::PathBuf;
 use std::process;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize)]
 struct JsonNodeItem<'a> {
@@ -216,7 +219,14 @@ fn run() -> Result<i32, AppError> {
             1 => {
                 let (_idx, node) = matches[0];
                 println!("连接: {} ({}:{})", node.name, node.host, node.port);
-                return Err(AppError::Message("SSH 连接引擎尚未接入".to_string()));
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64;
+                let _ = record_connection(&default_history_path(&home), &node.name, &node.host, ts);
+                let known_hosts = default_known_hosts_path(&home);
+                let rt = tokio::runtime::Runtime::new()?;
+                return rt.block_on(connect_node(&cfg, node, &known_hosts, &TtyPrompter));
             }
             count => {
                 println!("找到 {count} 个匹配节点:");

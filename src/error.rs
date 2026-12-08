@@ -62,6 +62,9 @@ pub enum AppError {
     #[error("无法解析主机名: {0}")]
     DnsResolution(String),
 
+    #[error("SSH 协议错误: {0}")]
+    Ssh(#[from] russh::Error),
+
     #[error("IO 错误: {0}")]
     Io(#[from] io::Error),
 }
@@ -75,17 +78,29 @@ impl AppError {
             Self::HostUnreachable(_) => SshExitCode::HostUnreachable.as_i32(),
             Self::HostKeyMismatch(_) => SshExitCode::HostKeyFailed.as_i32(),
             Self::DnsResolution(_) => SshExitCode::DnsFailed.as_i32(),
-            Self::Io(err) => match err.kind() {
-                io::ErrorKind::TimedOut => SshExitCode::Timeout.as_i32(),
-                io::ErrorKind::ConnectionRefused => SshExitCode::ConnectionRefused.as_i32(),
-                io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
-                    SshExitCode::HostUnreachable.as_i32()
+            Self::Ssh(err) => match err {
+                russh::Error::InactivityTimeout | russh::Error::KeepaliveTimeout => {
+                    SshExitCode::Timeout.as_i32()
                 }
-                io::ErrorKind::PermissionDenied => SshExitCode::AuthFailed.as_i32(),
+                russh::Error::NotAuthenticated => SshExitCode::AuthFailed.as_i32(),
+                russh::Error::IO(io_err) => io_kind_to_exit_code(io_err.kind()),
                 _ => 1,
             },
+            Self::Io(err) => io_kind_to_exit_code(err.kind()),
             _ => 1,
         }
+    }
+}
+
+fn io_kind_to_exit_code(kind: io::ErrorKind) -> i32 {
+    match kind {
+        io::ErrorKind::TimedOut => SshExitCode::Timeout.as_i32(),
+        io::ErrorKind::ConnectionRefused => SshExitCode::ConnectionRefused.as_i32(),
+        io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
+            SshExitCode::HostUnreachable.as_i32()
+        }
+        io::ErrorKind::PermissionDenied => SshExitCode::AuthFailed.as_i32(),
+        _ => 1,
     }
 }
 
