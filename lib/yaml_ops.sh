@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ============================================================================
-# yaml_ops.sh — YAML serialization for node operations
+# yaml_ops.sh — YAML serialization and mutation for node operations
 #
-# Generates YAML output blocks for saving/exporting node configuration.
-# Used by node CRUD functions to construct proper YAML syntax.
+# Generates YAML output blocks and safely mutates config.yaml without
+# relying on GNU/BSD sed differences.
 #
 # Key functions:
-#   _yaml_node_block     — generate YAML block for a single node
-#   _build_config_yaml   — compose full config YAML from updated node list
-#   _export_nodes        — render config as SSH config format
+#   _yaml_node_block   — generate YAML block for a single node
+#   _yaml_delete_node  — remove a node by 1-based ID into a temp file
+#   _yaml_append_node  — append a node block cleanly to config file
 # ============================================================================
 
 _yaml_node_block() {
@@ -31,34 +31,52 @@ _yaml_delete_node() {
     local id=$2
     local tmp_file
     tmp_file=$(mktemp) || { _echo "${RED}错误：无法创建临时文件${RESET}" >&2; return 1; }
-    local current_id=0 skip=0
 
-    while IFS= read -r line; do
+    local current_id=0 skip=0 has_nodes_hdr=0 prev_blank=0
+    local -a out_lines=()
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ ^nodes:[[:space:]]*$ ]]; then
+            has_nodes_hdr=1
+        fi
+
         if [[ "$line" =~ ^[[:space:]]*-[[:space:]]*name:[[:space:]]* ]]; then
-            current_id=$((current_id + 1))
+            ((++current_id))
             if [[ $current_id -eq $id ]]; then
                 skip=1
                 continue
             else
                 skip=0
             fi
-        fi
-
-        if [[ $skip -eq 1 ]]; then
-            if [[ "$line" =~ ^[[:space:]]*-[[:space:]]*name:[[:space:]]* ]]; then
+        elif [[ $skip -eq 1 ]]; then
+            # Stop skipping if a new top-level key starts (non-indented, non-blank, non-comment)
+            if [[ -n "$line" && ! "$line" =~ ^[[:space:]] && ! "$line" =~ ^# ]]; then
                 skip=0
-                echo "$line" >>"$tmp_file"
+            else
+                continue
             fi
-            continue
         fi
 
-        echo "$line" >>"$tmp_file"
+        # Collapse consecutive blank lines
+        if [[ "$line" =~ ^[[:space:]]*$ ]]; then
+            if [[ $prev_blank -eq 1 ]]; then
+                continue
+            fi
+            prev_blank=1
+        else
+            prev_blank=0
+        fi
+        out_lines+=("$line")
     done <"$conf"
 
-    sed_i '/^[[:space:]]*$/N;/^[[:space:]]*\n[[:space:]]*$/D' "$tmp_file"
-    if [[ $(head -n1 "$tmp_file" | tr -d '[:space:]') != "nodes:" ]]; then
-        sed_i '1i nodes:' "$tmp_file"
-    fi
+    {
+        if [[ $has_nodes_hdr -eq 0 ]]; then
+            printf 'nodes:\n'
+        fi
+        if [[ ${#out_lines[@]} -gt 0 ]]; then
+            printf '%s\n' "${out_lines[@]}"
+        fi
+    } >"$tmp_file"
 
     echo "$tmp_file"
 }
@@ -66,6 +84,14 @@ _yaml_delete_node() {
 _yaml_append_node() {
     local conf="$1"
     shift
-    sed_i -e '$a\' "$conf" 2>/dev/null || true
+    if [[ ! -s "$conf" ]]; then
+        printf 'nodes:\n' >"$conf"
+    else
+        local last_char
+        last_char=$(tail -c 1 "$conf" 2>/dev/null || true)
+        if [[ -n "$last_char" ]]; then
+            printf '\n' >>"$conf"
+        fi
+    fi
     _yaml_node_block "$@" >>"$conf"
 }

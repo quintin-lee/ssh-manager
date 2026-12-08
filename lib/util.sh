@@ -45,3 +45,13 @@ _ping_check() {
         ping -c 1 -W 1 "$host" &>/dev/null
     fi
 }
+
+_json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\t'/\\t}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\n'/\\n}"
+    printf '%s' "$s"
+}
