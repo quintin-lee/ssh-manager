@@ -3,14 +3,15 @@
 基于 expect 的 SSH 连接管理工具。方向键导航、实时过滤、命令行直连、5 种打包格式。
 
 [![Tests](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml)
+[![Package](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml)
 ![Version](https://img.shields.io/badge/version-0.5.5-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 
 ## 项目状态
 
-- **稳定性**：核心功能（连接管理、交互式列表、配置导入/导出）已稳定，覆盖 73 个单元测试
-- **CI**：每次 push 由 GitHub Actions 验证（`lint-and-test` 静态检查 + 单元测试，以及 `package-verify` 五种包格式的安装→运行→卸载循环）
+- **稳定性**：核心功能（连接管理、交互式列表、配置导入/导出）已稳定，覆盖 86 个单元测试（含 Expect 模拟连接测试）
+- **CI**：每次 push / PR 自动执行静态检查（ShellCheck）、语法与测试（Bats），以及五种包格式（deb/rpm/run/tarball/Arch）的安装→运行→卸载验证；支持 GitHub Actions、GitLab CI、Gitea Actions 与本地 Git Hooks
 - **支持平台**：Linux（deb/rpm/run/tarball）、macOS（源码直接运行）
 - **打包格式**：`.deb`、`.rpm`、`.run`（自解压）、通用 `tarball`、Arch `pkg.tar.zst`
 
@@ -69,7 +70,8 @@ sshm
 | 排序切换 | `s`（按组→按名→按状态） |
 | 添加节点 | `a`（表单模式，数字键改字段，Enter 保存） |
 | 删除节点 | `d`（再按退出删除模式） |
-| 导出/导入配置 | `e` / `i` |
+| 编辑/预览节点 | `e` / `p` |
+| 导出/导入配置 | `x` / `i` |
 | 连接历史 | `r` |
 | 帮助 | `h` |
 | 退出 | `q` |

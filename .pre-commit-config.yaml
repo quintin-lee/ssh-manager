@@ -1,0 +1,18 @@
+repos:
+  - repo: local
+    hooks:
+      - id: sshm-syntax
+        name: Bash syntax check (bash -n)
+        entry: bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' --
+        language: system
+        files: '\.(sh|bash)$'
+      - id: sshm-shellcheck
+        name: ShellCheck lint
+        entry: shellcheck
+        language: system
+        files: '\.(sh|bash)$'
+      - id: sshm-ci-check
+        name: SSH Manager CI check
+        entry: ./scripts/ci-check.sh --quick
+        language: system
+        pass_filenames: false

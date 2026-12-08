@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-and-test:
     strategy:
@@ -16,11 +20,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Bash 5 (macOS)
+      - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install bash expect
+          brew install bash expect shellcheck
           echo "$(brew --prefix)/bin" >> $GITHUB_PATH
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq shellcheck expect iputils-ping
 
       - name: Install Bats
         run: |
@@ -29,35 +39,8 @@ jobs:
           sudo ./install.sh /usr/local
           bats --version
 
-      - name: Install ShellCheck (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq || true; sudo apt-get install -y -qq shellcheck expect iputils-ping
-
-      - name: Install ShellCheck (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install shellcheck
-
-      - name: Lint scripts
-        run: |
-          shellcheck bin/sshm.sh scripts/*.sh lib/*.sh completions/sshm.bash
-
-      - name: Run tests
-        run: |
-          bats tests/
-
-      - name: Syntax check
-        run: |
-          bash -n bin/sshm.sh
-          for f in scripts/*.sh lib/*.sh; do bash -n "$f" || exit 1; done
-
-      - name: Check version consistency
-        run: |
-          VERSION_FILE=$(cat VERSION)
-          echo "VERSION file: $VERSION_FILE"
-          [[ "$VERSION_FILE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$(bash bin/sshm.sh --version)" == "SSH Manager v${VERSION_FILE}" ]]
+      - name: Run CI checks (syntax, shellcheck, version, bats + expect mocks)
+        run: ./scripts/ci-check.sh
 
   package-verify:
     needs: lint-and-test
@@ -73,11 +56,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq || true
-          # Install host deps separately so a missing 'makeself' in apt
-          # cannot abort the whole step and leave 'expect' uninstalled.
           sudo apt-get install -y -qq rpm expect iputils-ping
-          # 'makeself' is not always available via apt; provide it from source
-          # (needed to build the .run installer in the 'run' verify step).
           if ! command -v makeself >/dev/null 2>&1; then
             git clone --depth 1 https://github.com/megastep/makeself.git /tmp/makeself
             sudo cp /tmp/makeself/makeself.sh /usr/local/bin/makeself
@@ -91,12 +70,7 @@ jobs:
           ./scripts/package.sh
           sudo dpkg -i dist/ssh-manager_*.deb
           hash -r
-          sshm --version && sshm --help
-          printf 'nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n' > /tmp/test-config.yaml
-          sshm --config /tmp/test-config.yaml --validate
-          echo "=== verify completions ==="
-          test -f /usr/share/bash-completion/completions/sshm && echo "bash completion: OK"
-          test -f /usr/share/zsh/site-functions/_sshm && echo "zsh completion: OK"
+          ./scripts/verify-install.sh
           source /usr/share/bash-completion/completions/sshm
           complete -p sshm && echo "bash complete registered: OK"
           sudo apt remove -y ssh-manager || sudo dpkg -r ssh-manager
@@ -108,12 +82,7 @@ jobs:
             dnf install -y expect iputils rpm-build
             ./scripts/package.sh
             rpm -ivh dist/ssh-manager-*.noarch.rpm
-            sshm --version && sshm --help
-            printf "nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n" > /tmp/test-config.yaml
-            sshm --config /tmp/test-config.yaml --validate
-            echo "=== completions ==="
-            test -f /usr/share/bash-completion/completions/sshm && echo "bash: OK"
-            test -f /usr/share/zsh/site-functions/_sshm && echo "zsh: OK"
+            ./scripts/verify-install.sh
             rpm -e ssh-manager
           '
 
@@ -124,13 +93,7 @@ jobs:
           chmod +x ssh-manager-*.run
           sudo ./ssh-manager-*.run
           hash -r
-          sshm --version && sshm --help
-          printf 'nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n' > /tmp/test-config.yaml
-          sshm --config /tmp/test-config.yaml --validate
-          echo "=== verify completions ==="
-          test -f /usr/local/share/bash-completion/completions/sshm 2>/dev/null && echo "bash completion: OK" || true
-          test -f /usr/share/bash-completion/completions/sshm && echo "bash completion: OK"
-          test -f /usr/share/zsh/site-functions/_sshm && echo "zsh completion: OK"
+          ./scripts/verify-install.sh
           sudo sshm-uninstall || true
 
       - name: Verify tarball
@@ -144,10 +107,8 @@ jobs:
           chmod +x install.sh
           sudo ./install.sh
           hash -r
-          sshm --version && sshm --help
-          printf 'nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n' > /tmp/test-config.yaml
-          sshm --config /tmp/test-config.yaml --validate
-          sudo ssh-manager-uninstall || true
+          ../scripts/verify-install.sh
+          sudo ./install.sh --uninstall <<< "y"
 
       - name: Verify PKGBUILD
         if: matrix.format == 'arch'
@@ -161,11 +122,6 @@ jobs:
             chown root:root *.pkg.tar.zst 2>/dev/null || true
             ls -la *.pkg.tar.zst || echo "NO PKG FILES"
             pacman -U --noconfirm *.pkg.tar.zst
-            sshm --version && sshm --help
-            printf "nodes:\n  - name: test\n    host: 127.0.0.1\n    user: root\n" > /tmp/test-config.yaml
-            sshm --config /tmp/test-config.yaml --validate
-            echo "=== completions ==="
-            test -f /usr/share/bash-completion/completions/sshm && echo "bash: OK"
-            test -f /usr/share/zsh/site-functions/_sshm && echo "zsh: OK"
+            ./scripts/verify-install.sh
             pacman -R --noconfirm ssh-manager
           '

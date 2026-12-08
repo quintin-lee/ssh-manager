@@ -1,0 +1,40 @@
+stages:
+  - lint-and-test
+  - package
+
+variables:
+  DEBIAN_FRONTEND: noninteractive
+
+lint-and-test:
+  stage: lint-and-test
+  image: ubuntu:24.04
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq bash git shellcheck expect iputils-ping python3
+    - git clone --depth 1 https://github.com/bats-core/bats-core.git /tmp/bats-core
+    - /tmp/bats-core/install.sh /usr/local
+  script:
+    - ./scripts/ci-check.sh
+
+package-and-verify:
+  stage: package
+  image: ubuntu:24.04
+  needs: ["lint-and-test"]
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq bash dpkg expect iputils-ping python3 git
+    - git clone --depth 1 https://github.com/megastep/makeself.git /tmp/makeself
+    - cp /tmp/makeself/makeself.sh /usr/local/bin/makeself
+    - cp /tmp/makeself/makeself-header.sh /usr/local/bin/makeself-header.sh
+    - chmod +x /usr/local/bin/makeself
+  script:
+    - ./scripts/package.sh
+    - ./scripts/build_makeself.sh
+    - dpkg -i dist/ssh-manager_*.deb
+    - ./scripts/verify-install.sh
+    - dpkg -r ssh-manager
+  artifacts:
+    paths:
+      - dist/
+      - ssh-manager-*.run
+    expire_in: 1 week

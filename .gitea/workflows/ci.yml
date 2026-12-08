@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq shellcheck expect iputils-ping python3
+
+      - name: Install Bats
+        run: |
+          git clone --depth 1 https://github.com/bats-core/bats-core.git /tmp/bats-core
+          cd /tmp/bats-core
+          sudo ./install.sh /usr/local
+
+      - name: Run CI checks
+        run: ./scripts/ci-check.sh
+
+  package-and-verify:
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq rpm expect iputils-ping python3
+          if ! command -v makeself >/dev/null 2>&1; then
+            git clone --depth 1 https://github.com/megastep/makeself.git /tmp/makeself
+            sudo cp /tmp/makeself/makeself.sh /usr/local/bin/makeself
+            sudo cp /tmp/makeself/makeself-header.sh /usr/local/bin/makeself-header.sh
+            sudo chmod +x /usr/local/bin/makeself
+          fi
+
+      - name: Build packages (.deb, .tar.gz, .run)
+        run: |
+          ./scripts/package.sh
+          ./scripts/build_makeself.sh
+
+      - name: Verify .deb installation
+        run: |
+          sudo dpkg -i dist/ssh-manager_*.deb
+          hash -r
+          ./scripts/verify-install.sh
+          sudo dpkg -r ssh-manager
+
+      - name: Verify .run installation
+        run: |
+          chmod +x ssh-manager-*.run
+          sudo ./ssh-manager-*.run
+          hash -r
+          ./scripts/verify-install.sh
+          sudo sshm-uninstall || true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-manager-packages
+          path: |
+            dist/
+            ssh-manager-*.run
