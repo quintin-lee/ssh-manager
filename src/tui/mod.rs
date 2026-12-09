@@ -45,7 +45,9 @@ use crate::tui::session::{
 use crate::tui::sftp::{
     handle_sftp_key, spawn_sftp_worker_connect, spawn_sftp_worker_from_tab, SftpModalState,
 };
-use crate::tui::terminal::{encode_key_event, encode_osc52_copy, TermPos, TermScreen};
+use crate::tui::terminal::{
+    encode_key_event, encode_osc52_copy, format_terminal_paste, TermPos, TermScreen,
+};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use crate::tui::tree::{
     build_tree_rows, find_group_header_row, find_row_for_node, nth_shortcut_node,
@@ -1248,15 +1250,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     WorkspaceFocus::Terminal if session_mgr.is_showing_terminal() => {
                         if let Some(tab) = session_mgr.focused_tab() {
-                            if tab.screen.bracketed_paste {
-                                let mut payload = Vec::with_capacity(pasted.len() + 12);
-                                payload.extend_from_slice(b"\x1b[200~");
-                                payload.extend_from_slice(pasted.as_bytes());
-                                payload.extend_from_slice(b"\x1b[201~");
-                                session_mgr.send_bytes_to_focused(&payload);
-                            } else {
-                                session_mgr.send_bytes_to_focused(pasted.as_bytes());
-                            }
+                            let payload =
+                                format_terminal_paste(&pasted, tab.screen.bracketed_paste);
+                            session_mgr.send_bytes_to_focused(&payload);
                         }
                     }
                     _ => {
@@ -2222,6 +2218,53 @@ pub fn handle_workspace_mouse_event(
 ) -> MouseAction {
     let col = mouse.column;
     let row = mouse.row;
+
+    if !mouse_state.resizing_sidebar
+        && mouse_state.drag_pane.is_none()
+        && !mouse.modifiers.contains(KeyModifiers::SHIFT)
+    {
+        if let Some((pane, pane_rect)) = pane_for_point(layout, col, row) {
+            let inner_x0 = pane_rect.x.saturating_add(1);
+            let inner_y0 = pane_rect.y.saturating_add(1);
+            let inner_x1 = pane_rect
+                .x
+                .saturating_add(pane_rect.width)
+                .saturating_sub(1);
+            let inner_y1 = pane_rect
+                .y
+                .saturating_add(pane_rect.height)
+                .saturating_sub(1);
+            if col >= inner_x0 && col < inner_x1 && row >= inner_y0 && row < inner_y1 {
+                if let Some(tab_idx) = tab_index_for_pane(session_mgr, pane) {
+                    let should_forward = session_mgr.tabs.get(tab_idx).is_some_and(|tab| {
+                        tab.status == TabStatus::Active
+                            && tab.screen.copy_mode.is_none()
+                            && tab.screen.wants_mouse_reporting()
+                    });
+                    if should_forward {
+                        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                            session_mgr.active_pane = pane;
+                            session_mgr.focus = WorkspaceFocus::Terminal;
+                            if let Some(tab) = session_mgr.tabs.get_mut(tab_idx) {
+                                tab.unread = false;
+                            }
+                        }
+                        if let Some(tab) = session_mgr.tabs.get(tab_idx) {
+                            if let Some(bytes) = tab.screen.encode_mouse_event(
+                                mouse.kind,
+                                mouse.modifiers,
+                                col - inner_x0,
+                                row - inner_y0,
+                            ) {
+                                let _ = tab.cmd_tx.send(SessionCmd::Data(bytes));
+                                return MouseAction::None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     match mouse.kind {
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {

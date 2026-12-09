@@ -1,13 +1,22 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
 
-const MAX_SCROLLBACK: usize = 1000;
+pub const DEFAULT_MAX_SCROLLBACK: usize = 5000;
+
+/// Resolve the default terminal scrollback limit from `SSHM_SCROLLBACK` (clamped 200..=50_000).
+pub fn default_max_scrollback() -> usize {
+    std::env::var("SSHM_SCROLLBACK")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(200, 50_000))
+        .unwrap_or(DEFAULT_MAX_SCROLLBACK)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermCell {
@@ -79,7 +88,10 @@ struct ScreenBuffer {
     cols: u16,
     rows: u16,
     cells: Vec<Vec<TermCell>>,
+    wrapped: Vec<bool>,
     scrollback: VecDeque<Vec<TermCell>>,
+    scrollback_wrapped: VecDeque<bool>,
+    max_scrollback: usize,
     view_offset: usize,
     cursor_row: u16,
     cursor_col: u16,
@@ -90,15 +102,34 @@ struct ScreenBuffer {
     wrap_pending: bool,
 }
 
+fn is_default_blank(c: &TermCell) -> bool {
+    c.ch == ' '
+        && c.width == 1
+        && c.fg == Color::Reset
+        && c.bg == Color::Reset
+        && !c.bold
+        && !c.italic
+        && !c.underline
+        && !c.reverse
+}
+
+struct LogicalLine {
+    cells: Vec<TermCell>,
+    cursor_idx: Option<usize>,
+}
+
 impl ScreenBuffer {
-    fn new(cols: u16, rows: u16) -> Self {
+    fn new_with_scrollback(cols: u16, rows: u16, max_scrollback: usize) -> Self {
         let cols = cols.max(1);
         let rows = rows.max(1);
         Self {
             cols,
             rows,
             cells: vec![vec![TermCell::default(); cols as usize]; rows as usize],
+            wrapped: vec![false; rows as usize],
             scrollback: VecDeque::new(),
+            scrollback_wrapped: VecDeque::new(),
+            max_scrollback: max_scrollback.max(1),
             view_offset: 0,
             cursor_row: 0,
             cursor_col: 0,
@@ -110,34 +141,236 @@ impl ScreenBuffer {
         }
     }
 
-    fn resize(&mut self, new_cols: u16, new_rows: u16) {
+    fn resize_with_reflow(&mut self, new_cols: u16, new_rows: u16, reflow: bool) {
         let new_cols = new_cols.max(1);
         let new_rows = new_rows.max(1);
         if self.cols == new_cols && self.rows == new_rows {
             return;
         }
 
-        let mut next_cells = vec![vec![TermCell::default(); new_cols as usize]; new_rows as usize];
-        let copy_rows = self.rows.min(new_rows) as usize;
-        let copy_cols = self.cols.min(new_cols) as usize;
-        for (r, dst_row) in next_cells.iter_mut().enumerate().take(copy_rows) {
-            dst_row[..copy_cols].copy_from_slice(&self.cells[r][..copy_cols]);
-            if copy_cols < self.cols as usize && copy_cols > 0 && dst_row[copy_cols - 1].width == 2
-            {
-                dst_row[copy_cols - 1] = TermCell::default();
+        if !reflow || new_cols == self.cols {
+            let mut next_cells =
+                vec![vec![TermCell::default(); new_cols as usize]; new_rows as usize];
+            let mut next_wrapped = vec![false; new_rows as usize];
+            let copy_rows = self.rows.min(new_rows) as usize;
+            let copy_cols = self.cols.min(new_cols) as usize;
+            for (r, dst_row) in next_cells.iter_mut().enumerate().take(copy_rows) {
+                dst_row[..copy_cols].copy_from_slice(&self.cells[r][..copy_cols]);
+                next_wrapped[r] =
+                    self.wrapped.get(r).copied().unwrap_or(false) && new_cols == self.cols;
+                if copy_cols < self.cols as usize
+                    && copy_cols > 0
+                    && dst_row[copy_cols - 1].width == 2
+                {
+                    dst_row[copy_cols - 1] = TermCell::default();
+                }
             }
+
+            self.cols = new_cols;
+            self.rows = new_rows;
+            self.cells = next_cells;
+            self.wrapped = next_wrapped;
+            self.cursor_row = self.cursor_row.min(new_rows - 1);
+            self.cursor_col = self.cursor_col.min(new_cols - 1);
+            self.saved_row = self.saved_row.min(new_rows - 1);
+            self.saved_col = self.saved_col.min(new_cols - 1);
+            self.scroll_top = 0;
+            self.scroll_bottom = new_rows - 1;
+            self.wrap_pending = false;
+            self.view_offset = self.view_offset.min(self.scrollback.len());
+            return;
+        }
+
+        let last_non_blank = self
+            .cells
+            .iter()
+            .rposition(|row| row.iter().any(|c| !is_default_blank(c) && c.width > 0));
+        let active_limit = last_non_blank
+            .map_or(self.cursor_row as usize, |r| {
+                r.max(self.cursor_row as usize)
+            })
+            .min(self.cells.len().saturating_sub(1));
+
+        let mut logical_lines: Vec<LogicalLine> = Vec::new();
+        let mut cur_cells: Vec<TermCell> = Vec::new();
+        let mut cur_cursor: Option<usize> = None;
+
+        let sb_len = self.scrollback.len();
+        let total_src = sb_len + active_limit + 1;
+        for src_idx in 0..total_src {
+            let (row_slice, is_wrapped, is_cursor_row) = if src_idx < sb_len {
+                (
+                    self.scrollback[src_idx].as_slice(),
+                    self.scrollback_wrapped
+                        .get(src_idx)
+                        .copied()
+                        .unwrap_or(false),
+                    false,
+                )
+            } else {
+                let r = src_idx - sb_len;
+                (
+                    self.cells[r].as_slice(),
+                    self.wrapped.get(r).copied().unwrap_or(false),
+                    r == self.cursor_row as usize,
+                )
+            };
+
+            let mut row_end = row_slice.len();
+            if !is_wrapped {
+                let min_keep = if is_cursor_row {
+                    self.cursor_col as usize
+                } else {
+                    0
+                };
+                while row_end > min_keep
+                    && is_default_blank(&row_slice[row_end - 1])
+                    && row_slice[row_end - 1].width == 1
+                {
+                    row_end -= 1;
+                }
+            }
+
+            let cursor_col = if is_cursor_row {
+                Some((self.cursor_col as usize).min(row_end))
+            } else {
+                None
+            };
+
+            for (c_idx, cell) in row_slice[..row_end].iter().enumerate() {
+                if cursor_col == Some(c_idx) && cur_cursor.is_none() {
+                    cur_cursor = Some(cur_cells.len());
+                }
+                if cell.width > 0 {
+                    cur_cells.push(*cell);
+                }
+            }
+            if let Some(cc) = cursor_col {
+                if cc >= row_end && cur_cursor.is_none() {
+                    cur_cursor = Some(cur_cells.len());
+                }
+            }
+
+            if !is_wrapped {
+                logical_lines.push(LogicalLine {
+                    cells: std::mem::take(&mut cur_cells),
+                    cursor_idx: cur_cursor.take(),
+                });
+            }
+        }
+        if !cur_cells.is_empty() || cur_cursor.is_some() {
+            logical_lines.push(LogicalLine {
+                cells: cur_cells,
+                cursor_idx: cur_cursor,
+            });
+        }
+
+        let new_cols_usize = new_cols as usize;
+        let new_rows_usize = new_rows as usize;
+        let mut out_rows: Vec<Vec<TermCell>> = Vec::new();
+        let mut out_wrapped: Vec<bool> = Vec::new();
+        let mut cursor_out: Option<(usize, usize)> = None;
+
+        for line in logical_lines {
+            if line.cells.is_empty() {
+                if line.cursor_idx.is_some() {
+                    cursor_out = Some((out_rows.len(), 0));
+                }
+                out_rows.push(vec![TermCell::default(); new_cols_usize]);
+                out_wrapped.push(false);
+                continue;
+            }
+
+            let mut row = vec![TermCell::default(); new_cols_usize];
+            let mut cur_col = 0usize;
+            let mut placed_cursor = false;
+
+            for (i, cell) in line.cells.iter().enumerate() {
+                let raw_w = (cell.width as usize).clamp(1, 2);
+                let eff_w = if raw_w == 2 && new_cols_usize == 1 {
+                    1
+                } else {
+                    raw_w
+                };
+                if cur_col + eff_w > new_cols_usize && cur_col > 0 {
+                    out_rows.push(row);
+                    out_wrapped.push(true);
+                    row = vec![TermCell::default(); new_cols_usize];
+                    cur_col = 0;
+                }
+                if line.cursor_idx == Some(i) {
+                    cursor_out = Some((out_rows.len(), cur_col));
+                    placed_cursor = true;
+                }
+                row[cur_col] = *cell;
+                if eff_w == 2 && cur_col + 1 < new_cols_usize {
+                    row[cur_col].width = 2;
+                    row[cur_col + 1] = TermCell {
+                        ch: ' ',
+                        width: 0,
+                        fg: cell.fg,
+                        bg: cell.bg,
+                        bold: cell.bold,
+                        italic: cell.italic,
+                        underline: cell.underline,
+                        reverse: cell.reverse,
+                    };
+                } else {
+                    row[cur_col].width = 1;
+                }
+                cur_col += eff_w;
+            }
+            if line.cursor_idx.is_some() && !placed_cursor {
+                cursor_out = Some((out_rows.len(), cur_col.min(new_cols_usize - 1)));
+            }
+            out_rows.push(row);
+            out_wrapped.push(false);
+        }
+
+        if out_rows.is_empty() {
+            out_rows.push(vec![TermCell::default(); new_cols_usize]);
+            out_wrapped.push(false);
+        }
+
+        let (abs_cur_r, abs_cur_c) = cursor_out.unwrap_or((out_rows.len() - 1, 0));
+        let vis_start = if out_rows.len() <= new_rows_usize {
+            0
+        } else {
+            let natural = out_rows.len() - new_rows_usize;
+            let min_for_cursor = (abs_cur_r + 1).saturating_sub(new_rows_usize);
+            natural.max(min_for_cursor).min(abs_cur_r)
+        };
+
+        let mut new_sb = VecDeque::new();
+        let mut new_sb_wrap = VecDeque::new();
+        let sb_begin = vis_start.saturating_sub(self.max_scrollback);
+        for idx in sb_begin..vis_start {
+            new_sb.push_back(out_rows[idx].clone());
+            new_sb_wrap.push_back(out_wrapped[idx]);
+        }
+
+        let vis_end = (vis_start + new_rows_usize).min(out_rows.len());
+        let mut new_cells: Vec<Vec<TermCell>> = out_rows[vis_start..vis_end].to_vec();
+        let mut new_wrapped: Vec<bool> = out_wrapped[vis_start..vis_end].to_vec();
+        while new_cells.len() < new_rows_usize {
+            new_cells.push(vec![TermCell::default(); new_cols_usize]);
+            new_wrapped.push(false);
         }
 
         self.cols = new_cols;
         self.rows = new_rows;
-        self.cells = next_cells;
-        self.cursor_row = self.cursor_row.min(new_rows - 1);
-        self.cursor_col = self.cursor_col.min(new_cols - 1);
+        self.cells = new_cells;
+        self.wrapped = new_wrapped;
+        self.scrollback = new_sb;
+        self.scrollback_wrapped = new_sb_wrap;
+        self.cursor_row = (abs_cur_r.saturating_sub(vis_start) as u16).min(new_rows - 1);
+        self.cursor_col = (abs_cur_c as u16).min(new_cols - 1);
         self.saved_row = self.saved_row.min(new_rows - 1);
         self.saved_col = self.saved_col.min(new_cols - 1);
         self.scroll_top = 0;
         self.scroll_bottom = new_rows - 1;
         self.wrap_pending = false;
+        self.view_offset = self.view_offset.min(self.scrollback.len());
     }
 
     fn clear_cell(&mut self, r: usize, c: usize, blank: TermCell) {
@@ -159,14 +392,18 @@ impl ScreenBuffer {
         let n = (count as usize).min((bottom - top + 1) as usize);
         for _ in 0..n {
             let removed = self.cells.remove(top as usize);
+            let removed_wrap = self.wrapped.remove(top as usize);
             if save_hist && top == 0 {
                 self.scrollback.push_back(removed);
-                while self.scrollback.len() > MAX_SCROLLBACK {
+                self.scrollback_wrapped.push_back(removed_wrap);
+                while self.scrollback.len() > self.max_scrollback {
                     self.scrollback.pop_front();
+                    self.scrollback_wrapped.pop_front();
                 }
             }
             self.cells
                 .insert(bottom as usize, vec![blank; self.cols as usize]);
+            self.wrapped.insert(bottom as usize, false);
         }
     }
 
@@ -177,12 +414,20 @@ impl ScreenBuffer {
         let n = (count as usize).min((bottom - top + 1) as usize);
         for _ in 0..n {
             self.cells.remove(bottom as usize);
+            self.wrapped.remove(bottom as usize);
             self.cells
                 .insert(top as usize, vec![blank; self.cols as usize]);
+            self.wrapped.insert(top as usize, false);
         }
     }
 
     fn line_feed(&mut self, blank: TermCell, save_hist: bool) {
+        if self.wrap_pending {
+            let r = self.cursor_row as usize;
+            if let Some(w) = self.wrapped.get_mut(r) {
+                *w = false;
+            }
+        }
         self.wrap_pending = false;
         if self.cursor_row == self.scroll_bottom {
             self.scroll_up(self.scroll_top, self.scroll_bottom, 1, blank, save_hist);
@@ -209,6 +454,11 @@ impl ScreenBuffer {
         let blank = pen.blank_cell();
 
         if self.wrap_pending {
+            let prev_r = self.cursor_row as usize;
+            self.wrap_pending = false;
+            if let Some(w) = self.wrapped.get_mut(prev_r) {
+                *w = true;
+            }
             self.cursor_col = 0;
             self.line_feed(blank, save_hist);
         }
@@ -217,6 +467,9 @@ impl ScreenBuffer {
             let r = self.cursor_row as usize;
             let c = self.cursor_col as usize;
             self.clear_cell(r, c, blank);
+            if let Some(w) = self.wrapped.get_mut(r) {
+                *w = true;
+            }
             self.cursor_col = 0;
             self.line_feed(blank, save_hist);
         }
@@ -294,6 +547,15 @@ pub struct TermCopyState {
     pub active_match: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseTrackingMode {
+    #[default]
+    None,
+    X10Normal,
+    ButtonEvent,
+    AnyEvent,
+}
+
 #[derive(Debug, Clone)]
 pub struct TermScreen {
     primary: ScreenBuffer,
@@ -308,14 +570,20 @@ pub struct TermScreen {
     pub cursor_visible: bool,
     pub application_cursor_keys: bool,
     pub bracketed_paste: bool,
+    pub mouse_mode: MouseTrackingMode,
+    pub mouse_sgr_ext: bool,
     pub copy_mode: Option<TermCopyState>,
 }
 
 impl TermScreen {
     pub fn new(cols: u16, rows: u16) -> Self {
+        Self::new_with_scrollback(cols, rows, default_max_scrollback())
+    }
+
+    pub fn new_with_scrollback(cols: u16, rows: u16, max_scrollback: usize) -> Self {
         Self {
-            primary: ScreenBuffer::new(cols, rows),
-            alternate: ScreenBuffer::new(cols, rows),
+            primary: ScreenBuffer::new_with_scrollback(cols, rows, max_scrollback),
+            alternate: ScreenBuffer::new_with_scrollback(cols, rows, 0),
             use_alternate: false,
             pen: PenStyle::default(),
             state: ParseState::Ground,
@@ -326,6 +594,8 @@ impl TermScreen {
             cursor_visible: true,
             application_cursor_keys: false,
             bracketed_paste: false,
+            mouse_mode: MouseTrackingMode::None,
+            mouse_sgr_ext: false,
             copy_mode: None,
         }
     }
@@ -341,8 +611,76 @@ impl TermScreen {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.primary.resize(cols, rows);
-        self.alternate.resize(cols, rows);
+        self.primary.resize_with_reflow(cols, rows, true);
+        self.alternate.resize_with_reflow(cols, rows, false);
+    }
+
+    pub fn wants_mouse_reporting(&self) -> bool {
+        self.mouse_mode != MouseTrackingMode::None
+    }
+
+    pub fn encode_mouse_event(
+        &self,
+        kind: MouseEventKind,
+        modifiers: KeyModifiers,
+        col: u16,
+        row: u16,
+    ) -> Option<Vec<u8>> {
+        if self.mouse_mode == MouseTrackingMode::None {
+            return None;
+        }
+        let btn_code = |btn: MouseButton| -> u8 {
+            match btn {
+                MouseButton::Left => 0,
+                MouseButton::Middle => 1,
+                MouseButton::Right => 2,
+            }
+        };
+        let (base_cb, is_release) = match kind {
+            MouseEventKind::Down(btn) => (btn_code(btn), false),
+            MouseEventKind::Up(btn) => (if self.mouse_sgr_ext { btn_code(btn) } else { 3 }, true),
+            MouseEventKind::Drag(btn) => {
+                if matches!(
+                    self.mouse_mode,
+                    MouseTrackingMode::ButtonEvent | MouseTrackingMode::AnyEvent
+                ) {
+                    (32 + btn_code(btn), false)
+                } else {
+                    return None;
+                }
+            }
+            MouseEventKind::Moved => {
+                if self.mouse_mode == MouseTrackingMode::AnyEvent {
+                    (35, false)
+                } else {
+                    return None;
+                }
+            }
+            MouseEventKind::ScrollUp => (64, false),
+            MouseEventKind::ScrollDown => (65, false),
+            _ => return None,
+        };
+
+        let mut mod_bits = 0u8;
+        if modifiers.contains(KeyModifiers::SHIFT) {
+            mod_bits |= 4;
+        }
+        if modifiers.contains(KeyModifiers::ALT) {
+            mod_bits |= 8;
+        }
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            mod_bits |= 16;
+        }
+        let cb = base_cb | mod_bits;
+
+        if self.mouse_sgr_ext {
+            let suffix = if is_release { 'm' } else { 'M' };
+            Some(format!("\x1b[<{cb};{};{}{suffix}", col + 1, row + 1).into_bytes())
+        } else {
+            let x = 33u8.saturating_add(col.min(222) as u8);
+            let y = 33u8.saturating_add(row.min(222) as u8);
+            Some(vec![0x1B, b'[', b'M', 32u8.saturating_add(cb), x, y])
+        }
     }
 
     pub fn view_offset(&self) -> usize {
@@ -604,13 +942,35 @@ impl TermScreen {
                         1 => self.application_cursor_keys = set,
                         25 => self.cursor_visible = set,
                         47 | 1047 => self.use_alternate = set,
+                        1000 => {
+                            if set {
+                                self.mouse_mode = MouseTrackingMode::X10Normal;
+                            } else if self.mouse_mode == MouseTrackingMode::X10Normal {
+                                self.mouse_mode = MouseTrackingMode::None;
+                            }
+                        }
+                        1002 => {
+                            if set {
+                                self.mouse_mode = MouseTrackingMode::ButtonEvent;
+                            } else if self.mouse_mode == MouseTrackingMode::ButtonEvent {
+                                self.mouse_mode = MouseTrackingMode::None;
+                            }
+                        }
+                        1003 => {
+                            if set {
+                                self.mouse_mode = MouseTrackingMode::AnyEvent;
+                            } else if self.mouse_mode == MouseTrackingMode::AnyEvent {
+                                self.mouse_mode = MouseTrackingMode::None;
+                            }
+                        }
+                        1006 => self.mouse_sgr_ext = set,
                         1049 => {
                             if set {
                                 let buf = self.active_buf_mut();
                                 buf.saved_row = buf.cursor_row;
                                 buf.saved_col = buf.cursor_col;
                                 let (cols, rows) = (self.primary.cols, self.primary.rows);
-                                self.alternate = ScreenBuffer::new(cols, rows);
+                                self.alternate = ScreenBuffer::new_with_scrollback(cols, rows, 0);
                                 self.use_alternate = true;
                             } else {
                                 self.use_alternate = false;
@@ -699,13 +1059,22 @@ impl TermScreen {
                         for col in c..buf.cols as usize {
                             buf.clear_cell(r, col, blank);
                         }
-                        for row_cells in buf.cells.iter_mut().skip(r + 1) {
+                        if let Some(w) = buf.wrapped.get_mut(r) {
+                            *w = false;
+                        }
+                        for (idx, row_cells) in buf.cells.iter_mut().enumerate().skip(r + 1) {
                             row_cells.fill(blank);
+                            if let Some(w) = buf.wrapped.get_mut(idx) {
+                                *w = false;
+                            }
                         }
                     }
                     1 => {
-                        for row_cells in buf.cells.iter_mut().take(r) {
+                        for (idx, row_cells) in buf.cells.iter_mut().enumerate().take(r) {
                             row_cells.fill(blank);
+                            if let Some(w) = buf.wrapped.get_mut(idx) {
+                                *w = false;
+                            }
                         }
                         for col in 0..=c.min(buf.cols as usize - 1) {
                             buf.clear_cell(r, col, blank);
@@ -715,6 +1084,7 @@ impl TermScreen {
                         for row_cells in &mut buf.cells {
                             row_cells.fill(blank);
                         }
+                        buf.wrapped.fill(false);
                     }
                     _ => {}
                 }
@@ -729,6 +1099,9 @@ impl TermScreen {
                         for col in c..buf.cols as usize {
                             buf.clear_cell(r, col, blank);
                         }
+                        if let Some(w) = buf.wrapped.get_mut(r) {
+                            *w = false;
+                        }
                     }
                     1 => {
                         for col in 0..=c.min(buf.cols as usize - 1) {
@@ -737,6 +1110,9 @@ impl TermScreen {
                     }
                     2 => {
                         buf.cells[r].fill(blank);
+                        if let Some(w) = buf.wrapped.get_mut(r) {
+                            *w = false;
+                        }
                     }
                     _ => {}
                 }
@@ -1244,6 +1620,24 @@ impl TermScreen {
 /// Encode copied text using standard OSC 52 clipboard escape sequence.
 pub fn encode_osc52_copy(text: &str) -> String {
     format!("\x1b]52;c;{}\x07", STANDARD.encode(text.as_bytes()))
+}
+
+/// Sanitize pasted text against bracketed-paste breakout and normalize line endings for PTY input.
+pub fn format_terminal_paste(pasted: &str, bracketed: bool) -> Vec<u8> {
+    let cleaned = pasted
+        .replace("\x1b[200~", "")
+        .replace("\x1b[201~", "")
+        .replace("\r\n", "\r")
+        .replace('\n', "\r");
+    if bracketed {
+        let mut out = Vec::with_capacity(cleaned.len() + 12);
+        out.extend_from_slice(b"\x1b[200~");
+        out.extend_from_slice(cleaned.as_bytes());
+        out.extend_from_slice(b"\x1b[201~");
+        out
+    } else {
+        cleaned.into_bytes()
+    }
 }
 
 fn ansi_basic_color(idx: u16, bright: bool) -> Color {

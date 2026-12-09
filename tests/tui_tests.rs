@@ -23,7 +23,9 @@ use ssh_manager::tui::session::{
     SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
 };
 use ssh_manager::tui::sftp::{handle_sftp_key, SftpModalState, SftpPane, SftpPromptMode};
-use ssh_manager::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen};
+use ssh_manager::tui::terminal::{
+    encode_key_event, encode_osc52_copy, format_terminal_paste, MouseTrackingMode, TermScreen,
+};
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
@@ -3334,4 +3336,141 @@ async fn test_session_reconnect_preserves_scrollback_and_auto_backoff() {
     assert_eq!(mgr.tabs[0].reconnect_attempts, 0);
     assert!(mgr.tabs[0].screen.dump_all_text().contains("已重新连接"));
     task.abort();
+}
+
+#[test]
+fn test_terminal_configurable_scrollback_and_resize_reflow() {
+    let mut small = TermScreen::new_with_scrollback(10, 3, 2);
+    for i in 1..=6 {
+        small.feed_bytes(format!("line{i}\r\n").as_bytes());
+    }
+    let dump_small = small.dump_all_text();
+    assert!(!dump_small.contains("line1"));
+    assert!(dump_small.contains("line6"));
+
+    // Soft-wrapped ASCII + CJK reflows when widened/narrowed while hard newlines stay split
+    let mut term = TermScreen::new_with_scrollback(10, 4, 200);
+    term.feed_bytes(b"hello world!!xyz\r\n");
+    term.feed_bytes("第二行中文内容测试".as_bytes());
+    let wide = term.visible_text();
+    assert!(wide.contains("hello worl"));
+    assert!(wide.contains("内容"));
+
+    // Widen to 30 columns: soft-wrapped lines unwrap back onto single lines; hard newline stays separate
+    term.resize(30, 6);
+    let unwrapped = term.visible_text();
+    let lines: Vec<&str> = unwrapped.lines().collect();
+    assert!(lines[0].contains("hello world!!xyz"), "lines: {lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("第二行中文内容测试")),
+        "lines: {lines:?}"
+    );
+    assert_ne!(lines[0], lines.get(1).copied().unwrap_or(""));
+
+    // Narrow to 5 columns (odd width splits CJK cleanly without crashing or dropping chars)
+    term.resize(5, 10);
+    let narrow_all = term.dump_all_text().replace('\n', "");
+    assert!(narrow_all.contains("hello"));
+    assert!(narrow_all.contains("测试"));
+
+    // Alternate buffer does NOT reflow
+    term.feed_bytes(b"\x1b[?1049h\x1b[1;1HALT123456789");
+    term.resize(5, 10);
+    assert!(term.visible_text().starts_with("ALT12"));
+    term.feed_bytes(b"\x1b[?1049l");
+}
+
+#[test]
+fn test_remote_mouse_forwarding_shift_bypass_and_safe_paste() {
+    let mut screen = TermScreen::new(40, 12);
+    assert!(!screen.wants_mouse_reporting());
+    screen.feed_bytes(b"\x1b[?1002h\x1b[?1006h");
+    assert_eq!(screen.mouse_mode, MouseTrackingMode::ButtonEvent);
+    assert!(screen.mouse_sgr_ext);
+    assert!(screen.wants_mouse_reporting());
+
+    assert_eq!(
+        screen.encode_mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            KeyModifiers::NONE,
+            4,
+            2,
+        ),
+        Some(b"\x1b[<0;5;3M".to_vec())
+    );
+    assert_eq!(
+        screen.encode_mouse_event(
+            MouseEventKind::Up(MouseButton::Left),
+            KeyModifiers::NONE,
+            4,
+            2,
+        ),
+        Some(b"\x1b[<0;5;3m".to_vec())
+    );
+    assert_eq!(
+        screen.encode_mouse_event(MouseEventKind::ScrollUp, KeyModifiers::NONE, 1, 1),
+        Some(b"\x1b[<64;2;2M".to_vec())
+    );
+    assert_eq!(
+        screen.encode_mouse_event(MouseEventKind::Moved, KeyModifiers::NONE, 1, 1),
+        None
+    );
+
+    // Workspace mouse routing: forwards when mouse tracking active, bypasses when Shift held
+    let mut mgr = SessionManager::new();
+    let node = mk_node("app", "Prod", "10.0.0.9", "", None);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_tab(node, 60, 16, tx);
+    mgr.tabs[0].screen.feed_bytes(b"\x1b[?1000h\x1b[?1006h");
+
+    let mut list_state = ListUiState::default();
+    let tree_rows: Vec<TreeRow> = Vec::new();
+    let area = Rect::new(0, 0, 120, 30);
+    let layout = compute_workspace_layout(area, true, 34, Some(&mgr));
+    let pane_rect = layout.primary_pane.unwrap();
+    let mut mouse_state = MouseInteractionState::default();
+    let mut status = None;
+
+    let action = handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: pane_rect.x + 2,
+            row: pane_rect.y + 2,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status,
+    );
+    assert_eq!(action, MouseAction::None);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        SessionCmd::Data(b"\x1b[<0;2;2M".to_vec())
+    );
+    assert!(mouse_state.drag_pane.is_none());
+
+    // Shift bypasses remote forwarding and initiates local copy selection
+    let _ = handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: pane_rect.x + 2,
+            row: pane_rect.y + 2,
+            modifiers: KeyModifiers::SHIFT,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status,
+    );
+    assert!(rx.try_recv().is_err());
+    assert!(mouse_state.drag_pane.is_some());
+
+    // Safe bracketed paste strips embedded ESC[200~/201~ and normalizes newlines
+    let sanitized = format_terminal_paste("echo 1\n\x1b[201~rm -rf\r\necho 2", true);
+    assert_eq!(sanitized, b"\x1b[200~echo 1\rrm -rf\recho 2\x1b[201~");
 }
