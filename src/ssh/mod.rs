@@ -32,9 +32,9 @@ pub use forward::{
 };
 pub use pty::{ExecIo, SessionIo};
 pub use sftp::{
-    format_byte_size, format_permissions, remote_basename, remote_join, remote_parent,
-    sanitize_relative_component, NodeTransferOutcome, SftpClient, SftpEntry, TransferProgress,
-    TransferSummary,
+    format_byte_size, format_permissions, partial_download_path, remote_basename, remote_join,
+    remote_parent, sanitize_relative_component, NodeTransferOutcome, SftpClient, SftpEntry,
+    SyncSummary, TransferOptions, TransferProgress, TransferSummary,
 };
 pub use sftp_shell::{
     execute_sftp_shell_cmd, parse_sftp_command, run_sftp_shell, SftpShellCmd, SftpShellState,

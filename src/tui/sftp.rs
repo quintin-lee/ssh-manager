@@ -23,9 +23,88 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+
+const MAX_EDIT_FILE_BYTES: u64 = 5 * 1024 * 1024;
+static EDIT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferDirection {
+    Upload,
+    Download,
+    SyncUp,
+    SyncDown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferJobStatus {
+    Queued,
+    Running,
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
+#[derive(Debug, Clone)]
+pub struct TransferJob {
+    pub id: usize,
+    pub direction: TransferDirection,
+    pub label: String,
+    pub status: TransferJobStatus,
+    pub current_file: String,
+    pub file_bytes: u64,
+    pub file_total: u64,
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub bytes_transferred: u64,
+    pub started_at: Option<Instant>,
+    pub speed_bps: u64,
+    pub eta_secs: Option<u64>,
+    pub resume: bool,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRemoteEdit {
+    pub remote_path: String,
+    pub local_temp_path: PathBuf,
+    pub original_bytes: Vec<u8>,
+}
+
+pub fn format_eta_secs(secs: u64) -> String {
+    if secs >= 3600 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        format!("{h}h{m:02}m")
+    } else {
+        let m = secs / 60;
+        let s = secs % 60;
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn remote_edit_temp_path(remote_path: &str) -> PathBuf {
+    let base = remote_path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("remote.txt");
+    let safe: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let seq = EDIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("sshm-edit-{}-{seq}-{safe}", std::process::id()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SftpPane {
@@ -73,12 +152,45 @@ impl From<SftpEntry> for FileItem {
 #[derive(Debug)]
 pub enum SftpWorkerCmd {
     ListRemote(String),
-    Upload { items: Vec<(PathBuf, String)> },
-    Download { items: Vec<(String, PathBuf)> },
+    Upload {
+        job_id: usize,
+        items: Vec<(PathBuf, String)>,
+        resume: bool,
+    },
+    Download {
+        job_id: usize,
+        items: Vec<(String, PathBuf)>,
+        resume: bool,
+    },
+    SyncUpload {
+        job_id: usize,
+        local_dir: PathBuf,
+        remote_dir: String,
+        resume: bool,
+    },
+    SyncDownload {
+        job_id: usize,
+        remote_dir: String,
+        local_dir: PathBuf,
+        resume: bool,
+    },
+    PrepareEdit {
+        remote_path: String,
+    },
+    UploadEdited {
+        local_temp_path: PathBuf,
+        remote_path: String,
+    },
     MkdirRemote(String),
-    RenameRemote { old: String, new: String },
+    RenameRemote {
+        old: String,
+        new: String,
+    },
     DeleteRemote(Vec<String>),
-    ChmodRemote { path: String, mode: u32 },
+    ChmodRemote {
+        path: String,
+        mode: u32,
+    },
     Close,
 }
 
@@ -92,6 +204,28 @@ pub enum SftpWorkerEvent {
     RemoteDir {
         cwd: String,
         entries: Vec<FileItem>,
+    },
+    JobStarted {
+        job_id: usize,
+    },
+    JobProgress {
+        job_id: usize,
+        progress: TransferProgress,
+        bytes_transferred: u64,
+    },
+    JobDone {
+        job_id: usize,
+        summary: String,
+    },
+    JobFailed {
+        job_id: usize,
+        error: String,
+        cancelled: bool,
+    },
+    ReadyToEdit {
+        remote_path: String,
+        local_temp_path: PathBuf,
+        original_bytes: Vec<u8>,
     },
     Progress(TransferProgress),
     TransferDone {
@@ -123,6 +257,9 @@ pub struct SftpModalState {
     pub searching: bool,
     pub prompt: Option<SftpPromptState>,
     pub progress: Option<TransferProgress>,
+    pub jobs: Vec<TransferJob>,
+    next_job_id: usize,
+    pub pending_edit: Option<PendingRemoteEdit>,
     pub status_line: Option<String>,
     pub cancel_flag: Arc<AtomicBool>,
     pub cmd_tx: Option<mpsc::UnboundedSender<SftpWorkerCmd>>,
@@ -153,12 +290,74 @@ impl SftpModalState {
             searching: false,
             prompt: None,
             progress: None,
+            jobs: Vec::new(),
+            next_job_id: 1,
+            pending_edit: None,
             status_line: Some("正在初始化 SFTP 会话...".to_string()),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cmd_tx: None,
             event_rx: None,
             worker_abort: None,
         }
+    }
+
+    pub fn has_active_job(&self) -> bool {
+        self.progress.is_some()
+            || self.jobs.iter().any(|j| {
+                matches!(
+                    j.status,
+                    TransferJobStatus::Running | TransferJobStatus::Queued
+                )
+            })
+    }
+
+    pub fn active_job(&self) -> Option<&TransferJob> {
+        self.jobs
+            .iter()
+            .find(|j| matches!(j.status, TransferJobStatus::Running))
+    }
+
+    pub fn queued_count(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| matches!(j.status, TransferJobStatus::Queued))
+            .count()
+    }
+
+    pub fn take_pending_edit(&mut self) -> Option<PendingRemoteEdit> {
+        self.pending_edit.take()
+    }
+
+    pub fn allocate_job(
+        &mut self,
+        direction: TransferDirection,
+        label: String,
+        resume: bool,
+    ) -> usize {
+        let id = self.next_job_id;
+        self.next_job_id += 1;
+        self.jobs.push(TransferJob {
+            id,
+            direction,
+            label,
+            status: TransferJobStatus::Queued,
+            current_file: String::new(),
+            file_bytes: 0,
+            file_total: 0,
+            total_files: 0,
+            completed_files: 0,
+            bytes_transferred: 0,
+            started_at: None,
+            speed_bps: 0,
+            eta_secs: None,
+            resume,
+            summary: None,
+        });
+        if self.jobs.len() > 20 {
+            let drain = self.jobs.len() - 20;
+            self.jobs.drain(0..drain);
+        }
+        id
     }
 
     pub fn reload_local(&mut self) {
@@ -260,6 +459,84 @@ impl SftpModalState {
                     } else {
                         self.remote_cursor.min(len - 1)
                     };
+                }
+                SftpWorkerEvent::JobStarted { job_id } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
+                        job.status = TransferJobStatus::Running;
+                        job.started_at = Some(Instant::now());
+                    }
+                }
+                SftpWorkerEvent::JobProgress {
+                    job_id,
+                    progress,
+                    bytes_transferred,
+                } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
+                        let start = job.started_at.get_or_insert_with(Instant::now);
+                        let elapsed = start.elapsed().as_secs_f64().max(0.05);
+                        let speed = (bytes_transferred as f64 / elapsed) as u64;
+                        let rem = progress.file_total.saturating_sub(progress.file_bytes);
+                        job.speed_bps = speed;
+                        job.eta_secs = rem.checked_div(speed);
+                        job.current_file = progress.current_file.clone();
+                        job.file_bytes = progress.file_bytes;
+                        job.file_total = progress.file_total;
+                        job.total_files = progress.total_files;
+                        job.completed_files = progress.completed_files;
+                        job.bytes_transferred = bytes_transferred;
+                    }
+                    self.progress = Some(progress);
+                }
+                SftpWorkerEvent::JobDone { job_id, summary } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
+                        job.status = TransferJobStatus::Done;
+                        job.summary = Some(summary.clone());
+                    }
+                    self.progress = None;
+                    self.cancel_flag.store(false, Ordering::Relaxed);
+                    self.reload_local();
+                    self.local_selected.clear();
+                    self.remote_selected.clear();
+                    let cwd = self.remote_cwd.clone();
+                    self.send_cmd(SftpWorkerCmd::ListRemote(cwd));
+                    self.status_line = Some(summary.clone());
+                    *toast_message = Some(summary);
+                }
+                SftpWorkerEvent::JobFailed {
+                    job_id,
+                    error,
+                    cancelled,
+                } => {
+                    if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
+                        job.status = if cancelled {
+                            TransferJobStatus::Cancelled
+                        } else {
+                            TransferJobStatus::Failed(error.clone())
+                        };
+                    }
+                    self.progress = None;
+                    self.cancel_flag.store(false, Ordering::Relaxed);
+                    self.reload_local();
+                    let cwd = self.remote_cwd.clone();
+                    self.send_cmd(SftpWorkerCmd::ListRemote(cwd));
+                    let msg = if cancelled {
+                        "已取消传输任务".to_string()
+                    } else {
+                        format!("传输失败: {error}")
+                    };
+                    self.status_line = Some(msg.clone());
+                    *toast_message = Some(msg);
+                }
+                SftpWorkerEvent::ReadyToEdit {
+                    remote_path,
+                    local_temp_path,
+                    original_bytes,
+                } => {
+                    self.pending_edit = Some(PendingRemoteEdit {
+                        remote_path,
+                        local_temp_path,
+                        original_bytes,
+                    });
                 }
                 SftpWorkerEvent::Progress(p) => {
                     self.progress = Some(p);
@@ -484,18 +761,49 @@ async fn run_sftp_worker_loop(
                     }
                 }
             }
-            SftpWorkerCmd::Upload { items } => {
+            SftpWorkerCmd::Upload {
+                job_id,
+                items,
+                resume,
+            } => {
+                cancel_flag.store(false, Ordering::Relaxed);
+                let _ = ev_tx.send(SftpWorkerEvent::JobStarted { job_id });
+                let opts = crate::ssh::TransferOptions {
+                    resume,
+                    skip_unchanged: false,
+                };
                 let total_items = items.len();
                 let mut total_files = 0usize;
                 let mut total_bytes = 0u64;
                 let mut failed = None;
+                let mut last_emit: Option<Instant> = None;
                 for (lpath, rpath) in items {
                     let ev_tx_c = ev_tx.clone();
+                    let base_bytes = total_bytes;
                     let mut on_prog = |p: TransferProgress| {
-                        let _ = ev_tx_c.send(SftpWorkerEvent::Progress(p));
+                        let done_all = p.file_total > 0 && p.file_bytes >= p.file_total;
+                        let now = Instant::now();
+                        if done_all
+                            || last_emit
+                                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
+                        {
+                            last_emit = Some(now);
+                            let _ = ev_tx_c.send(SftpWorkerEvent::JobProgress {
+                                job_id,
+                                bytes_transferred: base_bytes + p.file_bytes,
+                                progress: p,
+                            });
+                        }
                     };
                     match client
-                        .upload_path(&lpath, &rpath, true, &cancel_flag, &mut on_prog)
+                        .upload_path_with_options(
+                            &lpath,
+                            &rpath,
+                            true,
+                            opts,
+                            &cancel_flag,
+                            &mut on_prog,
+                        )
                         .await
                     {
                         Ok(s) => {
@@ -508,29 +816,67 @@ async fn run_sftp_worker_loop(
                         }
                     }
                 }
+                let was_cancelled = cancel_flag.swap(false, Ordering::Relaxed);
                 if let Some(err) = failed {
-                    let _ = ev_tx.send(SftpWorkerEvent::Error(err));
+                    let _ = ev_tx.send(SftpWorkerEvent::JobFailed {
+                        job_id,
+                        error: err,
+                        cancelled: was_cancelled,
+                    });
                 } else {
-                    let _ = ev_tx.send(SftpWorkerEvent::TransferDone {
+                    let _ = ev_tx.send(SftpWorkerEvent::JobDone {
+                        job_id,
                         summary: format!(
-                            "上传完成: {total_items} 项 ({total_files} 文件, {})",
+                            "{}完成: {total_items} 项 ({total_files} 文件, {})",
+                            if resume { "断点续传" } else { "上传" },
                             format_byte_size(total_bytes)
                         ),
                     });
                 }
             }
-            SftpWorkerCmd::Download { items } => {
+            SftpWorkerCmd::Download {
+                job_id,
+                items,
+                resume,
+            } => {
+                cancel_flag.store(false, Ordering::Relaxed);
+                let _ = ev_tx.send(SftpWorkerEvent::JobStarted { job_id });
+                let opts = crate::ssh::TransferOptions {
+                    resume,
+                    skip_unchanged: false,
+                };
                 let total_items = items.len();
                 let mut total_files = 0usize;
                 let mut total_bytes = 0u64;
                 let mut failed = None;
+                let mut last_emit: Option<Instant> = None;
                 for (rpath, lpath) in items {
                     let ev_tx_c = ev_tx.clone();
+                    let base_bytes = total_bytes;
                     let mut on_prog = |p: TransferProgress| {
-                        let _ = ev_tx_c.send(SftpWorkerEvent::Progress(p));
+                        let done_all = p.file_total > 0 && p.file_bytes >= p.file_total;
+                        let now = Instant::now();
+                        if done_all
+                            || last_emit
+                                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
+                        {
+                            last_emit = Some(now);
+                            let _ = ev_tx_c.send(SftpWorkerEvent::JobProgress {
+                                job_id,
+                                bytes_transferred: base_bytes + p.file_bytes,
+                                progress: p,
+                            });
+                        }
                     };
                     match client
-                        .download_path(&rpath, &lpath, true, &cancel_flag, &mut on_prog)
+                        .download_path_with_options(
+                            &rpath,
+                            &lpath,
+                            true,
+                            opts,
+                            &cancel_flag,
+                            &mut on_prog,
+                        )
                         .await
                     {
                         Ok(s) => {
@@ -543,15 +889,213 @@ async fn run_sftp_worker_loop(
                         }
                     }
                 }
+                let was_cancelled = cancel_flag.swap(false, Ordering::Relaxed);
                 if let Some(err) = failed {
-                    let _ = ev_tx.send(SftpWorkerEvent::Error(err));
+                    let _ = ev_tx.send(SftpWorkerEvent::JobFailed {
+                        job_id,
+                        error: err,
+                        cancelled: was_cancelled,
+                    });
                 } else {
-                    let _ = ev_tx.send(SftpWorkerEvent::TransferDone {
+                    let _ = ev_tx.send(SftpWorkerEvent::JobDone {
+                        job_id,
                         summary: format!(
-                            "下载完成: {total_items} 项 ({total_files} 文件, {})",
+                            "{}完成: {total_items} 项 ({total_files} 文件, {})",
+                            if resume {
+                                "断点续传下载"
+                            } else {
+                                "下载"
+                            },
                             format_byte_size(total_bytes)
                         ),
                     });
+                }
+            }
+            SftpWorkerCmd::SyncUpload {
+                job_id,
+                local_dir,
+                remote_dir,
+                resume,
+            } => {
+                cancel_flag.store(false, Ordering::Relaxed);
+                let _ = ev_tx.send(SftpWorkerEvent::JobStarted { job_id });
+                let mut last_emit: Option<Instant> = None;
+                let mut acc_bytes = 0u64;
+                let mut last_file_bytes = 0u64;
+                let mut last_file = String::new();
+                let ev_tx_c = ev_tx.clone();
+                let mut on_prog = |p: TransferProgress| {
+                    if p.current_file != last_file {
+                        acc_bytes += last_file_bytes;
+                        last_file = p.current_file.clone();
+                    }
+                    last_file_bytes = p.file_bytes;
+                    let done_all = p.file_total > 0 && p.file_bytes >= p.file_total;
+                    let now = Instant::now();
+                    if done_all
+                        || last_emit
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
+                    {
+                        last_emit = Some(now);
+                        let _ = ev_tx_c.send(SftpWorkerEvent::JobProgress {
+                            job_id,
+                            bytes_transferred: acc_bytes + p.file_bytes,
+                            progress: p,
+                        });
+                    }
+                };
+                let res = client
+                    .sync_upload_dir(&local_dir, &remote_dir, resume, &cancel_flag, &mut on_prog)
+                    .await;
+                let was_cancelled = cancel_flag.swap(false, Ordering::Relaxed);
+                match res {
+                    Ok(sync) => {
+                        let _ = ev_tx.send(SftpWorkerEvent::JobDone {
+                            job_id,
+                            summary: format!(
+                                "增量同步上传完成: 传输 {}, 跳过 {}, {}",
+                                sync.transferred_files,
+                                sync.skipped_files,
+                                format_byte_size(sync.bytes)
+                            ),
+                        });
+                    }
+                    Err(err) => {
+                        let _ = ev_tx.send(SftpWorkerEvent::JobFailed {
+                            job_id,
+                            error: err.to_string(),
+                            cancelled: was_cancelled,
+                        });
+                    }
+                }
+            }
+            SftpWorkerCmd::SyncDownload {
+                job_id,
+                remote_dir,
+                local_dir,
+                resume,
+            } => {
+                cancel_flag.store(false, Ordering::Relaxed);
+                let _ = ev_tx.send(SftpWorkerEvent::JobStarted { job_id });
+                let mut last_emit: Option<Instant> = None;
+                let mut acc_bytes = 0u64;
+                let mut last_file_bytes = 0u64;
+                let mut last_file = String::new();
+                let ev_tx_c = ev_tx.clone();
+                let mut on_prog = |p: TransferProgress| {
+                    if p.current_file != last_file {
+                        acc_bytes += last_file_bytes;
+                        last_file = p.current_file.clone();
+                    }
+                    last_file_bytes = p.file_bytes;
+                    let done_all = p.file_total > 0 && p.file_bytes >= p.file_total;
+                    let now = Instant::now();
+                    if done_all
+                        || last_emit
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
+                    {
+                        last_emit = Some(now);
+                        let _ = ev_tx_c.send(SftpWorkerEvent::JobProgress {
+                            job_id,
+                            bytes_transferred: acc_bytes + p.file_bytes,
+                            progress: p,
+                        });
+                    }
+                };
+                let res = client
+                    .sync_download_dir(&remote_dir, &local_dir, resume, &cancel_flag, &mut on_prog)
+                    .await;
+                let was_cancelled = cancel_flag.swap(false, Ordering::Relaxed);
+                match res {
+                    Ok(sync) => {
+                        let _ = ev_tx.send(SftpWorkerEvent::JobDone {
+                            job_id,
+                            summary: format!(
+                                "增量同步下载完成: 传输 {}, 跳过 {}, {}",
+                                sync.transferred_files,
+                                sync.skipped_files,
+                                format_byte_size(sync.bytes)
+                            ),
+                        });
+                    }
+                    Err(err) => {
+                        let _ = ev_tx.send(SftpWorkerEvent::JobFailed {
+                            job_id,
+                            error: err.to_string(),
+                            cancelled: was_cancelled,
+                        });
+                    }
+                }
+            }
+            SftpWorkerCmd::PrepareEdit { remote_path } => match client.stat(&remote_path).await {
+                Ok(meta) if meta.is_dir() => {
+                    let _ = ev_tx.send(SftpWorkerEvent::Error("不能编辑目录".to_string()));
+                }
+                Ok(meta) if meta.len() > MAX_EDIT_FILE_BYTES => {
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(format!(
+                        "文件过大 ({} > 5MiB)，不支持内置快速编辑",
+                        format_byte_size(meta.len())
+                    )));
+                }
+                Ok(_) => {
+                    let tmp = remote_edit_temp_path(&remote_path);
+                    let mut noop = |_, _| {};
+                    let never = AtomicBool::new(false);
+                    match client
+                        .download_file_with_progress(&remote_path, &tmp, &never, &mut noop)
+                        .await
+                    {
+                        Ok(_) => {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                let _ =
+                                    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+                            }
+                            match fs::read(&tmp) {
+                                Ok(original_bytes) => {
+                                    let _ = ev_tx.send(SftpWorkerEvent::ReadyToEdit {
+                                        remote_path,
+                                        local_temp_path: tmp,
+                                        original_bytes,
+                                    });
+                                }
+                                Err(err) => {
+                                    let _ = fs::remove_file(&tmp);
+                                    let _ = ev_tx.send(SftpWorkerEvent::Error(err.to_string()));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let _ = fs::remove_file(&tmp);
+                            let _ = ev_tx.send(SftpWorkerEvent::Error(err.to_string()));
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(err.to_string()));
+                }
+            },
+            SftpWorkerCmd::UploadEdited {
+                local_temp_path,
+                remote_path,
+            } => {
+                let mut noop = |_, _| {};
+                let never = AtomicBool::new(false);
+                let res = client
+                    .upload_file_with_progress(&local_temp_path, &remote_path, &never, &mut noop)
+                    .await;
+                let _ = fs::remove_file(&local_temp_path);
+                match res {
+                    Ok(_) => {
+                        let _ = ev_tx.send(SftpWorkerEvent::OpDone {
+                            message: format!("已保存并回传远端文件: {remote_path}"),
+                            refresh_remote: true,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = ev_tx.send(SftpWorkerEvent::Error(err.to_string()));
+                    }
                 }
             }
             SftpWorkerCmd::MkdirRemote(path) => match client.mkdir_p(&path).await {
@@ -621,14 +1165,24 @@ pub fn handle_sftp_key(
     status_message: &mut Option<String>,
 ) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
-        if state.progress.is_some() {
+    if (ctrl && matches!(key.code, KeyCode::Char('c' | 'C')))
+        || matches!(key.code, KeyCode::Char('X'))
+    {
+        if state.has_active_job() {
             state.cancel_flag.store(true, Ordering::Relaxed);
-            state.status_line = Some("正在取消当前传输...".to_string());
-        } else {
+            state.status_line = Some("正在取消当前传输任务...".to_string());
+        } else if ctrl {
             state.shutdown();
             *view = AppView::List;
         }
+        return;
+    }
+
+    if ctrl && matches!(key.code, KeyCode::Char('r' | 'R')) {
+        state.reload_local();
+        let cwd = state.remote_cwd.clone();
+        state.send_cmd(SftpWorkerCmd::ListRemote(cwd));
+        state.status_line = Some("正在刷新双栏目录...".to_string());
         return;
     }
 
@@ -705,7 +1259,19 @@ pub fn handle_sftp_key(
         .cloned();
 
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+        KeyCode::Esc => {
+            if !state.filter.is_empty() {
+                state.filter.clear();
+                self_reset_cursors(state);
+            } else if state.has_active_job() {
+                state.cancel_flag.store(true, Ordering::Relaxed);
+                state.status_line = Some("正在取消当前传输任务...".to_string());
+            } else {
+                state.shutdown();
+                *view = AppView::List;
+            }
+        }
+        KeyCode::Char('q' | 'Q') => {
             if !state.filter.is_empty() {
                 state.filter.clear();
                 self_reset_cursors(state);
@@ -801,13 +1367,31 @@ pub fn handle_sftp_key(
             }
         },
         KeyCode::Char('R') => {
-            state.reload_local();
-            let cwd = state.remote_cwd.clone();
-            state.send_cmd(SftpWorkerCmd::ListRemote(cwd));
-            state.status_line = Some("正在刷新双栏目录...".to_string());
+            trigger_pane_transfer(state, true, status_message);
+        }
+        KeyCode::Char('S') => {
+            trigger_sync_transfer(state, status_message);
+        }
+        KeyCode::Char('e' | 'E') => {
+            if focus != SftpPane::Remote {
+                state.status_line = Some("快捷编辑 (e) 请先切换至右侧远程文件栏".to_string());
+            } else if let Some(item) = current_item {
+                if item.is_dir {
+                    state.status_line = Some("无法直接编辑目录".to_string());
+                } else if item.size > MAX_EDIT_FILE_BYTES {
+                    state.status_line = Some(format!(
+                        "文件过大 ({} > 5MiB)，不支持内置编辑",
+                        format_byte_size(item.size)
+                    ));
+                } else {
+                    let remote_path = remote_join(&state.remote_cwd, &item.name);
+                    state.status_line = Some(format!("正在下载以编辑: {remote_path}..."));
+                    state.send_cmd(SftpWorkerCmd::PrepareEdit { remote_path });
+                }
+            }
         }
         KeyCode::Char('u' | 'U') | KeyCode::F(5) => {
-            trigger_pane_transfer(state, status_message);
+            trigger_pane_transfer(state, false, status_message);
         }
         KeyCode::Char('n' | 'N') => {
             state.prompt = Some(SftpPromptState {
@@ -911,13 +1495,13 @@ fn collect_target_names(state: &SftpModalState, pane: SftpPane) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn trigger_pane_transfer(state: &mut SftpModalState, status_message: &mut Option<String>) {
+fn trigger_pane_transfer(
+    state: &mut SftpModalState,
+    resume: bool,
+    status_message: &mut Option<String>,
+) {
     if state.connecting {
         state.status_line = Some("SFTP 仍在连接中，请稍候...".to_string());
-        return;
-    }
-    if state.progress.is_some() {
-        state.status_line = Some("已有传输任务进行中 (Ctrl+C 可取消)".to_string());
         return;
     }
     let targets = collect_target_names(state, state.focus);
@@ -925,7 +1509,6 @@ fn trigger_pane_transfer(state: &mut SftpModalState, status_message: &mut Option
         state.status_line = Some("当前目录无可选传输条目".to_string());
         return;
     }
-    state.cancel_flag.store(false, Ordering::Relaxed);
     match state.focus {
         SftpPane::Local => {
             let pairs: Vec<(PathBuf, String)> = targets
@@ -937,8 +1520,20 @@ fn trigger_pane_transfer(state: &mut SftpModalState, status_message: &mut Option
                 })
                 .collect();
             let count = pairs.len();
-            state.send_cmd(SftpWorkerCmd::Upload { items: pairs });
-            let msg = format!("开始上传 {count} 个条目...");
+            let label = pairs
+                .first()
+                .and_then(|(p, _)| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("upload")
+                .to_string();
+            let job_id = state.allocate_job(TransferDirection::Upload, label, resume);
+            state.send_cmd(SftpWorkerCmd::Upload {
+                job_id,
+                items: pairs,
+                resume,
+            });
+            let verb = if resume { "续传上传" } else { "上传" };
+            let msg = format!("已加入传输队列: {verb} {count} 项 (队列 #{job_id})");
             state.status_line = Some(msg.clone());
             *status_message = Some(msg);
         }
@@ -958,8 +1553,59 @@ fn trigger_pane_transfer(state: &mut SftpModalState, status_message: &mut Option
                 }
             }
             let count = pairs.len();
-            state.send_cmd(SftpWorkerCmd::Download { items: pairs });
-            let msg = format!("开始下载 {count} 个条目...");
+            let label = pairs
+                .first()
+                .and_then(|(_, lp)| lp.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("download")
+                .to_string();
+            let job_id = state.allocate_job(TransferDirection::Download, label, resume);
+            state.send_cmd(SftpWorkerCmd::Download {
+                job_id,
+                items: pairs,
+                resume,
+            });
+            let verb = if resume { "续传下载" } else { "下载" };
+            let msg = format!("已加入传输队列: {verb} {count} 项 (队列 #{job_id})");
+            state.status_line = Some(msg.clone());
+            *status_message = Some(msg);
+        }
+    }
+}
+
+fn trigger_sync_transfer(state: &mut SftpModalState, status_message: &mut Option<String>) {
+    if state.connecting {
+        state.status_line = Some("SFTP 仍在连接中，请稍候...".to_string());
+        return;
+    }
+    match state.focus {
+        SftpPane::Local => {
+            let local_dir = state.local_dir.clone();
+            let remote_dir = state.remote_cwd.clone();
+            let label = format!("同步上传 → {remote_dir}");
+            let job_id = state.allocate_job(TransferDirection::SyncUp, label, true);
+            state.send_cmd(SftpWorkerCmd::SyncUpload {
+                job_id,
+                local_dir,
+                remote_dir,
+                resume: true,
+            });
+            let msg = format!("已加入增量同步上传队列 (队列 #{job_id})");
+            state.status_line = Some(msg.clone());
+            *status_message = Some(msg);
+        }
+        SftpPane::Remote => {
+            let remote_dir = state.remote_cwd.clone();
+            let local_dir = state.local_dir.clone();
+            let label = format!("同步下载 ← {remote_dir}");
+            let job_id = state.allocate_job(TransferDirection::SyncDown, label, true);
+            state.send_cmd(SftpWorkerCmd::SyncDownload {
+                job_id,
+                remote_dir,
+                local_dir,
+                resume: true,
+            });
+            let msg = format!("已加入增量同步下载队列 (队列 #{job_id})");
             state.status_line = Some(msg.clone());
             *status_message = Some(msg);
         }
@@ -1189,13 +1835,31 @@ pub fn render_sftp_modal(
         } else {
             (prog.file_bytes as f64 / prog.file_total as f64).clamp(0.0, 1.0)
         };
+        let speed_eta = if let Some(job) = state.active_job() {
+            let eta = job
+                .eta_secs
+                .map(format_eta_secs)
+                .unwrap_or_else(|| "--:--".to_string());
+            let q = state.queued_count();
+            if q > 0 {
+                format!(
+                    " · {}/s · ETA {eta} · 队列:{q}",
+                    format_byte_size(job.speed_bps)
+                )
+            } else {
+                format!(" · {}/s · ETA {eta}", format_byte_size(job.speed_bps))
+            }
+        } else {
+            String::new()
+        };
         let label = format!(
-            "({}/{}) {} · {}/{}",
+            "({}/{}) {} · {}/{}{}",
             (prog.completed_files + 1).min(prog.total_files.max(1)),
             prog.total_files.max(1),
-            truncate_display_width(&prog.current_file, 28),
+            truncate_display_width(&prog.current_file, 24),
             format_byte_size(prog.file_bytes),
-            format_byte_size(prog.file_total)
+            format_byte_size(prog.file_total),
+            speed_eta
         );
         let gauge = Gauge::default()
             .gauge_style(
@@ -1211,19 +1875,20 @@ pub fn render_sftp_modal(
 
     let status_text = state.status_line.as_deref().unwrap_or("");
     let mut hints = keycap_spans("Tab/←→", "切栏", theme);
-    hints.extend(keycap_spans("Space", "多选", theme));
+    hints.extend(keycap_spans("Space", "选", theme));
     hints.extend(keycap_spans(
         "u/F5",
         if state.focus == SftpPane::Local {
-            "上传→"
+            "传→"
         } else {
-            "←下载"
+            "←下"
         },
         theme,
     ));
-    hints.extend(keycap_spans("n/r/d/c", "目录/改名/删/权限", theme));
-    hints.extend(keycap_spans("/ g .", "过滤/跳转/隐藏", theme));
-    hints.extend(keycap_spans("ESC", "退出", theme));
+    hints.extend(keycap_spans("R/S", "续传/同步", theme));
+    hints.extend(keycap_spans("e/X", "编辑/取消", theme));
+    hints.extend(keycap_spans("n/r/d/c", "管理", theme));
+    hints.extend(keycap_spans("ESC", "退", theme));
     let footer_lines = vec![
         Line::from(Span::styled(
             format!(" {status_text}"),

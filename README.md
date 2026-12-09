@@ -146,8 +146,20 @@ nodes:
     pass: "(env:PROD_SSH_PASS)"
     jump: "bastion"
     probe: tcp
+    keepalive: 15
+    forwards:
+      - "L:8080:127.0.0.1:80"
+      - "D:1080"
+      - "R:9000:127.0.0.1:3000"
     tags: "prod,web"
 ```
+
+### TUI 高级工作台特性
+
+- **心跳保活与断线重连**：支持节点级 `keepalive`（或 `SSHM_KEEPALIVE_SECS`）与异常断线后保留历史输出的一键重连（`Enter`/`r`/`Alt+R`），可在命令面板开启指数退避自动重连
+- **内嵌终端增强**：支持可配置回滚行数（`SSHM_SCROLLBACK`，默认 `5000`）、窗口缩放自动行重排（CJK 宽字符安全）、远端鼠标事件转发（按住 `Shift` 可切回本地划词复制）以及安全的 Bracketed Paste 过滤
+- **完整端口转发**：支持 `-L`/`-D`/`-R` 参数与节点 `forwards` 持久化规则，TUI 中按 `Alt+T` 打开隧道管理面板实时启停并写回配置
+- **双栏 SFTP（Xftp 风格）**：按 `F11`/`Alt+F` 复用当前会话直连，支持传输队列、实时速率与 ETA、`R` 断点续传、`S` 增量同步、`X` 取消任务及 `e` 调用 `$VISUAL`/`$EDITOR` 快捷编辑远端文件并自动回传
 
 ### SSH config 互转
 

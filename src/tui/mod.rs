@@ -43,7 +43,8 @@ use crate::tui::session::{
     SplitPane, TabStatus, TunnelReq, TunnelReqTx, WorkspaceFocus,
 };
 use crate::tui::sftp::{
-    handle_sftp_key, spawn_sftp_worker_connect, spawn_sftp_worker_from_tab, SftpModalState,
+    handle_sftp_key, spawn_sftp_worker_connect, spawn_sftp_worker_from_tab, PendingRemoteEdit,
+    SftpModalState, SftpWorkerCmd,
 };
 use crate::tui::terminal::{
     encode_key_event, encode_osc52_copy, format_terminal_paste, TermPos, TermScreen,
@@ -854,6 +855,15 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         }
         if let Some(sftp) = sftp_state.as_mut() {
             sftp.poll_events(&mut status_message);
+            if let Some(pending_edit) = sftp.take_pending_edit() {
+                run_remote_editor_for_sftp(
+                    &mut screen,
+                    &mut terminal,
+                    pending_edit,
+                    sftp,
+                    &mut status_message,
+                )?;
+            }
         }
 
         if let Some(msg) = status_message.take() {
@@ -3260,6 +3270,76 @@ pub fn save_sidebar_width_pct(config_path: &Path, pct: u16) -> Result<(), AppErr
     }
     let clamped = pct.clamp(SIDEBAR_WIDTH_MIN_PCT, SIDEBAR_WIDTH_MAX_PCT);
     fs::write(path, format!("{clamped}\n"))?;
+    Ok(())
+}
+
+/// Suspend TUI, invoke `$VISUAL`/`$EDITOR`/`vi` on a downloaded temp file, then upload if modified.
+fn run_remote_editor_for_sftp(
+    screen: &mut TuiScreenGuard,
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    pending: PendingRemoteEdit,
+    sftp: &mut SftpModalState,
+    status_message: &mut Option<String>,
+) -> Result<(), AppError> {
+    let editor_spec = std::env::var("VISUAL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("EDITOR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "vi".to_string());
+    let mut parts = editor_spec.split_whitespace();
+    let bin = parts.next().unwrap_or("vi");
+    let extra_args: Vec<&str> = parts.collect();
+
+    screen.suspend();
+    let cmd_res = std::process::Command::new(bin)
+        .args(extra_args)
+        .arg(&pending.local_temp_path)
+        .status();
+    screen.resume()?;
+    terminal.clear()?;
+
+    match cmd_res {
+        Ok(st) if st.success() => match fs::read(&pending.local_temp_path) {
+            Ok(updated) if updated != pending.original_bytes => {
+                let remote_path = pending.remote_path.clone();
+                sftp.send_cmd(SftpWorkerCmd::UploadEdited {
+                    local_temp_path: pending.local_temp_path,
+                    remote_path: remote_path.clone(),
+                });
+                let msg = format!("检测到修改，正在回传: {remote_path}");
+                sftp.status_line = Some(msg.clone());
+                *status_message = Some(msg);
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&pending.local_temp_path);
+                let msg = "文件未修改，已取消回传".to_string();
+                sftp.status_line = Some(msg.clone());
+                *status_message = Some(msg);
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&pending.local_temp_path);
+                let msg = format!("读取编辑后文件失败: {e}");
+                sftp.status_line = Some(msg.clone());
+                *status_message = Some(msg);
+            }
+        },
+        Ok(st) => {
+            let _ = fs::remove_file(&pending.local_temp_path);
+            let msg = format!("编辑器退出异常 ({st})，已放弃回传");
+            sftp.status_line = Some(msg.clone());
+            *status_message = Some(msg);
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&pending.local_temp_path);
+            let msg = format!("无法启动编辑器 '{bin}': {e}");
+            sftp.status_line = Some(msg.clone());
+            *status_message = Some(msg);
+        }
+    }
     Ok(())
 }
 

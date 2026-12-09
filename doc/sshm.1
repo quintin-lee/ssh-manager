@@ -34,7 +34,10 @@ Enter search mode (supports \fB#tag\fR and \fB@group\fR; \fBEnter\fR locks filte
 Toggle sidebar visibility or focus between sidebar and terminal tabs, or adjust/reset sidebar width percentage (also supports dragging the vertical divider with the mouse and persists across restarts)
 .TP
 .B Alt+1\-9 / Alt+\(<- \(-> / Alt+0 / Alt+M
-Switch terminal tabs, toggle the inspector view, or toggle mouse capture (wheel scroll, click/double-click, middle-click close, left-drag copy)
+Switch terminal tabs, toggle the inspector view, or toggle mouse capture (wheel scroll, click/double-click, middle-click close, left-drag copy). When a remote app enables mouse tracking (\fB1000\fP/\fB1002\fP/\fB1003\fP/\fB1006\fP), mouse events are forwarded unless \fBShift\fP is held for local selection.
+.TP
+.B Alt+R / Alt+T
+Reconnect a disconnected or active terminal tab in-place preserving scrollback (\fBEnter\fP/\fBr\fP on disconnected panes, or \fBAlt+R\fP), or open the live Tunnel Manager modal (\fBAlt+T\fP) to start/stop/persist \fBL\fP/\fBD\fP/\fBR\fP port forwards.
 .TP
 .B F3 / Alt+P / Alt+X / F6 / Ctrl+W
 Cycle split-pane layout, switch split pane focus, swap split panes, open command broadcast bar, or close current tab
@@ -58,7 +61,7 @@ Preview selected node details or refresh TCP health probes
 Export configuration (full/redacted Base64, YAML file, or OpenSSH config) or import configuration (Base64, YAML file, or incremental OpenSSH config)
 .TP
 .B F7 / Alt+/ , F8 / Alt+V , F9 / Alt+S , F10 , F11 / Alt+F
-Inside embedded terminal/workspace: search scrollback/screen (\fBn\fR/\fBN\fR), toggle selection copy mode (\fBSpace\fR/\fBv\fR, \fBy\fR, \fBw\fR save log), open the interactive command snippets palette (\fB/\fR search, \fBa\fR/\fBd\fR persisted to \fBsnippets.yaml\fP), export the terminal scrollback log (\fBF10\fR), or open the Xftp-style dual-pane SFTP manager reusing the active session (\fBF11\fR/\fBAlt+F\fR)
+Inside embedded terminal/workspace: search scrollback/screen (\fBn\fR/\fBN\fR), toggle selection copy mode (\fBSpace\fR/\fBv\fR, \fBy\fR, \fBw\fR save log), open the interactive command snippets palette (\fB/\fR search, \fBa\fR/\fBd\fR persisted to \fBsnippets.yaml\fP), export the terminal scrollback log (\fBF10\fR), or open the Xftp-style dual-pane SFTP manager reusing the active session (\fBF11\fR/\fBAlt+F\fP; supports \fBu\fP/\fBF5\fP queued transfer with speed/ETA, \fBR\fP resume, \fBS\fP incremental sync, \fBe\fP \fB$EDITOR\fP quick-edit, and \fBX\fP cancel)
 .TP
 .B r
 Show recent connections history (supports interactive reconnect)
@@ -89,6 +92,9 @@ Forward connections from a local TCP port over the SSH channel (repeatable; supp
 .TP
 .BI \-D " [bind:]port"
 Start a local SOCKS5 dynamic proxy over the SSH connection
+.TP
+.BI \-R " [bind:]rport:lhost:lport"
+Forward connections from a remote TCP port on the server back to a local host and port (repeatable; supports IPv6 brackets and \fBforwards:\fP node defaults)
 .TP
 .B \-N
 Do not allocate a PTY or execute a remote command (useful with \fB\-L\fP / \fB\-D\fP)
@@ -177,6 +183,12 @@ System-wide default configuration
 .TP
 .B SSH_MANAGER_CONFIG
 Override default config file path
+.TP
+.B SSHM_KEEPALIVE_SECS
+Default SSH keepalive interval in seconds (\fB0\fP disables; overridden by per-node \fBkeepalive:\fP)
+.TP
+.B SSHM_SCROLLBACK
+Maximum embedded terminal scrollback lines (clamped 200\-50000, default: 5000)
 .SH SHELL COMPLETION
 .PP
 Bash: \fBsource /usr/share/bash-completion/completions/sshm\fP

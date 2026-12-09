@@ -24,7 +24,10 @@ use ssh_manager::tui::session::{
     ActiveTunnelInfo, SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus,
     TunnelReq, WorkspaceFocus,
 };
-use ssh_manager::tui::sftp::{handle_sftp_key, SftpModalState, SftpPane, SftpPromptMode};
+use ssh_manager::tui::sftp::{
+    format_eta_secs, handle_sftp_key, SftpModalState, SftpPane, SftpPromptMode, SftpWorkerCmd,
+    SftpWorkerEvent, TransferJobStatus,
+};
 use ssh_manager::tui::terminal::{
     encode_key_event, encode_osc52_copy, format_terminal_paste, MouseTrackingMode, TermScreen,
 };
@@ -3691,4 +3694,189 @@ fn test_tunnels_modal_render_and_key_workflow() {
         parse_tunnel_rule(&cfg.nodes[0].forwards[1]).unwrap(),
         parse_tunnel_rule("R:9000:127.0.0.1:3000").unwrap()
     );
+}
+
+#[test]
+fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
+    use ssh_manager::ssh::TransferProgress;
+    use std::sync::atomic::Ordering;
+
+    assert_eq!(format_eta_secs(8), "00:08");
+    assert_eq!(format_eta_secs(125), "02:05");
+    assert_eq!(format_eta_secs(3720), "1h02m");
+
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("deploy.yaml"), b"replicas: 3\n").unwrap();
+    let node = mk_node("sftp-q", "Prod", "10.0.0.2", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), true);
+    sftp.connecting = false;
+    sftp.remote_cwd = "/etc/app".to_string();
+    sftp.remote_entries = vec![ssh_manager::tui::sftp::FileItem {
+        name: "nginx.conf".to_string(),
+        is_dir: false,
+        is_symlink: false,
+        size: 1024,
+        permissions: 0o644,
+    }];
+
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    sftp.cmd_tx = Some(cmd_tx);
+    sftp.event_rx = Some(ev_rx);
+
+    let mut view = AppView::Sftp;
+    let mut status = None;
+
+    // 1. 'R' on local pane enqueues resume upload job
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.jobs.len(), 1);
+    assert!(sftp.jobs[0].resume);
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        SftpWorkerCmd::Upload {
+            job_id: 1,
+            resume: true,
+            ..
+        }
+    ));
+
+    // 2. 'S' on remote pane enqueues incremental sync download
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.jobs.len(), 2);
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        SftpWorkerCmd::SyncDownload { job_id: 2, .. }
+    ));
+
+    // 3. 'e' on remote file dispatches PrepareEdit
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        SftpWorkerCmd::PrepareEdit { ref remote_path } if remote_path == "/etc/app/nginx.conf"
+    ));
+
+    // 4. Worker progress updates active job speed/ETA and queue count in gauge render
+    ev_tx
+        .send(SftpWorkerEvent::JobStarted { job_id: 1 })
+        .unwrap();
+    ev_tx
+        .send(SftpWorkerEvent::JobProgress {
+            job_id: 1,
+            bytes_transferred: 512 * 1024,
+            progress: TransferProgress {
+                current_file: "/etc/app/deploy.yaml".to_string(),
+                file_bytes: 512 * 1024,
+                file_total: 1024 * 1024,
+                total_files: 1,
+                completed_files: 0,
+            },
+        })
+        .unwrap();
+    sftp.poll_events(&mut status);
+    assert_eq!(sftp.jobs[0].status, TransferJobStatus::Running);
+    assert_eq!(sftp.queued_count(), 1);
+    assert!(sftp.jobs[0].eta_secs.is_some());
+
+    // Render modal showing Gauge + speed + ETA + queue count
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::Sftp,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 0,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        sidebar_width_pct: 34,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        status_level: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        palette: None,
+        sftp: Some(&sftp),
+        latencies: None,
+        tunnels: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let screen_txt = buffer_text(terminal.backend().buffer());
+    assert!(screen_txt.contains("ETA "), "got:\n{screen_txt}");
+    assert!(screen_txt.contains("队列:1"), "got:\n{screen_txt}");
+
+    // 5. 'X' cancels active job without closing SFTP modal
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(view, AppView::Sftp);
+    assert!(sftp.cancel_flag.load(Ordering::Relaxed));
+
+    // 6. ReadyToEdit surfaces take_pending_edit cleanly
+    let tmp_edit = tmp.path().join("edit.tmp");
+    ev_tx
+        .send(SftpWorkerEvent::ReadyToEdit {
+            remote_path: "/etc/app/nginx.conf".to_string(),
+            local_temp_path: tmp_edit.clone(),
+            original_bytes: b"worker 1;".to_vec(),
+        })
+        .unwrap();
+    sftp.poll_events(&mut status);
+    let pending = sftp.take_pending_edit().unwrap();
+    assert_eq!(pending.remote_path, "/etc/app/nginx.conf");
+    assert_eq!(pending.local_temp_path, tmp_edit);
+    assert!(sftp.take_pending_edit().is_none());
 }

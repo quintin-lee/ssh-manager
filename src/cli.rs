@@ -116,14 +116,18 @@ Interactive keys:
   Tab / [ ]             Cycle group  ← → / Space     Fold / Expand group
   \\ / F2 / Ctrl+B       Sidebar ↔ Terminal   < > 0 / Alt+-= Resize sidebar width
   Alt+1-9 / Alt+←→      Switch Tab   F3 / Alt+P / X  Split / Switch / Swap pane
+  Alt+R                 Reconnect    Alt+T             Tunnel Manager (L/D/R)
   F6 / Alt+B            Broadcast    F9 / Alt+S      Snippets (/ search, a add)
   F7 Alt+/ / F8 Alt+V   Term Search / Copy Mode      Alt+M Toggle mouse capture
+  F11 / Alt+F           Dual-pane SFTP (u/F5/R/S transfer/sync, e edit, X cancel)
   Ctrl+W / Alt+0        Close Tab / Details          ESC / Ctrl+C Clear/Cancel
   a Add    e Edit       c Clone      d Delete        u Undo (Form: Ctrl+T pass)
   p Preview  s Sort     F5 Refresh   r Recent        t Theme
   x Export   i Import   h Help       q Quit
 
 Environment:
-  SSH_MANAGER_CONFIG    Path to config file"
+  SSH_MANAGER_CONFIG    Path to config file
+  SSHM_KEEPALIVE_SECS   Default SSH keepalive interval seconds (0 disables)
+  SSHM_SCROLLBACK       Max embedded terminal scrollback lines (default: 5000)"
     );
 }

@@ -5,14 +5,15 @@ use crate::ssh::jump::ConnectedChain;
 use crate::ssh::{establish_connection, ConnectOptions, InteractionPrompt};
 use russh::client::Handle;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::FileAttributes;
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use serde::Serialize;
 use std::cmp::Ordering as CmpOrdering;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::time::UNIX_EPOCH;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -41,6 +42,19 @@ pub struct TransferSummary {
     pub files: usize,
     pub bytes: u64,
     pub used_sftp: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransferOptions {
+    pub resume: bool,
+    pub skip_unchanged: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncSummary {
+    pub transferred_files: usize,
+    pub skipped_files: usize,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -154,6 +168,26 @@ pub(crate) fn temp_download_path(dest: &Path) -> PathBuf {
         Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
         _ => PathBuf::from(tmp_name),
     }
+}
+
+/// Deterministic staging path used for resumable SFTP downloads (`<name>.sshm.part`).
+pub fn partial_download_path(dest: &Path) -> PathBuf {
+    let name = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let part_name = format!("{name}.sshm.part");
+    match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(part_name),
+        _ => PathBuf::from(part_name),
+    }
+}
+
+fn local_mtime_secs(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
 }
 
 pub fn sort_entries(entries: &mut [SftpEntry]) {
@@ -383,6 +417,39 @@ impl SftpClient {
         cancel: &AtomicBool,
         on_progress: &mut (dyn FnMut(u64, u64) + Send),
     ) -> Result<u64, AppError> {
+        self.upload_file_with_options(
+            local,
+            remote,
+            TransferOptions::default(),
+            cancel,
+            on_progress,
+        )
+        .await
+    }
+
+    /// Stream a local file to `remote` with optional resume and unchanged-file skipping.
+    pub async fn upload_file_with_options(
+        &self,
+        local: &Path,
+        remote: &str,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<u64, AppError> {
+        let (bytes, _) = self
+            .upload_file_inner(local, remote, opts, cancel, on_progress)
+            .await?;
+        Ok(bytes)
+    }
+
+    async fn upload_file_inner(
+        &self,
+        local: &Path,
+        remote: &str,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<(u64, bool), AppError> {
         if !local.is_file() {
             return Err(AppError::Message(format!(
                 "待上传本地文件不存在或不是普通文件: {}",
@@ -398,20 +465,60 @@ impl SftpClient {
 
         let local_meta = fs::metadata(local)?;
         let total = local_meta.len();
+        let remote_meta = self.stat(remote).await.ok().filter(|m| !m.is_dir());
+
+        if opts.skip_unchanged {
+            if let Some(rm) = &remote_meta {
+                let r_mtime = rm.mtime.map(|m| m as u64);
+                let l_mtime = local_mtime_secs(&local_meta);
+                let mtime_ok = match (r_mtime, l_mtime) {
+                    (Some(rm_s), Some(lm_s)) => rm_s >= lm_s.saturating_sub(2),
+                    _ => true,
+                };
+                if rm.len() == total && mtime_ok {
+                    return Ok((0, false));
+                }
+            }
+        }
+
+        let resume_offset = if opts.resume {
+            remote_meta
+                .as_ref()
+                .map(|m| m.len())
+                .filter(|&len| len > 0 && len < total)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
         let mut local_file = fs::File::open(local)?;
-        let mut remote_file = self
-            .session
-            .create(remote)
-            .await
-            .map_err(|e| AppError::Message(format!("SFTP 打开远端写入失败 ({remote}): {e}")))?;
+        let mut remote_file = if resume_offset > 0 {
+            local_file.seek(SeekFrom::Start(resume_offset))?;
+            let mut rf = self
+                .session
+                .open_with_flags(remote, OpenFlags::WRITE | OpenFlags::CREATE)
+                .await
+                .map_err(|e| AppError::Message(format!("SFTP 打开续传写入失败 ({remote}): {e}")))?;
+            rf.seek(SeekFrom::Start(resume_offset))
+                .await
+                .map_err(|e| AppError::Message(format!("SFTP 定位续传偏移失败 ({remote}): {e}")))?;
+            rf
+        } else {
+            self.session
+                .create(remote)
+                .await
+                .map_err(|e| AppError::Message(format!("SFTP 打开远端写入失败 ({remote}): {e}")))?
+        };
 
         let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
-        let mut sent = 0u64;
-        on_progress(0, total);
+        let mut sent = resume_offset;
+        on_progress(sent, total);
         loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = remote_file.shutdown().await;
-                let _ = self.remove_file(remote).await;
+                if !opts.resume {
+                    let _ = self.remove_file(remote).await;
+                }
                 return Err(AppError::Message("传输已取消".to_string()));
             }
             let n = local_file.read(&mut buf)?;
@@ -439,7 +546,7 @@ impl SftpClient {
             }
         }
 
-        Ok(sent)
+        Ok((sent.saturating_sub(resume_offset), true))
     }
 
     /// Stream `remote` to a staging temp file and atomically rename to `local`, reporting progress.
@@ -450,6 +557,39 @@ impl SftpClient {
         cancel: &AtomicBool,
         on_progress: &mut (dyn FnMut(u64, u64) + Send),
     ) -> Result<u64, AppError> {
+        self.download_file_with_options(
+            remote,
+            local,
+            TransferOptions::default(),
+            cancel,
+            on_progress,
+        )
+        .await
+    }
+
+    /// Stream `remote` to `local` with optional resume (`.sshm.part`) and unchanged-file skipping.
+    pub async fn download_file_with_options(
+        &self,
+        remote: &str,
+        local: &Path,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<u64, AppError> {
+        let (bytes, _) = self
+            .download_file_inner(remote, local, opts, cancel, on_progress)
+            .await?;
+        Ok(bytes)
+    }
+
+    async fn download_file_inner(
+        &self,
+        remote: &str,
+        local: &Path,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<(u64, bool), AppError> {
         if remote.trim().is_empty() {
             return Err(AppError::Message("远程源路径不能为空".to_string()));
         }
@@ -465,16 +605,69 @@ impl SftpClient {
         }
         let total = meta.len();
 
+        if opts.skip_unchanged {
+            if let Ok(local_meta) = fs::metadata(local) {
+                if local_meta.is_file() && local_meta.len() == total {
+                    let r_mtime = meta.mtime.map(|m| m as u64);
+                    let l_mtime = local_mtime_secs(&local_meta);
+                    let mtime_ok = match (l_mtime, r_mtime) {
+                        (Some(lm_s), Some(rm_s)) => lm_s >= rm_s.saturating_sub(2),
+                        _ => true,
+                    };
+                    if mtime_ok {
+                        return Ok((0, false));
+                    }
+                }
+            }
+        }
+
         if let Some(parent) = local.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
 
-        let tmp_path = temp_download_path(local);
-        let mut out_file = fs::File::create(&tmp_path)?;
+        let tmp_path = if opts.resume {
+            partial_download_path(local)
+        } else {
+            temp_download_path(local)
+        };
+        let resume_offset = if opts.resume {
+            fs::metadata(&tmp_path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .filter(|&len| len > 0 && len < total)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut out_file = if resume_offset > 0 {
+            let mut f = fs::OpenOptions::new().write(true).open(&tmp_path)?;
+            f.seek(SeekFrom::Start(resume_offset))?;
+            f
+        } else {
+            fs::File::create(&tmp_path)?
+        };
         let mut remote_file = match self.session.open(remote).await {
-            Ok(f) => f,
+            Ok(mut f) => {
+                if resume_offset > 0 {
+                    if let Err(e) = f.seek(SeekFrom::Start(resume_offset)).await {
+                        drop(out_file);
+                        if !opts.resume {
+                            let _ = fs::remove_file(&tmp_path);
+                        }
+                        return Err(AppError::Message(format!(
+                            "SFTP 定位下载续传偏移失败 ({remote}): {e}"
+                        )));
+                    }
+                }
+                f
+            }
             Err(e) => {
-                let _ = fs::remove_file(&tmp_path);
+                drop(out_file);
+                if !opts.resume {
+                    let _ = fs::remove_file(&tmp_path);
+                }
                 return Err(AppError::Message(format!(
                     "SFTP 打开远端读取失败 ({remote}): {e}"
                 )));
@@ -482,12 +675,14 @@ impl SftpClient {
         };
 
         let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
-        let mut received = 0u64;
-        on_progress(0, total);
+        let mut received = resume_offset;
+        on_progress(received, total);
         loop {
             if cancel.load(Ordering::Relaxed) {
                 drop(out_file);
-                let _ = fs::remove_file(&tmp_path);
+                if !opts.resume {
+                    let _ = fs::remove_file(&tmp_path);
+                }
                 return Err(AppError::Message("传输已取消".to_string()));
             }
             match remote_file.read(&mut buf).await {
@@ -495,7 +690,9 @@ impl SftpClient {
                 Ok(n) => {
                     if let Err(e) = out_file.write_all(&buf[..n]) {
                         drop(out_file);
-                        let _ = fs::remove_file(&tmp_path);
+                        if !opts.resume {
+                            let _ = fs::remove_file(&tmp_path);
+                        }
                         return Err(e.into());
                     }
                     received += n as u64;
@@ -503,7 +700,9 @@ impl SftpClient {
                 }
                 Err(e) => {
                     drop(out_file);
-                    let _ = fs::remove_file(&tmp_path);
+                    if !opts.resume {
+                        let _ = fs::remove_file(&tmp_path);
+                    }
                     return Err(AppError::Message(format!("SFTP 读取失败 ({remote}): {e}")));
                 }
             }
@@ -518,7 +717,7 @@ impl SftpClient {
             let _ = fs::set_permissions(local, fs::Permissions::from_mode(mode));
         }
 
-        Ok(received)
+        Ok((received.saturating_sub(resume_offset), true))
     }
 
     /// Upload a local file or directory (`recursive`) to `remote`, reporting overall progress.
@@ -728,6 +927,290 @@ impl SftpClient {
             bytes: total_bytes,
             used_sftp: true,
         })
+    }
+
+    /// Upload a file or recursive directory with configurable resume / unchanged skipping.
+    pub async fn upload_path_with_options(
+        &self,
+        local: &Path,
+        remote: &str,
+        recursive: bool,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<TransferSummary, AppError> {
+        if !opts.resume && !opts.skip_unchanged {
+            return self
+                .upload_path(local, remote, recursive, cancel, on_progress)
+                .await;
+        }
+        if !local.exists() {
+            return Err(AppError::Message(format!(
+                "待上传本地路径不存在: {}",
+                local.display()
+            )));
+        }
+        if local.is_file() {
+            let target = if remote.ends_with('/') || self.is_dir(remote).await {
+                let name = local
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| AppError::Message("无法提取本地文件名".to_string()))?;
+                remote_join(remote, name)
+            } else {
+                remote.to_string()
+            };
+            let display_name = target.clone();
+            let (bytes, transferred) = self
+                .upload_file_inner(local, &target, opts, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: display_name.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files: 1,
+                        completed_files: if total > 0 && done >= total { 1 } else { 0 },
+                    });
+                })
+                .await?;
+            return Ok(TransferSummary {
+                files: usize::from(transferred),
+                bytes,
+                used_sftp: true,
+            });
+        }
+        if !local.is_dir() {
+            return Err(AppError::Message(format!(
+                "不支持的本地路径类型: {}",
+                local.display()
+            )));
+        }
+        if !recursive {
+            return Err(AppError::Message(format!(
+                "本地路径是目录，请添加 -r/--recursive 上传: {}",
+                local.display()
+            )));
+        }
+        let remote_root = if remote.ends_with('/') {
+            let dir_name = local
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| AppError::Message("无法提取本地目录名".to_string()))?;
+            remote_join(remote, dir_name)
+        } else {
+            remote.to_string()
+        };
+        let sync = self
+            .sync_upload_dir_opts(local, &remote_root, opts, cancel, on_progress)
+            .await?;
+        Ok(TransferSummary {
+            files: sync.transferred_files,
+            bytes: sync.bytes,
+            used_sftp: true,
+        })
+    }
+
+    /// Download a file or recursive directory with configurable resume / unchanged skipping.
+    pub async fn download_path_with_options(
+        &self,
+        remote: &str,
+        local: &Path,
+        recursive: bool,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<TransferSummary, AppError> {
+        if !opts.resume && !opts.skip_unchanged {
+            return self
+                .download_path(remote, local, recursive, cancel, on_progress)
+                .await;
+        }
+        let meta = self.stat(remote).await?;
+        if !meta.is_dir() {
+            let target = if local.is_dir() {
+                local.join(remote_basename(remote)?)
+            } else {
+                local.to_path_buf()
+            };
+            let display_name = remote.to_string();
+            let (bytes, transferred) = self
+                .download_file_inner(remote, &target, opts, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: display_name.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files: 1,
+                        completed_files: if total > 0 && done >= total { 1 } else { 0 },
+                    });
+                })
+                .await?;
+            return Ok(TransferSummary {
+                files: usize::from(transferred),
+                bytes,
+                used_sftp: true,
+            });
+        }
+        if !recursive {
+            return Err(AppError::Message(format!(
+                "远程路径是目录，请添加 -r/--recursive 下载: {remote}"
+            )));
+        }
+        let local_root = if local.exists() && local.is_dir() && remote != "/" {
+            local.join(remote_basename(remote)?)
+        } else {
+            local.to_path_buf()
+        };
+        let sync = self
+            .sync_download_dir_opts(remote, &local_root, opts, cancel, on_progress)
+            .await?;
+        Ok(TransferSummary {
+            files: sync.transferred_files,
+            bytes: sync.bytes,
+            used_sftp: true,
+        })
+    }
+
+    /// Incrementally sync `local_dir` contents into `remote_dir` by size and mtime.
+    pub async fn sync_upload_dir(
+        &self,
+        local_dir: &Path,
+        remote_dir: &str,
+        resume: bool,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<SyncSummary, AppError> {
+        let opts = TransferOptions {
+            resume,
+            skip_unchanged: true,
+        };
+        self.sync_upload_dir_opts(local_dir, remote_dir, opts, cancel, on_progress)
+            .await
+    }
+
+    async fn sync_upload_dir_opts(
+        &self,
+        local_dir: &Path,
+        remote_dir: &str,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<SyncSummary, AppError> {
+        let tree = collect_local_tree(local_dir, remote_dir)?;
+        self.mkdir_p(remote_dir).await?;
+        for rdir in &tree.dirs {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AppError::Message("传输已取消".to_string()));
+            }
+            self.mkdir_p(rdir).await?;
+        }
+
+        let total_files = tree.files.len();
+        let mut summary = SyncSummary::default();
+        for (idx, (lpath, rpath)) in tree.files.iter().enumerate() {
+            let label = rpath.clone();
+            let (bytes, transferred) = self
+                .upload_file_inner(lpath, rpath, opts, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: label.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files,
+                        completed_files: idx,
+                    });
+                })
+                .await?;
+            if transferred {
+                summary.transferred_files += 1;
+                summary.bytes += bytes;
+            } else {
+                summary.skipped_files += 1;
+            }
+            on_progress(TransferProgress {
+                current_file: label,
+                file_bytes: bytes,
+                file_total: bytes,
+                total_files,
+                completed_files: idx + 1,
+            });
+        }
+        Ok(summary)
+    }
+
+    /// Incrementally sync `remote_dir` contents into `local_dir` by size and mtime.
+    pub async fn sync_download_dir(
+        &self,
+        remote_dir: &str,
+        local_dir: &Path,
+        resume: bool,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<SyncSummary, AppError> {
+        let opts = TransferOptions {
+            resume,
+            skip_unchanged: true,
+        };
+        self.sync_download_dir_opts(remote_dir, local_dir, opts, cancel, on_progress)
+            .await
+    }
+
+    async fn sync_download_dir_opts(
+        &self,
+        remote_dir: &str,
+        local_dir: &Path,
+        opts: TransferOptions,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<SyncSummary, AppError> {
+        let mut dirs_queue = vec![(remote_dir.to_string(), local_dir.to_path_buf())];
+        let mut files_to_download: Vec<(String, PathBuf)> = Vec::new();
+        fs::create_dir_all(local_dir)?;
+
+        while let Some((rdir, ldir)) = dirs_queue.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AppError::Message("传输已取消".to_string()));
+            }
+            fs::create_dir_all(&ldir)?;
+            for entry in self.list_dir(&rdir).await? {
+                let safe_name = sanitize_relative_component(&entry.name)?;
+                let child_remote = remote_join(&rdir, safe_name);
+                let child_local = ldir.join(safe_name);
+                if entry.is_dir {
+                    dirs_queue.push((child_remote, child_local));
+                } else if !entry.is_symlink {
+                    files_to_download.push((child_remote, child_local));
+                }
+            }
+        }
+
+        let total_files = files_to_download.len();
+        let mut summary = SyncSummary::default();
+        for (idx, (rpath, lpath)) in files_to_download.iter().enumerate() {
+            let label = rpath.clone();
+            let (bytes, transferred) = self
+                .download_file_inner(rpath, lpath, opts, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: label.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files,
+                        completed_files: idx,
+                    });
+                })
+                .await?;
+            if transferred {
+                summary.transferred_files += 1;
+                summary.bytes += bytes;
+            } else {
+                summary.skipped_files += 1;
+            }
+            on_progress(TransferProgress {
+                current_file: label,
+                file_bytes: bytes,
+                file_total: bytes,
+                total_files,
+                completed_files: idx + 1,
+            });
+        }
+        Ok(summary)
     }
 }
 

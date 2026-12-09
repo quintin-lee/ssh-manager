@@ -12,10 +12,10 @@ use ssh_manager::ssh::{
     connect_node_with_options, download_file_from_node, download_path_from_node,
     establish_connection, exec_node_command_with_options, exec_nodes_parallel,
     execute_sftp_shell_cmd, parse_dynamic_forward, parse_local_forward, parse_remote_forward,
-    parse_sftp_command, sanitize_relative_component, shell_single_quote, start_forwards,
-    start_remote_forward, stop_remote_forward, upload_file_to_node, upload_path_to_node,
-    upload_path_to_nodes_parallel, ConnectOptions, ExecIo, InteractionPrompt, SessionIo,
-    SftpClient, SftpShellCmd, SftpShellState,
+    parse_sftp_command, partial_download_path, sanitize_relative_component, shell_single_quote,
+    start_forwards, start_remote_forward, stop_remote_forward, upload_file_to_node,
+    upload_path_to_node, upload_path_to_nodes_parallel, ConnectOptions, ExecIo, InteractionPrompt,
+    SessionIo, SftpClient, SftpShellCmd, SftpShellState, TransferOptions,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -1929,4 +1929,143 @@ async fn test_reverse_port_forwarding_via_mock_ssh() {
     .await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     echo_task.abort();
+}
+
+#[tokio::test]
+async fn test_sftp_resume_and_incremental_sync_via_mock_ssh() {
+    let tmp = TempDir::new().unwrap();
+    let sftp_root = tmp.path().join("remote_root");
+    let local_dir = tmp.path().join("local_dir");
+    fs::create_dir_all(&sftp_root).unwrap();
+    fs::create_dir_all(&local_dir).unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let addr = spawn_mock_server_with_sftp(
+        28,
+        MockAuthMode::Password("pw".to_string()),
+        false,
+        Some(sftp_root.clone()),
+    )
+    .await;
+    let node = make_node("sftp-res", addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let client = SftpClient::connect_node(
+        &cfg,
+        &node,
+        &known,
+        tmp.path(),
+        &ScriptedPrompter::new(""),
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    // 1. Upload resume: pre-seed partial prefix on remote + ensure cancel keeps partial and resume finishes remainder
+    let full_up = local_dir.join("big.bin");
+    let full_bytes: Vec<u8> = (0..128 * 1024).map(|i| (i % 251) as u8).collect();
+    fs::write(&full_up, &full_bytes).unwrap();
+    let pre_cancel = AtomicBool::new(true);
+    let mut noop = |_, _| {};
+    assert!(client
+        .upload_file_with_options(
+            &full_up,
+            "/resume.bin",
+            TransferOptions {
+                resume: true,
+                skip_unchanged: false,
+            },
+            &pre_cancel,
+            &mut noop,
+        )
+        .await
+        .is_err());
+    // Seed 65536 bytes manually on remote to simulate interrupted upload
+    fs::write(sftp_root.join("resume.bin"), &full_bytes[..65536]).unwrap();
+    let active_cancel = AtomicBool::new(false);
+    let resumed_up = client
+        .upload_file_with_options(
+            &full_up,
+            "/resume.bin",
+            TransferOptions {
+                resume: true,
+                skip_unchanged: false,
+            },
+            &active_cancel,
+            &mut noop,
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed_up, (full_bytes.len() - 65536) as u64);
+    assert_eq!(fs::read(sftp_root.join("resume.bin")).unwrap(), full_bytes);
+
+    // 2. Download resume: pre-seed .sshm.part prefix and finish downloading remainder
+    let dl_dest = local_dir.join("fetched.bin");
+    let part_file = partial_download_path(&dl_dest);
+    fs::write(&part_file, &full_bytes[..70000]).unwrap();
+    let resumed_dn = client
+        .download_file_with_options(
+            "/resume.bin",
+            &dl_dest,
+            TransferOptions {
+                resume: true,
+                skip_unchanged: false,
+            },
+            &active_cancel,
+            &mut noop,
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed_dn, (full_bytes.len() - 70000) as u64);
+    assert_eq!(fs::read(&dl_dest).unwrap(), full_bytes);
+    assert!(!part_file.exists());
+
+    // 3. Incremental sync: unchanged files are skipped, modified/new files are transferred
+    let sync_src = tmp.path().join("sync_up");
+    fs::create_dir_all(&sync_src).unwrap();
+    fs::write(sync_src.join("a.txt"), b"alpha-1").unwrap();
+    fs::write(sync_src.join("b.txt"), b"beta-1").unwrap();
+    let mut prog_noop = |_| {};
+    let s1 = client
+        .sync_upload_dir(&sync_src, "/synced", false, &active_cancel, &mut prog_noop)
+        .await
+        .unwrap();
+    assert_eq!(s1.transferred_files, 2);
+    assert_eq!(s1.skipped_files, 0);
+
+    // Second sync: unchanged b.txt skipped, modified a.txt (different length) + new c.txt transferred
+    fs::write(sync_src.join("a.txt"), b"alpha-updated-len").unwrap();
+    fs::write(sync_src.join("c.txt"), b"gamma-1").unwrap();
+    let s2 = client
+        .sync_upload_dir(&sync_src, "/synced", false, &active_cancel, &mut prog_noop)
+        .await
+        .unwrap();
+    assert_eq!(s2.transferred_files, 2);
+    assert_eq!(s2.skipped_files, 1);
+
+    let sync_dn_dir = tmp.path().join("sync_dn");
+    let d1 = client
+        .sync_download_dir(
+            "/synced",
+            &sync_dn_dir,
+            false,
+            &active_cancel,
+            &mut prog_noop,
+        )
+        .await
+        .unwrap();
+    assert_eq!(d1.transferred_files, 3);
+    let d2 = client
+        .sync_download_dir(
+            "/synced",
+            &sync_dn_dir,
+            false,
+            &active_cancel,
+            &mut prog_noop,
+        )
+        .await
+        .unwrap();
+    assert_eq!(d2.transferred_files, 0);
+    assert_eq!(d2.skipped_files, 3);
 }
