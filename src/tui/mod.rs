@@ -3,6 +3,7 @@ pub mod form;
 pub mod input;
 pub mod render;
 pub mod session;
+pub mod sftp;
 pub mod terminal;
 pub mod theme;
 pub mod tree;
@@ -36,7 +37,11 @@ use crate::tui::render::{
     PaletteAction, RenderContext, SnippetAddDraft, SnippetsState, ToastLevel, WorkspaceLayout,
 };
 use crate::tui::session::{
-    spawn_tab_channel_task, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
+    spawn_tab_channel_task, SessionManager, SftpReqTx, SplitMode, SplitPane, TabStatus,
+    WorkspaceFocus,
+};
+use crate::tui::sftp::{
+    handle_sftp_key, spawn_sftp_worker_connect, spawn_sftp_worker_from_tab, SftpModalState,
 };
 use crate::tui::terminal::{encode_key_event, encode_osc52_copy, TermPos, TermScreen};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
@@ -778,6 +783,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let mut io_prompt: Option<IoPromptState> = None;
     let mut snippets: Option<SnippetsState> = None;
     let mut palette: Option<CommandPaletteState> = None;
+    let mut sftp_state: Option<SftpModalState> = None;
     let mut active_auth: Option<ActiveAuthPrompt> = None;
     let mut history = load_recent_connections(&history_path, 10);
     let mut history_cursor: usize = 0;
@@ -792,6 +798,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         }
         session_mgr.poll_events();
         screen.sync_mouse_capture(list_state.mouse_enabled);
+        if let Some(sftp) = sftp_state.as_mut() {
+            sftp.poll_events(&mut status_message);
+        }
 
         if let Some(msg) = status_message.take() {
             status_toast = Some(StatusToast::infer(msg));
@@ -928,6 +937,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 auth_prompt: active_auth.as_ref().map(|a| &a.modal),
                 snippets: snippets.as_ref(),
                 palette: palette.as_ref(),
+                sftp: sftp_state.as_ref(),
                 latencies: Some(&latencies),
             };
             render_app(f, &ctx);
@@ -1041,6 +1051,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         let poll_timeout = if active_auth.is_some()
             || list_state.connecting.is_some()
             || session_mgr.has_connecting_tabs()
+            || view == AppView::Sftp
         {
             Duration::from_millis(50)
         } else if session_mgr.has_tabs() {
@@ -1169,6 +1180,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                 }
+                AppView::Sftp => {
+                    if let Some(sftp) = sftp_state.as_mut() {
+                        if let Some(prompt) = sftp.prompt.as_mut() {
+                            prompt.input.insert_str(cleaned);
+                        } else if sftp.searching {
+                            sftp.filter.insert_str(cleaned);
+                            sftp.local_cursor = 0;
+                            sftp.remote_cursor = 0;
+                        }
+                    }
+                }
                 AppView::List => match session_mgr.focus {
                     WorkspaceFocus::ComposeBar => {
                         session_mgr.compose_input.insert_str(cleaned);
@@ -1215,6 +1237,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             AppView::AuthPrompt => {
                 handle_auth_prompt_key(key, &mut active_auth, &mut view);
                 if active_auth.is_none() {
+                    if sftp_state.is_some() {
+                        view = AppView::Sftp;
+                    }
                     status_message = Some("已提交 SSH 认证响应".to_string());
                 }
             }
@@ -1407,6 +1432,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 }
                 continue;
             }
+            AppView::Sftp => {
+                if let Some(state) = sftp_state.as_mut() {
+                    handle_sftp_key(key, state, &mut view, &mut status_message);
+                    if view != AppView::Sftp {
+                        sftp_state = None;
+                    }
+                } else {
+                    view = AppView::List;
+                }
+                continue;
+            }
             AppView::CommandPalette => {
                 let action = if let Some(state) = palette.as_mut() {
                     handle_command_palette_key(key, state, &mut view)
@@ -1438,6 +1474,27 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     PaletteAction::OpenSnippets => {
                         snippets = Some(load_snippets_for_config(&resolved.path));
                         view = AppView::Snippets;
+                        None
+                    }
+                    PaletteAction::OpenSftp => {
+                        let cctx = ConnectCtx {
+                            rt: &rt,
+                            conn_tx: &conn_tx,
+                            auth_tx: &auth_tx,
+                            cfg: &cfg,
+                            known_hosts_path: &known_hosts_path,
+                            home: &home,
+                        };
+                        let sel_node = visible_node_at_row(&tree_rows, list_state.selected_idx)
+                            .map(|v| &v.node);
+                        open_sftp_workspace(
+                            &cctx,
+                            sel_node,
+                            &session_mgr,
+                            &mut sftp_state,
+                            &mut view,
+                            &mut status_message,
+                        );
                         None
                     }
                     PaletteAction::ToggleSplitMode => {
@@ -1527,6 +1584,30 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 if open_palette {
                     palette = Some(CommandPaletteState::new());
                     view = AppView::CommandPalette;
+                    continue;
+                }
+                if key.code == KeyCode::F(11)
+                    || (key.modifiers.contains(KeyModifiers::ALT)
+                        && matches!(key.code, KeyCode::Char('f' | 'F')))
+                {
+                    let cctx = ConnectCtx {
+                        rt: &rt,
+                        conn_tx: &conn_tx,
+                        auth_tx: &auth_tx,
+                        cfg: &cfg,
+                        known_hosts_path: &known_hosts_path,
+                        home: &home,
+                    };
+                    let sel_node =
+                        visible_node_at_row(&tree_rows, list_state.selected_idx).map(|v| &v.node);
+                    open_sftp_workspace(
+                        &cctx,
+                        sel_node,
+                        &session_mgr,
+                        &mut sftp_state,
+                        &mut view,
+                        &mut status_message,
+                    );
                     continue;
                 }
                 if key.code == KeyCode::F(9)
@@ -2336,14 +2417,14 @@ fn attach_tab_from_established(
 
     match channel_res {
         Ok(channel) => {
-            let cmd_tx = spawn_tab_channel_task(
+            let (cmd_tx, sftp_tx) = spawn_tab_channel_task(
                 rt.handle(),
                 tab_id,
                 chain,
                 channel,
                 session_mgr.event_sender(),
             );
-            if session_mgr.attach_established_tab(tab_id, cmd_tx, (cols, rows)) {
+            if session_mgr.attach_established_tab(tab_id, cmd_tx, Some(sftp_tx), (cols, rows)) {
                 *status_message = Some(format!(
                     "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
                     node.name
@@ -2354,6 +2435,50 @@ fn attach_tab_from_established(
             session_mgr.mark_tab_error(tab_id, err.to_string());
             *status_message = Some(format!("打开会话通道失败: {err}"));
         }
+    }
+}
+
+fn open_sftp_workspace(
+    cctx: &ConnectCtx<'_>,
+    selected_node: Option<&Node>,
+    session_mgr: &SessionManager,
+    sftp_state: &mut Option<SftpModalState>,
+    view: &mut AppView,
+    status_message: &mut Option<String>,
+) {
+    let local_dir = std::env::current_dir().unwrap_or_else(|_| cctx.home.to_path_buf());
+    let reusable: Option<(Node, SftpReqTx)> =
+        if session_mgr.focus == WorkspaceFocus::Terminal && session_mgr.is_showing_terminal() {
+            session_mgr.sftp_sender_for_focused()
+        } else if let Some(node) = selected_node {
+            session_mgr
+                .sftp_sender_for_node(node)
+                .map(|tx| (node.clone(), tx))
+        } else {
+            session_mgr.sftp_sender_for_focused()
+        };
+
+    if let Some((node, sftp_tx)) = reusable {
+        *sftp_state = Some(spawn_sftp_worker_from_tab(
+            cctx.rt, node, local_dir, sftp_tx,
+        ));
+        *view = AppView::Sftp;
+        return;
+    }
+
+    if let Some(node) = selected_node {
+        *sftp_state = Some(spawn_sftp_worker_connect(
+            cctx.rt,
+            cctx.cfg,
+            node,
+            cctx.known_hosts_path,
+            cctx.home,
+            cctx.auth_tx,
+            local_dir,
+        ));
+        *view = AppView::Sftp;
+    } else {
+        *status_message = Some("请先打开会话标签页或选中具体节点".to_string());
     }
 }
 

@@ -55,6 +55,7 @@ pub enum AppView {
     ImportMenu,
     Snippets,
     CommandPalette,
+    Sftp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,7 @@ pub enum PaletteAction {
     PreviewSelected,
     ConnectSelected,
     ConnectNewTabSelected,
+    OpenSftp,
     OpenSnippets,
     ToggleSplitMode,
     SwapSplitPanes,
@@ -121,6 +123,12 @@ impl CommandPaletteState {
                     shortcut: "Shift+Enter",
                     keywords: "new tab connect split session",
                     action: PaletteAction::ConnectNewTabSelected,
+                },
+                PaletteItem {
+                    label: "打开 SFTP 双栏文件管理器 (Xftp)",
+                    shortcut: "F11 / Alt+F",
+                    keywords: "sftp file transfer upload download xftp wenjian",
+                    action: PaletteAction::OpenSftp,
                 },
                 PaletteItem {
                     label: "打开常用命令片段 (Snippets)",
@@ -389,6 +397,7 @@ pub struct RenderContext<'a> {
     pub auth_prompt: Option<&'a AuthPromptModalState>,
     pub snippets: Option<&'a SnippetsState>,
     pub palette: Option<&'a CommandPaletteState>,
+    pub sftp: Option<&'a crate::tui::sftp::SftpModalState>,
     pub latencies: Option<&'a HashMap<usize, u32>>,
 }
 
@@ -452,7 +461,7 @@ pub fn format_relative_time(ts: i64, now_ts: i64) -> String {
     }
 }
 
-fn text_with_cursor_spans<'a>(
+pub(crate) fn text_with_cursor_spans<'a>(
     value: &str,
     cursor: usize,
     text_style: Style,
@@ -514,7 +523,7 @@ fn highlighted_spans<'a>(
     spans
 }
 
-fn centered_rect_bounded(
+pub(crate) fn centered_rect_bounded(
     percent_x: u16,
     percent_y: u16,
     min_w: u16,
@@ -532,7 +541,7 @@ fn centered_rect_bounded(
     Rect::new(x, y, w, h)
 }
 
-fn modal_block<'a>(title: &'a str, theme: &ThemePalette) -> Block<'a> {
+pub(crate) fn modal_block<'a>(title: &'a str, theme: &ThemePalette) -> Block<'a> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -548,7 +557,7 @@ fn modal_block<'a>(title: &'a str, theme: &ThemePalette) -> Block<'a> {
         ))
 }
 
-fn keycap_spans<'a>(key: &str, label: &str, theme: &ThemePalette) -> Vec<Span<'a>> {
+pub(crate) fn keycap_spans<'a>(key: &str, label: &str, theme: &ThemePalette) -> Vec<Span<'a>> {
     let mut out = vec![Span::styled(
         format!(" {key} "),
         Style::default()
@@ -803,6 +812,11 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         AppView::ExportMenu | AppView::ImportMenu => render_io_modal(frame, area, ctx, &theme),
         AppView::Snippets => render_snippets_modal(frame, area, ctx, &theme),
         AppView::CommandPalette => render_command_palette_modal(frame, area, ctx, &theme),
+        AppView::Sftp => {
+            if let Some(sftp) = ctx.sftp {
+                crate::tui::sftp::render_sftp_modal(frame, area, sftp, &theme);
+            }
+        }
     }
 }
 

@@ -21,6 +21,7 @@ use ssh_manager::tui::render::{
 use ssh_manager::tui::session::{
     SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
 };
+use ssh_manager::tui::sftp::{handle_sftp_key, SftpModalState, SftpPane, SftpPromptMode};
 use ssh_manager::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen};
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
@@ -33,6 +34,7 @@ use ssh_manager::tui::{
     MouseAction, MouseInteractionState, StatusToast, TerminalCopyAction, TuiPrompter,
 };
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
@@ -259,6 +261,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             auth_prompt: None,
             snippets: None,
             palette: None,
+            sftp: None,
             latencies: None,
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -332,6 +335,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
@@ -529,6 +533,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -674,6 +679,7 @@ fn test_search_mode_rendering_header_and_footer() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -790,6 +796,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
@@ -895,6 +902,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
@@ -1114,6 +1122,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1192,6 +1201,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1264,6 +1274,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1491,6 +1502,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1620,6 +1632,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         auth_prompt: None,
         snippets: Some(&snippets),
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1829,6 +1842,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: Some(&latencies),
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1904,6 +1918,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
         auth_prompt: active.as_ref().map(|a| &a.modal),
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -2028,6 +2043,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -2336,6 +2352,7 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -2458,6 +2475,7 @@ fn test_command_palette_filter_and_dispatch() {
         auth_prompt: None,
         snippets: None,
         palette: Some(&state),
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -2627,6 +2645,7 @@ fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
             auth_prompt: None,
             snippets: None,
             palette: None,
+            sftp: None,
             latencies: None,
         };
         terminal.draw(|f| render_app(f, &ctx_hidden)).unwrap();
@@ -2674,6 +2693,7 @@ fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
         auth_prompt: None,
         snippets: None,
         palette: None,
+        sftp: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx_shown)).unwrap();
@@ -2860,4 +2880,230 @@ fn test_sidebar_width_resize_and_split_pane_swap() {
         );
     }
     assert_eq!(list_state.sidebar_width_pct, 20);
+}
+
+#[test]
+fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("alpha_dir")).unwrap();
+    fs::write(tmp.path().join("beta.txt"), b"hello").unwrap();
+    fs::write(tmp.path().join(".hidden_rc"), b"secret").unwrap();
+
+    let node = mk_node("app-1", "Prod", "10.0.0.1", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), true);
+    sftp.connecting = false;
+    sftp.remote_cwd = "/var/www".to_string();
+    sftp.remote_entries = vec![ssh_manager::tui::sftp::FileItem {
+        name: "index.html".to_string(),
+        is_dir: false,
+        is_symlink: false,
+        size: 1024,
+        permissions: 0o644,
+    }];
+
+    // Hidden files excluded by default; '.' toggles visibility
+    assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 2);
+    assert_eq!(sftp.visible_entries(SftpPane::Local)[0].name, "alpha_dir");
+
+    let mut view = AppView::Sftp;
+    let mut status = None;
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(sftp.show_hidden);
+    assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 3);
+
+    // Filter with '/'
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 1);
+    assert_eq!(sftp.visible_entries(SftpPane::Local)[0].name, "beta.txt");
+
+    // Space multi-select
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(sftp.local_selected.contains("beta.txt"));
+
+    // First Esc clears filter without closing modal
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(sftp.filter.is_empty());
+    assert_eq!(view, AppView::Sftp);
+
+    // Render dual-pane SFTP modal
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(120, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::Sftp,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        sidebar_width_pct: 34,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        status_level: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        palette: None,
+        sftp: Some(&sftp),
+        latencies: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let txt = buffer_text(terminal.backend().buffer());
+    assert!(txt.contains("SFTP 文件管理"), "missing title:\n{txt}");
+    assert!(
+        txt.contains("复用会话"),
+        "missing session reuse tag:\n{txt}"
+    );
+    assert!(txt.contains("beta.txt"), "missing local item:\n{txt}");
+    assert!(txt.contains("index.html"), "missing remote item:\n{txt}");
+}
+
+#[test]
+fn test_sftp_modal_prompts_mkdir_rename_chmod_delete_and_transfer_commands() {
+    let tmp = TempDir::new().unwrap();
+    let node = mk_node("app-1", "Prod", "10.0.0.1", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
+    sftp.connecting = false;
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    sftp.cmd_tx = Some(cmd_tx);
+    sftp.remote_cwd = "/srv".to_string();
+    sftp.remote_entries = vec![ssh_manager::tui::sftp::FileItem {
+        name: "app.bin".to_string(),
+        is_dir: false,
+        is_symlink: false,
+        size: 512,
+        permissions: 0o644,
+    }];
+
+    let mut view = AppView::Sftp;
+    let mut status = None;
+
+    // Local mkdir via prompt
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(matches!(
+        sftp.prompt.as_ref().map(|p| &p.mode),
+        Some(SftpPromptMode::Mkdir)
+    ));
+    for ch in "newdir".chars() {
+        handle_sftp_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut sftp,
+            &mut view,
+            &mut status,
+        );
+    }
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(tmp.path().join("newdir").is_dir());
+
+    // Switch to remote pane, chmod 755, then trigger download
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.focus, SftpPane::Remote);
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(matches!(
+        sftp.prompt.as_ref().map(|p| &p.mode),
+        Some(SftpPromptMode::Chmod { .. })
+    ));
+    sftp.prompt.as_mut().unwrap().input.set("755");
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        ssh_manager::tui::sftp::SftpWorkerCmd::ChmodRemote { mode: 0o755, .. }
+    ));
+
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        ssh_manager::tui::sftp::SftpWorkerCmd::Download { .. }
+    ));
 }

@@ -1,6 +1,7 @@
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
 use crate::ssh::jump::{connect_session_chain, ConnectedChain};
+use crate::ssh::sftp::SftpClient;
 use crate::ssh::{ConnectOptions, InteractionPrompt};
 use crate::tui::input::TextInput;
 use crate::tui::terminal::TermScreen;
@@ -10,7 +11,9 @@ use russh::{Channel, ChannelMsg};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+
+pub type SftpReqTx = mpsc::UnboundedSender<oneshot::Sender<Result<SftpClient, AppError>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabStatus {
@@ -79,6 +82,7 @@ pub struct SessionTab {
     pub status: TabStatus,
     pub unread: bool,
     pub cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+    pub sftp_req_tx: Option<SftpReqTx>,
     pub connecting_since: Option<std::time::Instant>,
     pub cancel_handle: Option<tokio::task::AbortHandle>,
 }
@@ -154,6 +158,7 @@ impl SessionManager {
             status: TabStatus::Active,
             unread: false,
             cmd_tx,
+            sftp_req_tx: None,
             connecting_since: None,
             cancel_handle: None,
         };
@@ -199,6 +204,7 @@ impl SessionManager {
             status: TabStatus::Connecting,
             unread: false,
             cmd_tx: dummy_tx,
+            sftp_req_tx: None,
             connecting_since: Some(std::time::Instant::now()),
             cancel_handle: Some(cancel_handle),
         };
@@ -220,6 +226,7 @@ impl SessionManager {
         &mut self,
         id: usize,
         cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+        sftp_req_tx: Option<SftpReqTx>,
         size: (u16, u16),
     ) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
@@ -229,6 +236,7 @@ impl SessionManager {
             return false;
         }
         tab.cmd_tx = cmd_tx;
+        tab.sftp_req_tx = sftp_req_tx;
         tab.status = TabStatus::Active;
         tab.connecting_since = None;
         tab.cancel_handle = None;
@@ -271,6 +279,29 @@ impl SessionManager {
                 && t.node.host == node.host
                 && t.node.port == node.port
         })
+    }
+
+    /// Return `(node, sftp_req_tx)` for the focused active tab if it supports SFTP reuse.
+    pub fn sftp_sender_for_focused(&self) -> Option<(Node, SftpReqTx)> {
+        let tab = self.focused_tab()?;
+        if !matches!(tab.status, TabStatus::Active) {
+            return None;
+        }
+        tab.sftp_req_tx.clone().map(|tx| (tab.node.clone(), tx))
+    }
+
+    /// Return `sftp_req_tx` for an existing `Active` tab matching `node`.
+    pub fn sftp_sender_for_node(&self, node: &Node) -> Option<SftpReqTx> {
+        self.tabs
+            .iter()
+            .find(|t| {
+                matches!(t.status, TabStatus::Active)
+                    && t.node.name == node.name
+                    && t.node.host == node.host
+                    && t.node.port == node.port
+                    && t.sftp_req_tx.is_some()
+            })
+            .and_then(|t| t.sftp_req_tx.clone())
     }
 
     pub fn focused_tab_index(&self) -> Option<usize> {
@@ -555,14 +586,20 @@ pub fn spawn_tab_channel_task(
     chain: ConnectedChain,
     mut channel: Channel<Msg>,
     event_tx: mpsc::UnboundedSender<SessionEvent>,
-) -> mpsc::UnboundedSender<SessionCmd> {
+) -> (mpsc::UnboundedSender<SessionCmd>, SftpReqTx) {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCmd>();
+    let (sftp_tx, mut sftp_rx) =
+        mpsc::unbounded_channel::<oneshot::Sender<Result<SftpClient, AppError>>>();
     rt.spawn(async move {
         let _chain = chain;
         let mut exit_code: i32 = 0;
 
         loop {
             tokio::select! {
+                Some(reply) = sftp_rx.recv() => {
+                    let res = SftpClient::from_handle(&_chain.target_handle).await;
+                    let _ = reply.send(res);
+                }
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(SessionCmd::Data(bytes)) => {
@@ -615,5 +652,5 @@ pub fn spawn_tab_channel_task(
         });
     });
 
-    cmd_tx
+    (cmd_tx, sftp_tx)
 }
