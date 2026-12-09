@@ -431,6 +431,14 @@ impl SessionManager {
         }
     }
 
+    pub fn swap_split_panes(&mut self) -> Result<(), &'static str> {
+        if self.split_mode == SplitMode::Single || self.tabs.len() < 2 {
+            return Err("当前未处于分屏模式");
+        }
+        std::mem::swap(&mut self.active_tab, &mut self.secondary_tab);
+        Ok(())
+    }
+
     pub fn close_focused_tab(&mut self) -> Option<String> {
         let idx = self.focused_tab_index()?;
         self.close_tab_at(idx)

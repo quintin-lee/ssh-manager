@@ -58,6 +58,7 @@ pub struct NodeFormState {
     pub focused: usize,
     pub editing: bool,
     pub cursor: usize,
+    pub reveal_pass: bool,
     pub values: [String; 11],
     pub error: Option<String>,
 }
@@ -69,6 +70,7 @@ impl NodeFormState {
             focused: 0,
             editing: false,
             cursor: 0,
+            reveal_pass: false,
             values: [
                 String::new(),
                 "Default".to_string(),
@@ -92,6 +94,7 @@ impl NodeFormState {
             focused: 0,
             editing: false,
             cursor: 0,
+            reveal_pass: false,
             values: [
                 node.name.clone(),
                 node.group.clone(),
@@ -151,6 +154,40 @@ impl NodeFormState {
             }
             _ => false,
         }
+    }
+
+    /// Cycle the currently focused field across candidate values (`[""] + candidates`).
+    pub fn cycle_field_candidate(&mut self, candidates: &[String], forward: bool) -> bool {
+        if candidates.is_empty() {
+            return false;
+        }
+        let mut opts = Vec::with_capacity(candidates.len() + 1);
+        if !candidates.iter().any(|c| c.is_empty()) {
+            opts.push(String::new());
+        }
+        for c in candidates {
+            if !opts.iter().any(|existing| existing == c) {
+                opts.push(c.clone());
+            }
+        }
+        let cur = self.values[self.focused].trim();
+        let pos = opts.iter().position(|c| c == cur);
+        let next_idx = match (pos, forward) {
+            (Some(i), true) => (i + 1) % opts.len(),
+            (Some(0), false) => opts.len() - 1,
+            (Some(i), false) => i - 1,
+            (None, true) => {
+                if opts.len() > 1 && opts[0].is_empty() {
+                    1
+                } else {
+                    0
+                }
+            }
+            (None, false) => opts.len() - 1,
+        };
+        self.values[self.focused] = opts[next_idx].clone();
+        self.cursor = self.values[self.focused].len();
+        true
     }
 
     pub fn field_index(field: FormField) -> usize {

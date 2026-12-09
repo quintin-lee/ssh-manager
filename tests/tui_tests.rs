@@ -14,9 +14,9 @@ use ssh_manager::tui::filter::{
 use ssh_manager::tui::form::{FormField, NodeFormState};
 use ssh_manager::tui::input::TextInput;
 use ssh_manager::tui::render::{
-    compute_workspace_layout, format_relative_time, pad_to_display_width, render_app,
-    truncate_display_width, AppView, AuthPromptKind, AuthPromptModalState, RenderContext,
-    ToastLevel,
+    compute_terminal_pane_sizes, compute_workspace_layout, format_relative_time,
+    pad_to_display_width, render_app, truncate_display_width, AppView, AuthPromptKind,
+    AuthPromptModalState, CommandPaletteState, PaletteAction, RenderContext, ToastLevel,
 };
 use ssh_manager::tui::session::{
     SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
@@ -25,7 +25,8 @@ use ssh_manager::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
-    handle_auth_prompt_key, handle_export_io_key, handle_import_io_key, handle_list_key_event,
+    collect_form_candidates, handle_auth_prompt_key, handle_command_palette_key,
+    handle_export_io_key, handle_form_input_key, handle_import_io_key, handle_list_key_event,
     handle_snippets_key, handle_terminal_copy_or_scroll_key, handle_workspace_global_key,
     handle_workspace_mouse_event, load_snippets_for_config, open_export_prompt, open_import_prompt,
     resolve_history_node, save_terminal_log_in_dir, ActiveAuthPrompt, ListCommand, ListUiState,
@@ -231,6 +232,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             selected_idx: 3,
             scroll_offset: 0,
             sidebar_visible: true,
+            sidebar_width_pct: 34,
             filter_key: "",
             filter_cursor: 0,
             group_filter: None,
@@ -256,6 +258,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             connecting: None,
             auth_prompt: None,
             snippets: None,
+            palette: None,
             latencies: None,
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -302,6 +305,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -327,6 +331,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
@@ -499,6 +504,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         selected_idx: 0,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -522,6 +528,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -642,6 +649,7 @@ fn test_search_mode_rendering_header_and_footer() {
         selected_idx: 0,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "prod",
         filter_cursor: 4,
         group_filter: None,
@@ -665,6 +673,7 @@ fn test_search_mode_rendering_header_and_footer() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -756,6 +765,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: Some("Prod"),
@@ -779,6 +789,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
@@ -855,6 +866,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         selected_idx: 4, // prod-web
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -882,6 +894,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
@@ -1076,6 +1089,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1099,6 +1113,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1152,6 +1167,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1175,6 +1191,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1222,6 +1239,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1245,6 +1263,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1447,6 +1466,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1470,6 +1490,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1574,6 +1595,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1597,6 +1619,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         connecting: None,
         auth_prompt: None,
         snippets: Some(&snippets),
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1781,6 +1804,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1804,6 +1828,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: Some(&latencies),
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1854,6 +1879,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
         selected_idx: 0,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1877,6 +1903,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
         connecting: None,
         auth_prompt: active.as_ref().map(|a| &a.modal),
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -1976,6 +2003,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -1999,6 +2027,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -2282,6 +2311,7 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         selected_idx: 1,
         scroll_offset: 0,
         sidebar_visible: true,
+        sidebar_width_pct: 34,
         filter_key: "",
         filter_cursor: 0,
         group_filter: None,
@@ -2305,6 +2335,7 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         connecting: None,
         auth_prompt: None,
         snippets: None,
+        palette: None,
         latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
@@ -2354,4 +2385,479 @@ fn test_shift_enter_connect_new_tab_command() {
     assert!(handled);
     assert!(!list_state.mouse_enabled);
     assert!(status.as_deref().is_some_and(|s| s.contains("Alt+M")));
+}
+
+#[test]
+fn test_command_palette_filter_and_dispatch() {
+    let mut state = CommandPaletteState::new();
+    let total = state.items.len();
+    assert_eq!(state.filtered_indices().len(), total);
+
+    let mut view = AppView::CommandPalette;
+    for ch in ['s', 'w', 'a', 'p'] {
+        let act = handle_command_palette_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut state,
+            &mut view,
+        );
+        assert!(act.is_none());
+    }
+    let filtered = state.filtered_indices();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(
+        state.items[filtered[0]].action,
+        PaletteAction::SwapSplitPanes
+    );
+
+    // Render modal cleanly
+    let nodes = vec![mk_node("web-1", "prod", "10.0.0.1", "", None)];
+    let cfg = ConfigFile {
+        nodes: nodes.clone(),
+    };
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(110, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::CommandPalette,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        sidebar_width_pct: 34,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        status_level: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        palette: Some(&state),
+        latencies: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let txt = buffer_text(terminal.backend().buffer());
+    assert!(
+        txt.contains("命令面板"),
+        "expected command palette modal:\n{txt}"
+    );
+    assert!(
+        txt.contains("Alt+X"),
+        "expected SwapSplitPanes shortcut:\n{txt}"
+    );
+
+    // Enter executes SwapSplitPanes and closes modal
+    let chosen = handle_command_palette_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        &mut view,
+    );
+    assert_eq!(chosen, Some(PaletteAction::SwapSplitPanes));
+    assert_eq!(view, AppView::List);
+
+    // Clear query, test Ctrl+N / Ctrl+P navigation and Esc close
+    state.input.clear();
+    view = AppView::CommandPalette;
+    handle_command_palette_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+        &mut state,
+        &mut view,
+    );
+    assert_eq!(state.cursor, 1);
+    handle_command_palette_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &mut state,
+        &mut view,
+    );
+    assert_eq!(state.cursor, 0);
+    let cancelled = handle_command_palette_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        &mut view,
+    );
+    assert_eq!(cancelled, None);
+    assert_eq!(view, AppView::List);
+}
+
+#[test]
+fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
+    let tmp = TempDir::new().unwrap();
+    let ssh_dir = tmp.path().join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::write(ssh_dir.join("id_custom"), b"PRIVATE").unwrap();
+    std::fs::write(ssh_dir.join("id_custom.pub"), b"PUBLIC").unwrap();
+    std::fs::write(ssh_dir.join("known_hosts"), b"HOSTS").unwrap();
+
+    let n1 = mk_node("bastion", "Infra", "10.0.0.10", "", None);
+    let n2 = mk_node("web-1", "Prod", "10.0.0.11", "", Some("bastion"));
+    let cfg = ConfigFile {
+        nodes: vec![n1, n2],
+    };
+
+    let key_candidates = collect_form_candidates(&cfg, tmp.path(), FormField::Keypath);
+    assert!(key_candidates.contains(&"~/.ssh/id_custom".to_string()));
+    assert!(!key_candidates.iter().any(|k| k.ends_with(".pub")));
+    assert!(!key_candidates.iter().any(|k| k.contains("known_hosts")));
+
+    let mut form = NodeFormState::new_add();
+    assert!(!form.editing);
+
+    // Direct typing enters edit mode on Name without pressing Enter first
+    handle_form_input_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut form,
+        &cfg,
+        tmp.path(),
+    );
+    assert!(form.editing);
+    assert_eq!(form.get_field(FormField::Name), "a");
+
+    // Down arrow while editing commits and moves to Group
+    handle_form_input_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut form,
+        &cfg,
+        tmp.path(),
+    );
+    assert!(!form.editing);
+    assert_eq!(form.active_field(), FormField::Group);
+
+    // Right arrow on Group cycles candidate groups
+    handle_form_input_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut form,
+        &cfg,
+        tmp.path(),
+    );
+    assert!(matches!(
+        form.get_field(FormField::Group),
+        "" | "Infra" | "Prod"
+    ));
+
+    // Jump to Keypath and cycle candidates
+    form.focused = NodeFormState::field_index(FormField::Keypath);
+    handle_form_input_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut form,
+        &cfg,
+        tmp.path(),
+    );
+    assert!(!form.get_field(FormField::Keypath).is_empty());
+
+    // Password reveal toggle (Ctrl+T) and rendering check
+    form.focused = NodeFormState::field_index(FormField::Pass);
+    for ch in "mysecret".chars() {
+        handle_form_input_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut form,
+            &cfg,
+            tmp.path(),
+        );
+    }
+    assert!(!form.reveal_pass);
+
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(100, 26);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    {
+        let ctx_hidden = RenderContext {
+            view: AppView::Form,
+            visible: &visible,
+            tree_rows: &tree_rows,
+            selected_idx: 1,
+            scroll_offset: 0,
+            sidebar_visible: true,
+            sidebar_width_pct: 34,
+            filter_key: "",
+            filter_cursor: 0,
+            group_filter: None,
+            searching: false,
+            delete_mode: false,
+            sort_mode: SortMode::Group,
+            theme: &theme,
+            statuses: &statuses,
+            history: &[],
+            history_cursor: 0,
+            now_ts: 1_700_000_000,
+            theme_cursor: 0,
+            form: Some(&form),
+            io_prompt: None,
+            sessions: None,
+            status_message: None,
+            status_level: None,
+            total_nodes: 2,
+            config_path: "~/.config/ssh-manager/config.yaml",
+            cfg: &cfg,
+            connecting: None,
+            auth_prompt: None,
+            snippets: None,
+            palette: None,
+            latencies: None,
+        };
+        terminal.draw(|f| render_app(f, &ctx_hidden)).unwrap();
+    }
+    let hidden_txt = buffer_text(terminal.backend().buffer());
+    assert!(hidden_txt.contains("••••••••"));
+    assert!(!hidden_txt.contains("mysecret"));
+
+    handle_form_input_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        &mut form,
+        &cfg,
+        tmp.path(),
+    );
+    assert!(form.reveal_pass);
+    let ctx_shown = RenderContext {
+        view: AppView::Form,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        sidebar_width_pct: 34,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: Some(&form),
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        status_level: None,
+        total_nodes: 2,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        palette: None,
+        latencies: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx_shown)).unwrap();
+    let shown_txt = buffer_text(terminal.backend().buffer());
+    assert!(shown_txt.contains("mysecret"));
+}
+
+#[test]
+fn test_snippets_search_filter_and_text_input_editing() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.yaml");
+    let mut snippets = load_snippets_for_config(&cfg_path);
+    assert!(snippets.items.len() >= 3);
+
+    let mut mgr = SessionManager::new();
+    let (tx1, mut rx1) = mpsc::unbounded_channel();
+    mgr.add_tab(mk_node("web-1", "Prod", "10.0.0.1", "", None), 80, 24, tx1);
+
+    let mut view = AppView::Snippets;
+    let mut status = None;
+
+    // Enter '/' search mode and filter for systemd/journalctl or disk command ("df")
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(snippets.searching);
+    for ch in ['j', 'o', 'u', 'r', 'n', 'a', 'l'] {
+        handle_snippets_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut snippets,
+            &mut view,
+            &mut mgr,
+            &mut status,
+        );
+    }
+    let filtered = snippets.filtered_indices();
+    assert!(!filtered.is_empty());
+    let expected_cmd = snippets.items[filtered[0]].command.clone();
+    assert!(expected_cmd.contains("journal"));
+
+    // Exit search locking filter, then Esc clears filter before closing modal
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(!snippets.searching);
+    assert_eq!(view, AppView::Snippets);
+
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(snippets.filter.is_empty());
+    assert_eq!(view, AppView::Snippets);
+
+    // Search again and Enter to send the filtered snippet command
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    for ch in ['j', 'o', 'u', 'r', 'n', 'a', 'l'] {
+        handle_snippets_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut snippets,
+            &mut view,
+            &mut mgr,
+            &mut status,
+        );
+    }
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert_eq!(view, AppView::List);
+    assert_eq!(
+        rx1.try_recv().unwrap(),
+        SessionCmd::Data(format!("{expected_cmd}\n").into_bytes())
+    );
+
+    // Draft add supports TextInput cursor editing (Left + insert in middle)
+    view = AppView::Snippets;
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    for key in [
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE),
+    ] {
+        handle_snippets_key(key, &mut snippets, &mut view, &mut mgr, &mut status);
+    }
+    assert_eq!(snippets.adding.as_ref().unwrap().title.as_str(), "aXb");
+}
+
+#[test]
+fn test_sidebar_width_resize_and_split_pane_swap() {
+    let mut list_state = ListUiState::default();
+    assert_eq!(list_state.sidebar_width_pct, 34);
+
+    let mut mgr = SessionManager::new();
+    let mut status = None;
+
+    // Swapping in Single mode returns a helpful message
+    assert!(handle_workspace_global_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+        &mut list_state,
+        &mut mgr,
+        &mut status,
+    ));
+    assert!(status.as_deref().is_some_and(|s| s.contains("未处于分屏")));
+
+    // Add 2 tabs & enable Horizontal split, then Alt+X swaps primary and secondary
+    let (tx1, _rx1) = mpsc::unbounded_channel();
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    mgr.add_tab(mk_node("n1", "Prod", "10.0.0.1", "", None), 40, 20, tx1);
+    mgr.add_tab(mk_node("n2", "Prod", "10.0.0.2", "", None), 40, 20, tx2);
+    mgr.cycle_split_mode().unwrap();
+    assert_eq!(mgr.active_tab, 1);
+    assert_eq!(mgr.secondary_tab, 0);
+
+    assert!(handle_workspace_global_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+        &mut list_state,
+        &mut mgr,
+        &mut status,
+    ));
+    assert_eq!(mgr.active_tab, 0);
+    assert_eq!(mgr.secondary_tab, 1);
+
+    // Alt+] widens sidebar and Alt+[ narrows it, clamped within 20..=55
+    let area = Rect::new(0, 0, 120, 30);
+    let ((base_cols, _), _) = compute_terminal_pane_sizes(area, true, 34, mgr.split_mode, 2);
+    for _ in 0..10 {
+        handle_workspace_global_key(
+            KeyEvent::new(KeyCode::Char(']'), KeyModifiers::ALT),
+            &mut list_state,
+            &mut mgr,
+            &mut status,
+        );
+    }
+    assert_eq!(list_state.sidebar_width_pct, 55);
+    let ((wide_cols, _), _) = compute_terminal_pane_sizes(area, true, 55, mgr.split_mode, 2);
+    let wide_layout = compute_workspace_layout(area, true, 55, Some(&mgr));
+    assert_eq!(
+        wide_layout.primary_pane.unwrap().width.saturating_sub(2),
+        wide_cols
+    );
+    assert!(wide_cols < base_cols);
+
+    for _ in 0..20 {
+        handle_workspace_global_key(
+            KeyEvent::new(KeyCode::Char('['), KeyModifiers::ALT),
+            &mut list_state,
+            &mut mgr,
+            &mut status,
+        );
+    }
+    assert_eq!(list_state.sidebar_width_pct, 20);
 }

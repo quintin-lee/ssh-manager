@@ -54,6 +54,218 @@ pub enum AppView {
     ExportMenu,
     ImportMenu,
     Snippets,
+    CommandPalette,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteAction {
+    AddNode,
+    EditSelected,
+    CloneSelected,
+    PreviewSelected,
+    ConnectSelected,
+    ConnectNewTabSelected,
+    OpenSnippets,
+    ToggleSplitMode,
+    SwapSplitPanes,
+    ToggleSidebar,
+    WidenSidebar,
+    NarrowSidebar,
+    ToggleComposeBar,
+    ToggleMouseCapture,
+    OpenHistory,
+    OpenThemePicker,
+    ExportConfig,
+    ImportConfig,
+    OpenHelp,
+    RefreshProbe,
+    ToggleCopyMode,
+    SaveTerminalLog,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaletteItem {
+    pub label: &'static str,
+    pub shortcut: &'static str,
+    pub keywords: &'static str,
+    pub action: PaletteAction,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandPaletteState {
+    pub input: TextInput,
+    pub cursor: usize,
+    pub items: Vec<PaletteItem>,
+}
+
+impl Default for CommandPaletteState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommandPaletteState {
+    pub fn new() -> Self {
+        Self {
+            input: TextInput::default(),
+            cursor: 0,
+            items: vec![
+                PaletteItem {
+                    label: "连接选中节点（智能聚焦或新建标签）",
+                    shortcut: "Enter",
+                    keywords: "connect open tab session ssh lianjie",
+                    action: PaletteAction::ConnectSelected,
+                },
+                PaletteItem {
+                    label: "强制新开独立会话标签页",
+                    shortcut: "Shift+Enter",
+                    keywords: "new tab connect split session",
+                    action: PaletteAction::ConnectNewTabSelected,
+                },
+                PaletteItem {
+                    label: "打开常用命令片段 (Snippets)",
+                    shortcut: "F9 / Alt+S",
+                    keywords: "snippets commands template pianduan",
+                    action: PaletteAction::OpenSnippets,
+                },
+                PaletteItem {
+                    label: "切换分屏模式 (单屏/左右/上下)",
+                    shortcut: "F3 / Ctrl+\\",
+                    keywords: "split pane layout window",
+                    action: PaletteAction::ToggleSplitMode,
+                },
+                PaletteItem {
+                    label: "互换分屏左右/上下窗格",
+                    shortcut: "Alt+X",
+                    keywords: "swap exchange split pane",
+                    action: PaletteAction::SwapSplitPanes,
+                },
+                PaletteItem {
+                    label: "显示/隐藏或聚焦左侧会话树",
+                    shortcut: "F2 / Ctrl+B",
+                    keywords: "sidebar tree focus toggle",
+                    action: PaletteAction::ToggleSidebar,
+                },
+                PaletteItem {
+                    label: "加宽左侧会话树",
+                    shortcut: "Alt+]",
+                    keywords: "sidebar widen resize width",
+                    action: PaletteAction::WidenSidebar,
+                },
+                PaletteItem {
+                    label: "收窄左侧会话树",
+                    shortcut: "Alt+[",
+                    keywords: "sidebar narrow shrink resize width",
+                    action: PaletteAction::NarrowSidebar,
+                },
+                PaletteItem {
+                    label: "打开/关闭多节点命令广播栏",
+                    shortcut: "F6 / Alt+B",
+                    keywords: "broadcast compose multi command",
+                    action: PaletteAction::ToggleComposeBar,
+                },
+                PaletteItem {
+                    label: "切换终端鼠标捕获（支持原生划词）",
+                    shortcut: "Alt+M",
+                    keywords: "mouse wheel copy select toggle",
+                    action: PaletteAction::ToggleMouseCapture,
+                },
+                PaletteItem {
+                    label: "进入终端选区复制模式",
+                    shortcut: "F8 / Alt+V",
+                    keywords: "copy selection terminal yank",
+                    action: PaletteAction::ToggleCopyMode,
+                },
+                PaletteItem {
+                    label: "保存当前终端会话日志",
+                    shortcut: "F10",
+                    keywords: "save log export terminal",
+                    action: PaletteAction::SaveTerminalLog,
+                },
+                PaletteItem {
+                    label: "添加新 SSH 节点",
+                    shortcut: "a",
+                    keywords: "add new host node create",
+                    action: PaletteAction::AddNode,
+                },
+                PaletteItem {
+                    label: "编辑当前选中节点",
+                    shortcut: "e",
+                    keywords: "edit modify node config",
+                    action: PaletteAction::EditSelected,
+                },
+                PaletteItem {
+                    label: "克隆当前选中节点",
+                    shortcut: "c",
+                    keywords: "clone duplicate copy node",
+                    action: PaletteAction::CloneSelected,
+                },
+                PaletteItem {
+                    label: "预览选中节点连接信息与跳板链",
+                    shortcut: "p",
+                    keywords: "preview info jump probe",
+                    action: PaletteAction::PreviewSelected,
+                },
+                PaletteItem {
+                    label: "立即刷新所有节点探活状态",
+                    shortcut: "F5",
+                    keywords: "probe refresh ping tcp health",
+                    action: PaletteAction::RefreshProbe,
+                },
+                PaletteItem {
+                    label: "查看最近连接历史",
+                    shortcut: "r",
+                    keywords: "history recent reconnect",
+                    action: PaletteAction::OpenHistory,
+                },
+                PaletteItem {
+                    label: "切换配色主题 (12套)",
+                    shortcut: "t",
+                    keywords: "theme color palette dark light",
+                    action: PaletteAction::OpenThemePicker,
+                },
+                PaletteItem {
+                    label: "导出配置 (Base64 / YAML / SSH Config)",
+                    shortcut: "Shift+E",
+                    keywords: "export yaml ssh base64",
+                    action: PaletteAction::ExportConfig,
+                },
+                PaletteItem {
+                    label: "导入配置 (~/.ssh/config / YAML / Base64)",
+                    shortcut: "Shift+I",
+                    keywords: "import ssh config yaml base64",
+                    action: PaletteAction::ImportConfig,
+                },
+                PaletteItem {
+                    label: "打开快捷键指南",
+                    shortcut: "?",
+                    keywords: "help shortcuts manual guide",
+                    action: PaletteAction::OpenHelp,
+                },
+            ],
+        }
+    }
+
+    pub fn filtered_indices(&self) -> Vec<usize> {
+        let query = self.input.as_str().trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return (0..self.items.len()).collect();
+        }
+        let tokens: Vec<&str> = query.split_whitespace().collect();
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let hay = format!(
+                    "{} {} {}",
+                    item.label.to_ascii_lowercase(),
+                    item.shortcut.to_ascii_lowercase(),
+                    item.keywords.to_ascii_lowercase()
+                );
+                tokens.iter().all(|tok| hay.contains(tok)).then_some(idx)
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,8 +301,8 @@ pub struct CommandSnippet {
 
 #[derive(Debug, Clone, Default)]
 pub struct SnippetAddDraft {
-    pub title: String,
-    pub command: String,
+    pub title: TextInput,
+    pub command: TextInput,
     pub editing_command: bool,
 }
 
@@ -99,7 +311,27 @@ pub struct SnippetsState {
     pub items: Vec<CommandSnippet>,
     pub cursor: usize,
     pub adding: Option<SnippetAddDraft>,
+    pub filter: TextInput,
+    pub searching: bool,
     pub config_dir: std::path::PathBuf,
+}
+
+impl SnippetsState {
+    pub fn filtered_indices(&self) -> Vec<usize> {
+        let query = self.filter.as_str().trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return (0..self.items.len()).collect();
+        }
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, snip)| {
+                (snip.title.to_ascii_lowercase().contains(&query)
+                    || snip.command.to_ascii_lowercase().contains(&query))
+                .then_some(idx)
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +363,7 @@ pub struct RenderContext<'a> {
     pub selected_idx: usize,
     pub scroll_offset: usize,
     pub sidebar_visible: bool,
+    pub sidebar_width_pct: u16,
     pub filter_key: &'a str,
     pub filter_cursor: usize,
     pub group_filter: Option<&'a str>,
@@ -155,6 +388,7 @@ pub struct RenderContext<'a> {
     pub connecting: Option<&'a super::ConnectingInfo>,
     pub auth_prompt: Option<&'a AuthPromptModalState>,
     pub snippets: Option<&'a SnippetsState>,
+    pub palette: Option<&'a CommandPaletteState>,
     pub latencies: Option<&'a HashMap<usize, u32>>,
 }
 
@@ -355,12 +589,14 @@ fn status_symbol_and_color(status: ProbeStatus, theme: &ThemePalette) -> (&'stat
 pub fn compute_terminal_pane_sizes(
     area: Rect,
     sidebar_visible: bool,
+    sidebar_width_pct: u16,
     split_mode: SplitMode,
     tab_count: usize,
 ) -> ((u16, u16), Option<(u16, u16)>) {
     let body_h = area.height.saturating_sub(6);
     let right_w = if area.width >= 90 && sidebar_visible {
-        let sidebar_w = ((area.width as u32 * 34) / 100).clamp(30, 44) as u16;
+        let pct = u32::from(sidebar_width_pct.clamp(20, 55));
+        let sidebar_w = ((area.width as u32 * pct) / 100).clamp(24, 56) as u16;
         area.width.saturating_sub(sidebar_w)
     } else {
         area.width
@@ -528,7 +764,12 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         .split(area);
 
     render_header(frame, chunks[0], ctx, &theme);
-    let layout = compute_workspace_layout(area, ctx.sidebar_visible, 34, ctx.sessions);
+    let layout = compute_workspace_layout(
+        area,
+        ctx.sidebar_visible,
+        ctx.sidebar_width_pct,
+        ctx.sessions,
+    );
     if area.width >= 90 {
         if let Some(sidebar_rect) = layout.sidebar {
             render_list(frame, sidebar_rect, ctx, &theme, true);
@@ -561,7 +802,135 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         AppView::Form => render_form_modal(frame, area, ctx, &theme),
         AppView::ExportMenu | AppView::ImportMenu => render_io_modal(frame, area, ctx, &theme),
         AppView::Snippets => render_snippets_modal(frame, area, ctx, &theme),
+        AppView::CommandPalette => render_command_palette_modal(frame, area, ctx, &theme),
     }
+}
+
+fn render_command_palette_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let popup = centered_rect_bounded(68, 70, 54, 88, 14, 24, area);
+    frame.render_widget(Clear, popup);
+
+    let block = modal_block("命令面板 (Command Palette)", theme);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(4),
+            Constraint::Length(2),
+        ])
+        .split(inner);
+
+    let Some(state) = ctx.palette else {
+        return;
+    };
+
+    let mut search_spans = vec![Span::styled(
+        " ⌘ > ",
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if state.input.is_empty() {
+        search_spans.extend(text_with_cursor_spans(
+            "",
+            0,
+            Style::default().fg(theme.bold),
+            theme.accent,
+            theme.bg,
+        ));
+        search_spans.push(Span::styled(
+            " 输入关键字检索操作 (如 split / snippet / width)...",
+            Style::default().fg(theme.muted),
+        ));
+    } else {
+        search_spans.extend(text_with_cursor_spans(
+            state.input.as_str(),
+            state.input.clamped_cursor(),
+            Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+            theme.accent,
+            theme.bg,
+        ));
+    }
+    let search_box = Paragraph::new(Line::from(search_spans)).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme.accent))
+            .style(Style::default().bg(theme.surface)),
+    );
+    frame.render_widget(search_box, chunks[0]);
+
+    let filtered = state.filtered_indices();
+    let max_rows = chunks[1].height as usize;
+    let items: Vec<ListItem<'_>> = if filtered.is_empty() {
+        vec![ListItem::new(Line::from(Span::styled(
+            "  无匹配命令",
+            Style::default().fg(theme.muted),
+        )))]
+    } else {
+        let sel = state.cursor.min(filtered.len() - 1);
+        let start = if max_rows > 0 && sel >= max_rows {
+            sel - max_rows + 1
+        } else {
+            0
+        };
+        let end = (start + max_rows.max(1)).min(filtered.len());
+        let label_w = (chunks[1].width as usize).saturating_sub(20).max(20);
+        filtered[start..end]
+            .iter()
+            .enumerate()
+            .map(|(rel, &idx)| {
+                let abs_pos = start + rel;
+                let item = &state.items[idx];
+                let is_sel = abs_pos == sel;
+                let row_bg = if is_sel { theme.sel_bg } else { theme.surface };
+                let marker = if is_sel { "▎ " } else { "  " };
+                let label_padded =
+                    pad_to_display_width(&truncate_display_width(item.label, label_w), label_w);
+                let spans = vec![
+                    Span::styled(
+                        marker,
+                        Style::default()
+                            .fg(theme.accent)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        label_padded,
+                        Style::default()
+                            .fg(if is_sel { theme.bold } else { theme.white })
+                            .bg(row_bg),
+                    ),
+                    Span::styled(
+                        format!(" [{}]", item.shortcut),
+                        Style::default().fg(theme.cyan).bg(row_bg),
+                    ),
+                ];
+                ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
+            })
+            .collect()
+    };
+    frame.render_widget(
+        List::new(items).style(Style::default().bg(theme.surface)),
+        chunks[1],
+    );
+
+    let mut hints = keycap_spans("↑↓", "选择", theme);
+    hints.extend(keycap_spans("Enter", "执行", theme));
+    hints.extend(keycap_spans("ESC", "关闭", theme));
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(""), Line::from(hints)])
+            .style(Style::default().bg(theme.surface)),
+        chunks[2],
+    );
 }
 
 fn render_snippets_modal(
@@ -577,19 +946,29 @@ fn render_snippets_modal(
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
+    let filtered = ctx
+        .snippets
+        .map(SnippetsState::filtered_indices)
+        .unwrap_or_default();
     let items: Vec<ListItem<'_>> = if let Some(state) = ctx.snippets {
-        if state.items.is_empty() {
+        if filtered.is_empty() {
+            let empty_msg = if state.items.is_empty() {
+                "暂无可用命令片段"
+            } else {
+                "无匹配命令片段（按 ESC 清除过滤）"
+            };
             vec![ListItem::new(Line::from(Span::styled(
-                "暂无可用命令片段",
+                empty_msg,
                 Style::default().fg(theme.muted),
             )))]
         } else {
-            state
-                .items
+            let sel_pos = state.cursor.min(filtered.len() - 1);
+            filtered
                 .iter()
                 .enumerate()
-                .map(|(idx, snip)| {
-                    let is_sel = idx == state.cursor;
+                .map(|(vis_idx, &item_idx)| {
+                    let snip = &state.items[item_idx];
+                    let is_sel = vis_idx == sel_pos;
                     let row_bg = if is_sel { theme.sel_bg } else { theme.surface };
                     let marker = if is_sel { "▎ " } else { "  " };
                     let tag = if snip.builtin {
@@ -633,16 +1012,58 @@ fn render_snippets_modal(
         Vec::new()
     };
 
+    let show_search = ctx
+        .snippets
+        .is_some_and(|s| s.searching || !s.filter.is_empty());
     let adding = ctx.snippets.and_then(|s| s.adding.as_ref());
+    let search_h = if show_search { 2 } else { 0 };
     let bottom_h = if adding.is_some() { 5 } else { 2 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(bottom_h)])
+        .constraints([
+            Constraint::Length(search_h),
+            Constraint::Min(4),
+            Constraint::Length(bottom_h),
+        ])
         .split(inner);
+
+    if show_search {
+        if let Some(state) = ctx.snippets {
+            let mut spans = vec![Span::styled(
+                " / 过滤: ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )];
+            if state.searching {
+                spans.extend(text_with_cursor_spans(
+                    state.filter.as_str(),
+                    state.filter.clamped_cursor(),
+                    Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+                    theme.accent,
+                    theme.bg,
+                ));
+            } else {
+                spans.push(Span::styled(
+                    state.filter.as_str().to_string(),
+                    Style::default().fg(theme.white),
+                ));
+            }
+            spans.push(Span::styled(
+                format!("  ({}/{})", filtered.len(), state.items.len()),
+                Style::default().fg(theme.muted),
+            ));
+            frame.render_widget(
+                Paragraph::new(vec![Line::from(spans), Line::from("")])
+                    .style(Style::default().bg(theme.surface)),
+                chunks[0],
+            );
+        }
+    }
 
     frame.render_widget(
         List::new(items).style(Style::default().bg(theme.surface)),
-        chunks[0],
+        chunks[1],
     );
 
     if let Some(draft) = adding {
@@ -654,31 +1075,45 @@ fn render_snippets_modal(
         ))];
         let title_mark = if !draft.editing_command { "▎ " } else { "  " };
         let cmd_mark = if draft.editing_command { "▎ " } else { "  " };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{title_mark}名称: "),
-                Style::default().fg(theme.cyan),
-            ),
-            Span::styled(
-                if !draft.editing_command {
-                    format!("{}▎", draft.title)
-                } else {
-                    draft.title.clone()
-                },
+        let mut title_spans = vec![Span::styled(
+            format!("{title_mark}名称: "),
+            Style::default().fg(theme.cyan),
+        )];
+        if !draft.editing_command {
+            title_spans.extend(text_with_cursor_spans(
+                draft.title.as_str(),
+                draft.title.clamped_cursor(),
+                Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+                theme.accent,
+                theme.bg,
+            ));
+        } else {
+            title_spans.push(Span::styled(
+                draft.title.as_str().to_string(),
                 Style::default().fg(theme.bold),
-            ),
-        ]));
-        lines.push(Line::from(vec![
-            Span::styled(format!("{cmd_mark}命令: "), Style::default().fg(theme.cyan)),
-            Span::styled(
-                if draft.editing_command {
-                    format!("{}▎", draft.command)
-                } else {
-                    draft.command.clone()
-                },
+            ));
+        }
+        lines.push(Line::from(title_spans));
+
+        let mut cmd_spans = vec![Span::styled(
+            format!("{cmd_mark}命令: "),
+            Style::default().fg(theme.cyan),
+        )];
+        if draft.editing_command {
+            cmd_spans.extend(text_with_cursor_spans(
+                draft.command.as_str(),
+                draft.command.clamped_cursor(),
+                Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+                theme.accent,
+                theme.bg,
+            ));
+        } else {
+            cmd_spans.push(Span::styled(
+                draft.command.as_str().to_string(),
                 Style::default().fg(theme.bold),
-            ),
-        ]));
+            ));
+        }
+        lines.push(Line::from(cmd_spans));
         lines.push(Line::from(""));
         let mut hints = keycap_spans("Tab", "切字段", theme);
         hints.extend(keycap_spans("Enter", "下一步/保存", theme));
@@ -686,10 +1121,11 @@ fn render_snippets_modal(
         lines.push(Line::from(hints));
         frame.render_widget(
             Paragraph::new(lines).style(Style::default().bg(theme.surface)),
-            chunks[1],
+            chunks[2],
         );
     } else {
         let mut hints = keycap_spans("↑↓", "选择", theme);
+        hints.extend(keycap_spans("/", "搜索", theme));
         hints.extend(keycap_spans("Enter", "发Tab", theme));
         hints.extend(keycap_spans("b", "广播", theme));
         hints.extend(keycap_spans("Tab", "广播栏", theme));
@@ -698,7 +1134,7 @@ fn render_snippets_modal(
         frame.render_widget(
             Paragraph::new(vec![Line::from(""), Line::from(hints)])
                 .style(Style::default().bg(theme.surface)),
-            chunks[1],
+            chunks[2],
         );
     }
 }
@@ -2327,7 +2763,7 @@ fn help_row<'a>(k1: &str, d1: &str, k2: &str, d2: &str, theme: &ThemePalette) ->
 }
 
 fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
-    let popup = centered_rect_bounded(76, 76, 68, 94, 21, 26, area);
+    let popup = centered_rect_bounded(78, 80, 68, 96, 22, 28, area);
     frame.render_widget(Clear, popup);
 
     let lines = vec![
@@ -2350,8 +2786,8 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             theme,
         ),
         help_row(
-            "Enter / o / 1-9",
-            "Tab连接/原生/直连",
+            "Enter / Shift+↵",
+            "智能连接/新开Tab",
             "/ / Ctrl+F",
             "搜索 (#tag/@分组)",
             theme,
@@ -2371,34 +2807,40 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             theme,
         ),
         help_row(
-            "F3 / Alt+P",
-            "分屏模式 / 切窗格",
-            "F6 / Ctrl+W",
-            "命令广播 / 关Tab",
+            "F3 / Alt+P / X",
+            "分屏 / 切/换窗格",
+            "Alt+[ ] / Ctrl+P",
+            "调栏宽 / 命令面板",
             theme,
         ),
         help_row(
-            "Alt+0 / F4",
-            "详情页 / 原生PTY",
-            "Shift+PgUp/Dn",
-            "终端回滚历史",
+            "F6 / Ctrl+W / M",
+            "广播 / 关Tab / 鼠标",
+            "Alt+0 / F4 / ShPg",
+            "详情 / 原生 / 回滚",
             theme,
         ),
         help_row(
             "F7 / Alt+/",
             "终端搜索 (n/N)",
             "F8 / Alt+V",
-            "选区复制 (Space/y)",
+            "选区复制 (鼠标拖选)",
             theme,
         ),
         help_row(
             "F9 / Alt+S",
-            "常用命令片段 (a/d)",
+            "命令片段 (/ a d)",
             "F10 / 复制模式 w",
             "导出终端日志",
             theme,
         ),
-        help_row("ESC / Ctrl+C", "退出删除/清过滤", "", "", theme),
+        help_row(
+            "ESC / Ctrl+C",
+            "退出删除/清过滤",
+            "Alt+K",
+            "任意焦点开命令面板",
+            theme,
+        ),
         Line::from(""),
         Line::from(Span::styled(
             "节点管理与视图",
@@ -2421,7 +2863,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         help_row("x / i", "导出 / 导入配置", "h / q", "帮助 / 退出", theme),
         Line::from(""),
         Line::from(Span::styled(
-            "表单提示: ↑↓/Tab 切字段 · ←→/Enter 切选项或编辑 · Ctrl+S 保存 · Ctrl+U 清空行",
+            "表单提示: 直接键入即编辑 · ←→ 选组/跳板/密钥 · Ctrl+T 显隐密码 · Ctrl+S 保存",
             Style::default().fg(theme.yellow),
         )),
         Line::from(""),
@@ -2688,19 +3130,44 @@ fn render_form_modal(
         ];
 
         if is_focus && form.editing {
-            spans.extend(text_with_cursor_spans(
-                raw_val,
-                form.cursor,
-                val_style,
-                theme.accent,
-                theme.bg,
-            ));
+            if *field == FormField::Pass && !form.reveal_pass && !is_secret_reference(raw_val) {
+                let char_count = raw_val.chars().count();
+                let masked: String = "•".repeat(char_count);
+                let byte_pos = raw_val.len().min(form.cursor);
+                let char_cursor = raw_val[..byte_pos].chars().count();
+                let masked_byte_cursor = masked
+                    .char_indices()
+                    .nth(char_cursor)
+                    .map(|(i, _)| i)
+                    .unwrap_or(masked.len());
+                spans.extend(text_with_cursor_spans(
+                    &masked,
+                    masked_byte_cursor,
+                    val_style,
+                    theme.accent,
+                    theme.bg,
+                ));
+            } else {
+                spans.extend(text_with_cursor_spans(
+                    raw_val,
+                    form.cursor,
+                    val_style,
+                    theme.accent,
+                    theme.bg,
+                ));
+            }
+            if *field == FormField::Pass {
+                spans.push(Span::styled(
+                    "  [Ctrl+T 显隐]",
+                    Style::default().fg(theme.muted).bg(row_bg),
+                ));
+            }
         } else {
             let shown = if *field == FormField::Pass && !is_empty {
-                if is_secret_reference(raw_val) {
+                if form.reveal_pass || is_secret_reference(raw_val) {
                     raw_val.clone()
                 } else {
-                    "••••••••".to_string()
+                    "•".repeat(raw_val.chars().count().max(1))
                 }
             } else if is_empty {
                 if *field == FormField::Probe {
@@ -2712,11 +3179,26 @@ fn render_form_modal(
                 raw_val.clone()
             };
             spans.push(Span::styled(shown, val_style));
-            if is_focus && field.is_choice() {
-                spans.push(Span::styled(
-                    "  ◂ ←→/Space 切换",
-                    Style::default().fg(theme.muted).bg(row_bg),
-                ));
+            if is_focus {
+                if field.is_choice() {
+                    spans.push(Span::styled(
+                        "  ◂ ←→/Space 切换",
+                        Style::default().fg(theme.muted).bg(row_bg),
+                    ));
+                } else if matches!(
+                    field,
+                    FormField::Group | FormField::Jump | FormField::Keypath
+                ) {
+                    spans.push(Span::styled(
+                        "  ◂ ←→ 候选",
+                        Style::default().fg(theme.muted).bg(row_bg),
+                    ));
+                } else if *field == FormField::Pass {
+                    spans.push(Span::styled(
+                        "  [Ctrl+T 显隐]",
+                        Style::default().fg(theme.muted).bg(row_bg),
+                    ));
+                }
             }
         }
         items.push(ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg)));
@@ -2746,15 +3228,16 @@ fn render_form_modal(
     }
     let mut hint_spans = Vec::new();
     if form.editing {
-        hint_spans.extend(keycap_spans("←→/Home/End", "光标", theme));
-        hint_spans.extend(keycap_spans("Ctrl+U", "清空", theme));
-        hint_spans.extend(keycap_spans("Enter/Tab", "完成", theme));
+        hint_spans.extend(keycap_spans("←→/↑↓", "光标/字段", theme));
+        hint_spans.extend(keycap_spans("Ctrl+T", "显隐", theme));
+        hint_spans.extend(keycap_spans("Enter", "完成", theme));
         hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
     } else {
-        hint_spans.extend(keycap_spans("↑↓/Tab", "切换", theme));
-        hint_spans.extend(keycap_spans("Enter", "编辑/切换", theme));
+        hint_spans.extend(keycap_spans("↑↓/←→", "切/选", theme));
+        hint_spans.extend(keycap_spans("输入", "编辑", theme));
+        hint_spans.extend(keycap_spans("Ctrl+T", "显隐", theme));
         hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
-        hint_spans.extend(keycap_spans("ESC", "取消", theme));
+        hint_spans.extend(keycap_spans("ESC", "退", theme));
     }
     bottom_lines.push(Line::from(hint_spans));
 

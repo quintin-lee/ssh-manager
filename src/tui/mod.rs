@@ -32,8 +32,8 @@ use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
 use crate::tui::render::{
     compute_terminal_pane_sizes, compute_workspace_layout, render_app, AppView, AuthPromptKind,
-    AuthPromptModalState, CommandSnippet, IoInputMode, IoPromptState, RenderContext,
-    SnippetAddDraft, SnippetsState, ToastLevel, WorkspaceLayout,
+    AuthPromptModalState, CommandPaletteState, CommandSnippet, IoInputMode, IoPromptState,
+    PaletteAction, RenderContext, SnippetAddDraft, SnippetsState, ToastLevel, WorkspaceLayout,
 };
 use crate::tui::session::{
     spawn_tab_channel_task, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
@@ -266,6 +266,7 @@ pub struct ListUiState {
     pub group_filter: Option<String>,
     pub collapsed_groups: HashSet<String>,
     pub sidebar_visible: bool,
+    pub sidebar_width_pct: u16,
     pub mouse_enabled: bool,
     pub searching: bool,
     pub selected_idx: usize,
@@ -284,6 +285,7 @@ impl PartialEq for ListUiState {
             && self.group_filter == other.group_filter
             && self.collapsed_groups == other.collapsed_groups
             && self.sidebar_visible == other.sidebar_visible
+            && self.sidebar_width_pct == other.sidebar_width_pct
             && self.mouse_enabled == other.mouse_enabled
             && self.searching == other.searching
             && self.selected_idx == other.selected_idx
@@ -305,6 +307,7 @@ impl Default for ListUiState {
             group_filter: None,
             collapsed_groups: HashSet::new(),
             sidebar_visible: true,
+            sidebar_width_pct: 34,
             mouse_enabled: true,
             searching: false,
             selected_idx: 0,
@@ -774,6 +777,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let mut form: Option<NodeFormState> = None;
     let mut io_prompt: Option<IoPromptState> = None;
     let mut snippets: Option<SnippetsState> = None;
+    let mut palette: Option<CommandPaletteState> = None;
     let mut active_auth: Option<ActiveAuthPrompt> = None;
     let mut history = load_recent_connections(&history_path, 10);
     let mut history_cursor: usize = 0;
@@ -873,6 +877,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         let (p_size, s_size) = compute_terminal_pane_sizes(
             term_area,
             list_state.sidebar_visible,
+            list_state.sidebar_width_pct,
             session_mgr.split_mode,
             session_mgr.tabs.len(),
         );
@@ -898,6 +903,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 selected_idx: list_state.selected_idx,
                 scroll_offset: list_state.scroll_offset,
                 sidebar_visible: list_state.sidebar_visible,
+                sidebar_width_pct: list_state.sidebar_width_pct,
                 filter_key: list_state.filter.as_str(),
                 filter_cursor: list_state.filter.clamped_cursor(),
                 group_filter: list_state.group_filter.as_deref(),
@@ -921,6 +927,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 connecting: list_state.connecting.as_ref(),
                 auth_prompt: active_auth.as_ref().map(|a| &a.modal),
                 snippets: snippets.as_ref(),
+                palette: palette.as_ref(),
                 latencies: Some(&latencies),
             };
             render_app(f, &ctx);
@@ -998,6 +1005,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             let ((cols, rows), _) = compute_terminal_pane_sizes(
                                 term_area,
                                 list_state.sidebar_visible,
+                                list_state.sidebar_width_pct,
                                 session_mgr.split_mode,
                                 session_mgr.tabs.len() + 1,
                             );
@@ -1051,7 +1059,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 let layout = compute_workspace_layout(
                     term_area,
                     list_state.sidebar_visible,
-                    34,
+                    list_state.sidebar_width_pct,
                     Some(&session_mgr),
                 );
                 let action = handle_workspace_mouse_event(
@@ -1141,6 +1149,26 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                 }
+                AppView::CommandPalette => {
+                    if let Some(p) = palette.as_mut() {
+                        p.input.insert_str(cleaned);
+                        p.cursor = 0;
+                    }
+                }
+                AppView::Snippets => {
+                    if let Some(st) = snippets.as_mut() {
+                        if let Some(draft) = st.adding.as_mut() {
+                            if draft.editing_command {
+                                draft.command.insert_str(cleaned);
+                            } else {
+                                draft.title.insert_str(cleaned);
+                            }
+                        } else if st.searching {
+                            st.filter.insert_str(cleaned);
+                            st.cursor = 0;
+                        }
+                    }
+                }
                 AppView::List => match session_mgr.focus {
                     WorkspaceFocus::ComposeBar => {
                         session_mgr.compose_input.insert_str(cleaned);
@@ -1182,6 +1210,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             view
         };
 
+        let mut pending_cmd: Option<ListCommand> = None;
         match effective_view {
             AppView::AuthPrompt => {
                 handle_auth_prompt_key(key, &mut active_auth, &mut view);
@@ -1341,6 +1370,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     &mut form,
                     &mut view,
                     &resolved,
+                    &home,
                     &mut raw_yaml,
                     &mut cfg,
                     &mut probe_mgr,
@@ -1375,8 +1405,130 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 } else {
                     view = AppView::List;
                 }
+                continue;
+            }
+            AppView::CommandPalette => {
+                let action = if let Some(state) = palette.as_mut() {
+                    handle_command_palette_key(key, state, &mut view)
+                } else {
+                    view = AppView::List;
+                    None
+                };
+                if view != AppView::CommandPalette {
+                    palette = None;
+                }
+                let Some(action) = action else {
+                    continue;
+                };
+                let mapped_cmd: Option<ListCommand> = match action {
+                    PaletteAction::AddNode => Some(ListCommand::OpenAdd),
+                    PaletteAction::EditSelected => Some(ListCommand::OpenEdit),
+                    PaletteAction::CloneSelected => Some(ListCommand::OpenClone),
+                    PaletteAction::PreviewSelected => Some(ListCommand::OpenPreview),
+                    PaletteAction::ConnectSelected => Some(ListCommand::ConnectSelected),
+                    PaletteAction::ConnectNewTabSelected => {
+                        Some(ListCommand::ConnectNewTabSelected)
+                    }
+                    PaletteAction::OpenHistory => Some(ListCommand::OpenHistory),
+                    PaletteAction::OpenThemePicker => Some(ListCommand::OpenThemePicker),
+                    PaletteAction::ExportConfig => Some(ListCommand::OpenExport),
+                    PaletteAction::ImportConfig => Some(ListCommand::OpenImport),
+                    PaletteAction::OpenHelp => Some(ListCommand::OpenHelp),
+                    PaletteAction::RefreshProbe => Some(ListCommand::RefreshProbes),
+                    PaletteAction::OpenSnippets => {
+                        snippets = Some(load_snippets_for_config(&resolved.path));
+                        view = AppView::Snippets;
+                        None
+                    }
+                    PaletteAction::ToggleSplitMode => {
+                        workspace_toggle_split(&mut session_mgr, &mut status_message);
+                        None
+                    }
+                    PaletteAction::SwapSplitPanes => {
+                        workspace_swap_panes(&mut session_mgr, &mut status_message);
+                        None
+                    }
+                    PaletteAction::ToggleSidebar => {
+                        workspace_toggle_sidebar(
+                            &mut list_state,
+                            &mut session_mgr,
+                            &mut status_message,
+                        );
+                        None
+                    }
+                    PaletteAction::WidenSidebar => {
+                        workspace_resize_sidebar(&mut list_state, 3, &mut status_message);
+                        None
+                    }
+                    PaletteAction::NarrowSidebar => {
+                        workspace_resize_sidebar(&mut list_state, -3, &mut status_message);
+                        None
+                    }
+                    PaletteAction::ToggleComposeBar => {
+                        workspace_toggle_compose(&mut session_mgr, &mut status_message);
+                        None
+                    }
+                    PaletteAction::ToggleMouseCapture => {
+                        workspace_toggle_mouse(&mut list_state, &mut status_message);
+                        None
+                    }
+                    PaletteAction::ToggleCopyMode => {
+                        if session_mgr.is_showing_terminal() {
+                            if let Some(tab) = session_mgr.focused_tab_mut() {
+                                tab.screen.enter_copy_mode(false);
+                                session_mgr.focus = WorkspaceFocus::Terminal;
+                                status_message = Some(
+                                    "已进入终端选区复制模式 (Space/v 选区, y/Enter 复制, ESC 退出)"
+                                        .to_string(),
+                                );
+                            }
+                        } else {
+                            status_message = Some("请先打开至少一个会话标签页".to_string());
+                        }
+                        None
+                    }
+                    PaletteAction::SaveTerminalLog => {
+                        if let Some(tab) = session_mgr.focused_tab() {
+                            let log_dir = home.join(".cache").join("ssh-manager");
+                            match save_terminal_log_in_dir(
+                                &tab.screen,
+                                &tab.node.name,
+                                &log_dir,
+                                current_unix_ts(),
+                            ) {
+                                Ok(path) => {
+                                    status_message =
+                                        Some(format!("终端日志已保存: {}", path.display()));
+                                }
+                                Err(e) => {
+                                    status_message = Some(format!("保存日志失败: {e}"));
+                                }
+                            }
+                        } else {
+                            status_message = Some("请先打开至少一个会话标签页".to_string());
+                        }
+                        None
+                    }
+                };
+                if let Some(cmd) = mapped_cmd {
+                    pending_cmd = Some(cmd);
+                } else {
+                    continue;
+                }
             }
             AppView::List => {
+                let in_terminal = session_mgr.focus == WorkspaceFocus::Terminal
+                    && session_mgr.is_showing_terminal();
+                let open_palette = (key.modifiers.contains(KeyModifiers::ALT)
+                    && matches!(key.code, KeyCode::Char('k' | 'K')))
+                    || (!in_terminal
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('p' | 'P')));
+                if open_palette {
+                    palette = Some(CommandPaletteState::new());
+                    view = AppView::CommandPalette;
+                    continue;
+                }
                 if key.code == KeyCode::F(9)
                     || (key.modifiers.contains(KeyModifiers::ALT)
                         && matches!(key.code, KeyCode::Char('s' | 'S')))
@@ -1526,226 +1678,224 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 if msg.is_some() {
                     status_message = msg;
                 }
+                pending_cmd = Some(cmd);
+            }
+        }
 
-                match cmd {
-                    ListCommand::None => {}
-                    ListCommand::Quit => return Ok(0),
-                    ListCommand::RefreshProbes => {
-                        probe_mgr.clear();
-                    }
-                    ListCommand::CycleGroup(forward) => {
-                        list_state.group_filter = cycle_group_filter(
-                            &cfg.nodes,
-                            list_state.group_filter.as_deref(),
-                            forward,
+        if let Some(cmd) = pending_cmd {
+            match cmd {
+                ListCommand::None => {}
+                ListCommand::Quit => return Ok(0),
+                ListCommand::RefreshProbes => {
+                    probe_mgr.clear();
+                }
+                ListCommand::CycleGroup(forward) => {
+                    list_state.group_filter =
+                        cycle_group_filter(&cfg.nodes, list_state.group_filter.as_deref(), forward);
+                    list_state.selected_idx = 0;
+                    list_state.scroll_offset = 0;
+                    status_message = Some(match list_state.group_filter.as_deref() {
+                        Some(g) => format!("筛选分组: {g}"),
+                        None => "显示全部分组".to_string(),
+                    });
+                }
+                ListCommand::ConnectSelected => {
+                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
+                        let cctx = ConnectCtx {
+                            rt: &rt,
+                            conn_tx: &conn_tx,
+                            auth_tx: &auth_tx,
+                            cfg: &cfg,
+                            known_hosts_path: &known_hosts_path,
+                            home: &home,
+                        };
+                        connect_or_focus_node(
+                            &cctx,
+                            &v.node,
+                            term_area,
+                            false,
+                            false,
+                            &mut list_state,
+                            &mut session_mgr,
+                            &mut status_message,
                         );
-                        list_state.selected_idx = 0;
-                        list_state.scroll_offset = 0;
-                        status_message = Some(match list_state.group_filter.as_deref() {
-                            Some(g) => format!("筛选分组: {g}"),
-                            None => "显示全部分组".to_string(),
-                        });
                     }
-                    ListCommand::ConnectSelected => {
-                        if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                            let cctx = ConnectCtx {
-                                rt: &rt,
-                                conn_tx: &conn_tx,
-                                auth_tx: &auth_tx,
-                                cfg: &cfg,
-                                known_hosts_path: &known_hosts_path,
-                                home: &home,
-                            };
-                            connect_or_focus_node(
-                                &cctx,
-                                &v.node,
-                                term_area,
-                                false,
-                                false,
-                                &mut list_state,
-                                &mut session_mgr,
-                                &mut status_message,
-                            );
-                        }
+                }
+                ListCommand::ConnectNewTabSelected => {
+                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
+                        let cctx = ConnectCtx {
+                            rt: &rt,
+                            conn_tx: &conn_tx,
+                            auth_tx: &auth_tx,
+                            cfg: &cfg,
+                            known_hosts_path: &known_hosts_path,
+                            home: &home,
+                        };
+                        connect_or_focus_node(
+                            &cctx,
+                            &v.node,
+                            term_area,
+                            false,
+                            true,
+                            &mut list_state,
+                            &mut session_mgr,
+                            &mut status_message,
+                        );
                     }
-                    ListCommand::ConnectNewTabSelected => {
-                        if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                            let cctx = ConnectCtx {
-                                rt: &rt,
-                                conn_tx: &conn_tx,
-                                auth_tx: &auth_tx,
-                                cfg: &cfg,
-                                known_hosts_path: &known_hosts_path,
-                                home: &home,
-                            };
-                            connect_or_focus_node(
-                                &cctx,
-                                &v.node,
-                                term_area,
-                                false,
-                                true,
-                                &mut list_state,
-                                &mut session_mgr,
-                                &mut status_message,
-                            );
-                        }
+                }
+                ListCommand::ConnectNativeSelected => {
+                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
+                        let cctx = ConnectCtx {
+                            rt: &rt,
+                            conn_tx: &conn_tx,
+                            auth_tx: &auth_tx,
+                            cfg: &cfg,
+                            known_hosts_path: &known_hosts_path,
+                            home: &home,
+                        };
+                        connect_or_focus_node(
+                            &cctx,
+                            &v.node,
+                            term_area,
+                            true,
+                            true,
+                            &mut list_state,
+                            &mut session_mgr,
+                            &mut status_message,
+                        );
                     }
-                    ListCommand::ConnectNativeSelected => {
-                        if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                            let cctx = ConnectCtx {
-                                rt: &rt,
-                                conn_tx: &conn_tx,
-                                auth_tx: &auth_tx,
-                                cfg: &cfg,
-                                known_hosts_path: &known_hosts_path,
-                                home: &home,
-                            };
-                            connect_or_focus_node(
-                                &cctx,
-                                &v.node,
-                                term_area,
-                                true,
-                                true,
-                                &mut list_state,
-                                &mut session_mgr,
-                                &mut status_message,
-                            );
-                        }
+                }
+                ListCommand::ConnectIndex(idx) => {
+                    if let Some(v) = nth_shortcut_node(&tree_rows, idx) {
+                        let cctx = ConnectCtx {
+                            rt: &rt,
+                            conn_tx: &conn_tx,
+                            auth_tx: &auth_tx,
+                            cfg: &cfg,
+                            known_hosts_path: &known_hosts_path,
+                            home: &home,
+                        };
+                        connect_or_focus_node(
+                            &cctx,
+                            &v.node,
+                            term_area,
+                            false,
+                            false,
+                            &mut list_state,
+                            &mut session_mgr,
+                            &mut status_message,
+                        );
                     }
-                    ListCommand::ConnectIndex(idx) => {
-                        if let Some(v) = nth_shortcut_node(&tree_rows, idx) {
-                            let cctx = ConnectCtx {
-                                rt: &rt,
-                                conn_tx: &conn_tx,
-                                auth_tx: &auth_tx,
-                                cfg: &cfg,
-                                known_hosts_path: &known_hosts_path,
-                                home: &home,
-                            };
-                            connect_or_focus_node(
-                                &cctx,
-                                &v.node,
-                                term_area,
-                                false,
-                                false,
-                                &mut list_state,
-                                &mut session_mgr,
-                                &mut status_message,
-                            );
-                        }
-                    }
-                    ListCommand::DeleteSelected => {
-                        if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                            if resolved.read_only {
-                                status_message = Some("只读配置无法删除".to_string());
-                            } else {
-                                let _ = backup_config(&resolved.path);
-                                let prev_snapshot = raw_yaml.clone();
-                                match delete_node_preserving_comments(&raw_yaml, v.original_id) {
-                                    Ok(updated) => match fs::write(&resolved.path, &updated) {
-                                        Ok(()) => {
-                                            let _ = enforce_permissions_600(&resolved.path);
-                                            mutation_state.record_delete_snapshot(prev_snapshot);
-                                            raw_yaml = updated;
-                                            cfg = parse_config_str(&raw_yaml).unwrap_or_default();
-                                            probe_mgr.clear();
-                                            status_message = Some(format!(
-                                                "已删除节点: {} (按 u 撤销)",
-                                                v.node.name
-                                            ));
-                                        }
-                                        Err(e) => {
-                                            status_message = Some(format!("写入失败: {e}"));
-                                        }
-                                    },
-                                    Err(e) => {
-                                        status_message = Some(format!("删除失败: {e}"));
-                                    }
-                                }
-                                list_state.delete_mode = false;
-                            }
-                        }
-                    }
-                    ListCommand::UndoDelete => {
+                }
+                ListCommand::DeleteSelected => {
+                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
                         if resolved.read_only {
-                            status_message = Some("只读配置无法撤销".to_string());
-                        } else if let Some(prev_yaml) = mutation_state.take_undo() {
+                            status_message = Some("只读配置无法删除".to_string());
+                        } else {
                             let _ = backup_config(&resolved.path);
-                            match fs::write(&resolved.path, &prev_yaml) {
-                                Ok(()) => {
-                                    let _ = enforce_permissions_600(&resolved.path);
-                                    raw_yaml = prev_yaml;
-                                    cfg = parse_config_str(&raw_yaml)?;
-                                    probe_mgr.clear();
-                                    status_message = Some("已撤销上次删除".to_string());
-                                }
+                            let prev_snapshot = raw_yaml.clone();
+                            match delete_node_preserving_comments(&raw_yaml, v.original_id) {
+                                Ok(updated) => match fs::write(&resolved.path, &updated) {
+                                    Ok(()) => {
+                                        let _ = enforce_permissions_600(&resolved.path);
+                                        mutation_state.record_delete_snapshot(prev_snapshot);
+                                        raw_yaml = updated;
+                                        cfg = parse_config_str(&raw_yaml).unwrap_or_default();
+                                        probe_mgr.clear();
+                                        status_message = Some(format!(
+                                            "已删除节点: {} (按 u 撤销)",
+                                            v.node.name
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        status_message = Some(format!("写入失败: {e}"));
+                                    }
+                                },
                                 Err(e) => {
-                                    status_message = Some(format!("撤销写入失败: {e}"));
+                                    status_message = Some(format!("删除失败: {e}"));
                                 }
                             }
-                        } else {
-                            status_message = Some("没有可撤销的删除操作".to_string());
+                            list_state.delete_mode = false;
                         }
                     }
-                    ListCommand::OpenAdd => {
-                        if resolved.read_only {
-                            status_message = Some("只读配置无法添加".to_string());
-                        } else {
-                            form = Some(NodeFormState::new_add());
-                            view = AppView::Form;
+                }
+                ListCommand::UndoDelete => {
+                    if resolved.read_only {
+                        status_message = Some("只读配置无法撤销".to_string());
+                    } else if let Some(prev_yaml) = mutation_state.take_undo() {
+                        let _ = backup_config(&resolved.path);
+                        match fs::write(&resolved.path, &prev_yaml) {
+                            Ok(()) => {
+                                let _ = enforce_permissions_600(&resolved.path);
+                                raw_yaml = prev_yaml;
+                                cfg = parse_config_str(&raw_yaml)?;
+                                probe_mgr.clear();
+                                status_message = Some("已撤销上次删除".to_string());
+                            }
+                            Err(e) => {
+                                status_message = Some(format!("撤销写入失败: {e}"));
+                            }
                         }
+                    } else {
+                        status_message = Some("没有可撤销的删除操作".to_string());
                     }
-                    ListCommand::OpenEdit => {
-                        if resolved.read_only {
-                            status_message = Some("只读配置无法编辑".to_string());
-                        } else if let Some(v) =
-                            visible_node_at_row(&tree_rows, list_state.selected_idx)
-                        {
-                            form = Some(NodeFormState::from_node(v.original_id, &v.node));
-                            view = AppView::Form;
-                        } else {
-                            status_message = Some("请先选中具体节点再编辑".to_string());
-                        }
+                }
+                ListCommand::OpenAdd => {
+                    if resolved.read_only {
+                        status_message = Some("只读配置无法添加".to_string());
+                    } else {
+                        form = Some(NodeFormState::new_add());
+                        view = AppView::Form;
                     }
-                    ListCommand::OpenClone => {
-                        if resolved.read_only {
-                            status_message = Some("只读配置无法克隆".to_string());
-                        } else if let Some(v) =
-                            visible_node_at_row(&tree_rows, list_state.selected_idx)
-                        {
-                            form = Some(NodeFormState::new_clone(&v.node));
-                            view = AppView::Form;
-                        } else {
-                            status_message = Some("请先选中具体节点再克隆".to_string());
-                        }
+                }
+                ListCommand::OpenEdit => {
+                    if resolved.read_only {
+                        status_message = Some("只读配置无法编辑".to_string());
+                    } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
+                    {
+                        form = Some(NodeFormState::from_node(v.original_id, &v.node));
+                        view = AppView::Form;
+                    } else {
+                        status_message = Some("请先选中具体节点再编辑".to_string());
                     }
-                    ListCommand::OpenPreview => {
-                        if visible_node_at_row(&tree_rows, list_state.selected_idx).is_some() {
-                            view = AppView::Preview;
-                        }
+                }
+                ListCommand::OpenClone => {
+                    if resolved.read_only {
+                        status_message = Some("只读配置无法克隆".to_string());
+                    } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
+                    {
+                        form = Some(NodeFormState::new_clone(&v.node));
+                        view = AppView::Form;
+                    } else {
+                        status_message = Some("请先选中具体节点再克隆".to_string());
                     }
-                    ListCommand::OpenHistory => {
-                        history_cursor = 0;
-                        view = AppView::History;
+                }
+                ListCommand::OpenPreview => {
+                    if visible_node_at_row(&tree_rows, list_state.selected_idx).is_some() {
+                        view = AppView::Preview;
                     }
-                    ListCommand::OpenThemePicker => {
-                        theme_cursor = theme.index();
-                        view = AppView::ThemePicker;
-                    }
-                    ListCommand::OpenHelp => {
-                        view = AppView::Help;
-                    }
-                    ListCommand::OpenExport => {
-                        io_prompt = Some(open_export_prompt());
-                        view = AppView::ExportMenu;
-                    }
-                    ListCommand::OpenImport => {
-                        if resolved.read_only {
-                            status_message = Some("只读配置无法导入".to_string());
-                        } else {
-                            io_prompt = Some(open_import_prompt());
-                            view = AppView::ImportMenu;
-                        }
+                }
+                ListCommand::OpenHistory => {
+                    history_cursor = 0;
+                    view = AppView::History;
+                }
+                ListCommand::OpenThemePicker => {
+                    theme_cursor = theme.index();
+                    view = AppView::ThemePicker;
+                }
+                ListCommand::OpenHelp => {
+                    view = AppView::Help;
+                }
+                ListCommand::OpenExport => {
+                    io_prompt = Some(open_export_prompt());
+                    view = AppView::ExportMenu;
+                }
+                ListCommand::OpenImport => {
+                    if resolved.read_only {
+                        status_message = Some("只读配置无法导入".to_string());
+                    } else {
+                        io_prompt = Some(open_import_prompt());
+                        view = AppView::ImportMenu;
                     }
                 }
             }
@@ -2130,6 +2280,7 @@ fn start_ssh_connect(
         let ((cols, rows), _) = compute_terminal_pane_sizes(
             term_area,
             list_state.sidebar_visible,
+            list_state.sidebar_width_pct,
             session_mgr.split_mode,
             session_mgr.tabs.len() + 1,
         );
@@ -2206,6 +2357,130 @@ fn attach_tab_from_established(
     }
 }
 
+fn workspace_toggle_sidebar(
+    list_state: &mut ListUiState,
+    session_mgr: &mut SessionManager,
+    status_message: &mut Option<String>,
+) {
+    if session_mgr.has_tabs() {
+        if session_mgr.focus == WorkspaceFocus::Sidebar {
+            session_mgr.show_inspector = false;
+            session_mgr.focus = WorkspaceFocus::Terminal;
+        } else {
+            list_state.sidebar_visible = true;
+            session_mgr.focus = WorkspaceFocus::Sidebar;
+        }
+    } else {
+        list_state.sidebar_visible = !list_state.sidebar_visible;
+        *status_message = Some(if list_state.sidebar_visible {
+            "已显示左侧会话树".to_string()
+        } else {
+            "已隐藏左侧会话树 (按 \\ 或 Ctrl+B 恢复)".to_string()
+        });
+    }
+}
+
+fn workspace_toggle_split(session_mgr: &mut SessionManager, status_message: &mut Option<String>) {
+    match session_mgr.cycle_split_mode() {
+        Ok(mode) => {
+            *status_message = Some(format!("视图布局: {}", mode.label()));
+        }
+        Err(msg) => {
+            *status_message = Some(msg.to_string());
+        }
+    }
+}
+
+fn workspace_swap_panes(session_mgr: &mut SessionManager, status_message: &mut Option<String>) {
+    match session_mgr.swap_split_panes() {
+        Ok(()) => {
+            *status_message = Some("已互换分屏窗格".to_string());
+        }
+        Err(msg) => {
+            *status_message = Some(msg.to_string());
+        }
+    }
+}
+
+fn workspace_resize_sidebar(
+    list_state: &mut ListUiState,
+    delta: i16,
+    status_message: &mut Option<String>,
+) {
+    let next = (i16::try_from(list_state.sidebar_width_pct).unwrap_or(34) + delta).clamp(20, 55);
+    list_state.sidebar_width_pct = next as u16;
+    *status_message = Some(format!("左侧会话树宽度: {}%", list_state.sidebar_width_pct));
+}
+
+fn workspace_toggle_compose(session_mgr: &mut SessionManager, status_message: &mut Option<String>) {
+    if !session_mgr.has_tabs() {
+        *status_message = Some("请先打开至少一个会话标签页".to_string());
+    } else if session_mgr.focus == WorkspaceFocus::ComposeBar {
+        session_mgr.focus = if session_mgr.is_showing_terminal() {
+            WorkspaceFocus::Terminal
+        } else {
+            WorkspaceFocus::Sidebar
+        };
+    } else {
+        session_mgr.focus = WorkspaceFocus::ComposeBar;
+    }
+}
+
+fn workspace_toggle_mouse(list_state: &mut ListUiState, status_message: &mut Option<String>) {
+    list_state.mouse_enabled = !list_state.mouse_enabled;
+    *status_message = Some(if list_state.mouse_enabled {
+        "已开启终端鼠标支持（滚轮/点击/拖选复制）".to_string()
+    } else {
+        "已暂停终端鼠标捕获（方便使用终端原生划词复制，按 Alt+M 恢复）".to_string()
+    });
+}
+
+/// Handle key navigation, filtering, and action selection inside the Command Palette modal.
+pub fn handle_command_palette_key(
+    key: KeyEvent,
+    state: &mut CommandPaletteState,
+    view: &mut AppView,
+) -> Option<PaletteAction> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let filtered = state.filtered_indices();
+    let move_up = key.code == KeyCode::Up || (ctrl && matches!(key.code, KeyCode::Char('p' | 'P')));
+    let move_down =
+        key.code == KeyCode::Down || (ctrl && matches!(key.code, KeyCode::Char('n' | 'N')));
+
+    if key.code == KeyCode::Esc {
+        *view = AppView::List;
+        return None;
+    }
+    if move_up {
+        if !filtered.is_empty() {
+            state.cursor = if state.cursor == 0 {
+                filtered.len() - 1
+            } else {
+                state.cursor - 1
+            };
+        }
+        return None;
+    }
+    if move_down {
+        if !filtered.is_empty() {
+            state.cursor = (state.cursor + 1) % filtered.len();
+        }
+        return None;
+    }
+    if key.code == KeyCode::Enter {
+        let selected = filtered
+            .get(state.cursor.min(filtered.len().saturating_sub(1)))
+            .copied()
+            .map(|idx| state.items[idx].action);
+        *view = AppView::List;
+        return selected;
+    }
+    if state.input.handle_edit_key(key) {
+        state.cursor = 0;
+    }
+    None
+}
+
 pub fn handle_workspace_global_key(
     key: KeyEvent,
     list_state: &mut ListUiState,
@@ -2216,49 +2491,17 @@ pub fn handle_workspace_global_key(
     let alt = key.modifiers.contains(KeyModifiers::ALT);
 
     if key.code == KeyCode::F(2) || (ctrl && matches!(key.code, KeyCode::Char('b' | 'B'))) {
-        if session_mgr.has_tabs() {
-            if session_mgr.focus == WorkspaceFocus::Sidebar {
-                session_mgr.show_inspector = false;
-                session_mgr.focus = WorkspaceFocus::Terminal;
-            } else {
-                list_state.sidebar_visible = true;
-                session_mgr.focus = WorkspaceFocus::Sidebar;
-            }
-        } else {
-            list_state.sidebar_visible = !list_state.sidebar_visible;
-            *status_message = Some(if list_state.sidebar_visible {
-                "已显示左侧会话树".to_string()
-            } else {
-                "已隐藏左侧会话树 (按 \\ 或 Ctrl+B 恢复)".to_string()
-            });
-        }
+        workspace_toggle_sidebar(list_state, session_mgr, status_message);
         return true;
     }
 
     if key.code == KeyCode::F(3) || (ctrl && key.code == KeyCode::Char('\\')) {
-        match session_mgr.cycle_split_mode() {
-            Ok(mode) => {
-                *status_message = Some(format!("视图布局: {}", mode.label()));
-            }
-            Err(msg) => {
-                *status_message = Some(msg.to_string());
-            }
-        }
+        workspace_toggle_split(session_mgr, status_message);
         return true;
     }
 
     if key.code == KeyCode::F(6) || (alt && matches!(key.code, KeyCode::Char('b' | 'B'))) {
-        if !session_mgr.has_tabs() {
-            *status_message = Some("请先打开至少一个会话标签页".to_string());
-        } else if session_mgr.focus == WorkspaceFocus::ComposeBar {
-            session_mgr.focus = if session_mgr.is_showing_terminal() {
-                WorkspaceFocus::Terminal
-            } else {
-                WorkspaceFocus::Sidebar
-            };
-        } else {
-            session_mgr.focus = WorkspaceFocus::ComposeBar;
-        }
+        workspace_toggle_compose(session_mgr, status_message);
         return true;
     }
 
@@ -2270,17 +2513,24 @@ pub fn handle_workspace_global_key(
     }
 
     if alt && matches!(key.code, KeyCode::Char('m' | 'M')) {
-        list_state.mouse_enabled = !list_state.mouse_enabled;
-        *status_message = Some(if list_state.mouse_enabled {
-            "已开启终端鼠标支持（滚轮/点击/拖选复制）".to_string()
-        } else {
-            "已暂停终端鼠标捕获（方便使用终端原生划词复制，按 Alt+M 恢复）".to_string()
-        });
+        workspace_toggle_mouse(list_state, status_message);
         return true;
     }
 
     if alt {
         match key.code {
+            KeyCode::Char('[') => {
+                workspace_resize_sidebar(list_state, -3, status_message);
+                return true;
+            }
+            KeyCode::Char(']') => {
+                workspace_resize_sidebar(list_state, 3, status_message);
+                return true;
+            }
+            KeyCode::Char('x' | 'X') => {
+                workspace_swap_panes(session_mgr, status_message);
+                return true;
+            }
             KeyCode::Left => {
                 if session_mgr.has_tabs() {
                     session_mgr.cycle_tab(false);
@@ -2357,12 +2607,181 @@ fn launch_ssh_from_established(
     Ok(())
 }
 
+/// Collect sorted, deduplicated candidate values for `FormField::Group`, `Jump`, and `Keypath`.
+pub fn collect_form_candidates(
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+    field: FormField,
+) -> Vec<String> {
+    let mut set: HashSet<String> = HashSet::new();
+    match field {
+        FormField::Group => {
+            for n in &cfg.nodes {
+                let g = n.group.trim();
+                if !g.is_empty() {
+                    set.insert(g.to_string());
+                }
+            }
+        }
+        FormField::Jump => {
+            for n in &cfg.nodes {
+                let name = n.name.trim();
+                if !name.is_empty() {
+                    set.insert(name.to_string());
+                }
+            }
+        }
+        FormField::Keypath => {
+            for n in &cfg.nodes {
+                let kp = n.keypath.trim();
+                if !kp.is_empty() {
+                    set.insert(kp.to_string());
+                }
+            }
+            let ssh_dir = home.join(".ssh");
+            if let Ok(entries) = fs::read_dir(ssh_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if fname.ends_with(".pub")
+                        || fname.starts_with("known_hosts")
+                        || fname.starts_with("config")
+                        || fname == "authorized_keys"
+                        || fname.starts_with('.')
+                    {
+                        continue;
+                    }
+                    set.insert(format!("~/.ssh/{fname}"));
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut out: Vec<String> = set.into_iter().collect();
+    out.sort();
+    out
+}
+
+/// Handle editing/navigation keys (streaming input, `Ctrl+T` password reveal, candidate cycling) on `NodeFormState`.
+pub fn handle_form_input_key(
+    key: KeyEvent,
+    form: &mut NodeFormState,
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+    if ctrl && matches!(key.code, KeyCode::Char('t' | 'T')) {
+        form.reveal_pass = !form.reveal_pass;
+        return true;
+    }
+
+    if form.editing {
+        match key.code {
+            KeyCode::Enter | KeyCode::Esc => {
+                form.editing = false;
+            }
+            KeyCode::Up | KeyCode::BackTab => {
+                form.editing = false;
+                form.focused = if form.focused == 0 {
+                    FormField::ALL.len() - 1
+                } else {
+                    form.focused - 1
+                };
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                form.editing = false;
+                form.focused = (form.focused + 1) % FormField::ALL.len();
+            }
+            _ => {
+                let idx = form.focused;
+                let mut cursor = form.cursor;
+                if edit_string_with_cursor(&mut form.values[idx], &mut cursor, key) {
+                    form.cursor = cursor;
+                }
+            }
+        }
+        return true;
+    }
+
+    match key.code {
+        KeyCode::Up | KeyCode::BackTab => {
+            form.focused = if form.focused == 0 {
+                FormField::ALL.len() - 1
+            } else {
+                form.focused - 1
+            };
+            true
+        }
+        KeyCode::Down | KeyCode::Tab => {
+            form.focused = (form.focused + 1) % FormField::ALL.len();
+            true
+        }
+        KeyCode::Left => {
+            if !form.cycle_active_choice(false) {
+                let candidates = collect_form_candidates(cfg, home, form.active_field());
+                form.cycle_field_candidate(&candidates, false);
+            }
+            true
+        }
+        KeyCode::Right => {
+            if !form.cycle_active_choice(true) {
+                let candidates = collect_form_candidates(cfg, home, form.active_field());
+                form.cycle_field_candidate(&candidates, true);
+            }
+            true
+        }
+        KeyCode::Char(' ') if form.active_field().is_choice() => {
+            form.cycle_active_choice(true);
+            true
+        }
+        KeyCode::Enter if form.active_field().is_choice() => {
+            form.cycle_active_choice(true);
+            true
+        }
+        KeyCode::Enter => {
+            form.begin_edit();
+            true
+        }
+        KeyCode::Char(c) if !ctrl && !alt && !form.active_field().is_choice() => {
+            form.begin_edit();
+            let idx = form.focused;
+            let mut cursor = form.cursor;
+            if edit_string_with_cursor(
+                &mut form.values[idx],
+                &mut cursor,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+            ) {
+                form.cursor = cursor;
+            }
+            true
+        }
+        KeyCode::Backspace if !form.active_field().is_choice() => {
+            form.begin_edit();
+            let idx = form.focused;
+            let mut cursor = form.cursor;
+            if edit_string_with_cursor(&mut form.values[idx], &mut cursor, key) {
+                form.cursor = cursor;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_form_key(
     key: KeyEvent,
     form_opt: &mut Option<NodeFormState>,
     view: &mut AppView,
     resolved: &ResolvedConfig,
+    home: &std::path::Path,
     raw_yaml: &mut String,
     cfg: &mut ConfigFile,
     probe_mgr: &mut ProbeManager,
@@ -2375,7 +2794,8 @@ fn handle_form_key(
         return;
     };
 
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('s' | 'S'))
+    {
         match form.to_node() {
             Ok(node) => {
                 let saved_id = form.edit_id.unwrap_or(cfg.nodes.len() + 1);
@@ -2433,54 +2853,9 @@ fn handle_form_key(
         return;
     }
 
-    if form.editing {
-        match key.code {
-            KeyCode::Enter | KeyCode::Esc => {
-                form.editing = false;
-            }
-            KeyCode::Tab => {
-                form.editing = false;
-                form.focused = (form.focused + 1) % FormField::ALL.len();
-            }
-            _ => {
-                let idx = form.focused;
-                let mut cursor = form.cursor;
-                if edit_string_with_cursor(&mut form.values[idx], &mut cursor, key) {
-                    form.cursor = cursor;
-                }
-            }
-        }
-        return;
-    }
-
-    match key.code {
-        KeyCode::Esc => {
-            *form_opt = None;
-            *view = AppView::List;
-        }
-        KeyCode::Up => {
-            form.focused = if form.focused == 0 {
-                FormField::ALL.len() - 1
-            } else {
-                form.focused - 1
-            };
-        }
-        KeyCode::Down | KeyCode::Tab => {
-            form.focused = (form.focused + 1) % FormField::ALL.len();
-        }
-        KeyCode::Left => {
-            form.cycle_active_choice(false);
-        }
-        KeyCode::Right | KeyCode::Char(' ') => {
-            form.cycle_active_choice(true);
-        }
-        KeyCode::Enter if form.active_field().is_choice() => {
-            form.cycle_active_choice(true);
-        }
-        KeyCode::Enter => {
-            form.begin_edit();
-        }
-        _ => {}
+    if !handle_form_input_key(key, form, cfg, home) && key.code == KeyCode::Esc {
+        *form_opt = None;
+        *view = AppView::List;
     }
 }
 
@@ -2772,11 +3147,13 @@ pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState 
         items,
         cursor: 0,
         adding: None,
+        filter: TextInput::default(),
+        searching: false,
         config_dir,
     }
 }
 
-/// Handle key navigation and actions inside the Snippets popup modal.
+/// Handle key navigation, filtering, and actions inside the Snippets popup modal.
 pub fn handle_snippets_key(
     key: KeyEvent,
     state: &mut SnippetsState,
@@ -2785,30 +3162,21 @@ pub fn handle_snippets_key(
     status_message: &mut Option<String>,
 ) {
     if let Some(ref mut draft) = state.adding {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => {
                 state.adding = None;
             }
-            KeyCode::Tab => {
+            KeyCode::Tab | KeyCode::BackTab => {
                 draft.editing_command = !draft.editing_command;
-            }
-            KeyCode::Backspace => {
-                if draft.editing_command {
-                    draft.command.pop();
-                } else {
-                    draft.title.pop();
-                }
             }
             KeyCode::Enter => {
                 if !draft.editing_command {
-                    if !draft.title.trim().is_empty() {
+                    if !draft.title.as_str().trim().is_empty() {
                         draft.editing_command = true;
                     }
                 } else {
-                    let title = draft.title.trim().to_string();
-                    let command = draft.command.trim().to_string();
+                    let title = draft.title.as_str().trim().to_string();
+                    let command = draft.command.as_str().trim().to_string();
                     if title.is_empty() || command.is_empty() {
                         *status_message = Some("片段名称和命令不能为空".to_string());
                     } else {
@@ -2821,6 +3189,8 @@ pub fn handle_snippets_key(
                             },
                         );
                         state.cursor = 0;
+                        state.filter.clear();
+                        state.searching = false;
                         state.adding = None;
                         match save_custom_snippets(state) {
                             Ok(()) => {
@@ -2833,22 +3203,68 @@ pub fn handle_snippets_key(
                     }
                 }
             }
-            KeyCode::Char(c) if !ctrl && !alt => {
+            _ => {
                 if draft.editing_command {
-                    draft.command.push(c);
+                    draft.command.handle_edit_key(key);
                 } else {
-                    draft.title.push(c);
+                    draft.title.handle_edit_key(key);
                 }
             }
-            _ => {}
         }
         return;
     }
 
-    let len = state.items.len();
+    if state.searching {
+        let filtered_len = state.filtered_indices().len();
+        match key.code {
+            KeyCode::Esc => {
+                if !state.filter.is_empty() {
+                    state.filter.clear();
+                    state.cursor = 0;
+                } else {
+                    state.searching = false;
+                }
+            }
+            KeyCode::Enter => {
+                state.searching = false;
+            }
+            KeyCode::Up if filtered_len > 0 => {
+                state.cursor = if state.cursor == 0 {
+                    filtered_len - 1
+                } else {
+                    state.cursor - 1
+                };
+            }
+            KeyCode::Down if filtered_len > 0 => {
+                state.cursor = (state.cursor + 1) % filtered_len;
+            }
+            _ => {
+                if state.filter.handle_edit_key(key) {
+                    state.cursor = 0;
+                }
+            }
+        }
+        return;
+    }
+
+    let filtered = state.filtered_indices();
+    let len = filtered.len();
+    let real_idx = (!filtered.is_empty()).then(|| filtered[state.cursor.min(len - 1)]);
+
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+        KeyCode::Esc => {
+            if !state.filter.is_empty() {
+                state.filter.clear();
+                state.cursor = 0;
+            } else {
+                *view = AppView::List;
+            }
+        }
+        KeyCode::Char('q' | 'Q') => {
             *view = AppView::List;
+        }
+        KeyCode::Char('/') => {
+            state.searching = true;
         }
         KeyCode::Up | KeyCode::Char('k') if len > 0 => {
             state.cursor = if state.cursor == 0 {
@@ -2864,29 +3280,32 @@ pub fn handle_snippets_key(
             state.adding = Some(SnippetAddDraft::default());
         }
         KeyCode::Char('d' | 'D') => {
-            if let Some(snip) = state.items.get(state.cursor) {
-                if snip.builtin {
-                    *status_message = Some("内置默认片段不可删除".to_string());
-                } else {
-                    let removed = state.items.remove(state.cursor);
-                    if !state.items.is_empty() {
-                        state.cursor = state.cursor.min(state.items.len() - 1);
+            if let Some(idx) = real_idx {
+                if let Some(snip) = state.items.get(idx) {
+                    if snip.builtin {
+                        *status_message = Some("内置默认片段不可删除".to_string());
                     } else {
-                        state.cursor = 0;
-                    }
-                    match save_custom_snippets(state) {
-                        Ok(()) => {
-                            *status_message = Some(format!("已删除片段: {}", removed.title));
+                        let removed = state.items.remove(idx);
+                        let new_len = state.filtered_indices().len();
+                        if new_len > 0 {
+                            state.cursor = state.cursor.min(new_len - 1);
+                        } else {
+                            state.cursor = 0;
                         }
-                        Err(e) => {
-                            *status_message = Some(format!("删除同步失败: {e}"));
+                        match save_custom_snippets(state) {
+                            Ok(()) => {
+                                *status_message = Some(format!("已删除片段: {}", removed.title));
+                            }
+                            Err(e) => {
+                                *status_message = Some(format!("删除同步失败: {e}"));
+                            }
                         }
                     }
                 }
             }
         }
         KeyCode::Enter => {
-            if let Some(snip) = state.items.get(state.cursor) {
+            if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 if session_mgr.has_tabs() {
                     let payload = format!("{}\n", snip.command);
                     session_mgr.send_bytes_to_focused(payload.as_bytes());
@@ -2900,7 +3319,7 @@ pub fn handle_snippets_key(
             *view = AppView::List;
         }
         KeyCode::Char('b' | 'B') => {
-            if let Some(snip) = state.items.get(state.cursor) {
+            if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 let sent = session_mgr.broadcast_command(&snip.command);
                 *status_message = Some(format!(
                     "已广播片段 '{}' 到 {} 个活跃会话",
@@ -2910,7 +3329,7 @@ pub fn handle_snippets_key(
             *view = AppView::List;
         }
         KeyCode::Tab | KeyCode::Char('e' | 'E') => {
-            if let Some(snip) = state.items.get(state.cursor) {
+            if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 session_mgr.compose_input = TextInput::new(&snip.command);
                 session_mgr.focus = WorkspaceFocus::ComposeBar;
                 *status_message = Some(format!("已填入广播栏: {}", snip.title));

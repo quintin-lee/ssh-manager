@@ -97,13 +97,16 @@ Options:
   --get <rem> <local>   Download remote file from host over SSH
 
 Interactive keys:
-  ↑↓ / jk / Home End    Navigate     Enter / o / 1-9 Tab / Native PTY / Quick
-  / or Ctrl+F           Search       Tab / [ ]       Switch group filter
-  ← → / Space           Fold group   \\ / F2 / Ctrl+B Focus Sidebar ↔ Terminal
-  Alt+1-9 / Alt+←→      Switch Tab   F3 / Alt+P      Split pane / Switch pane
-  F6 / Alt+B            Broadcast    Ctrl+W / Alt+0  Close Tab / Toggle details
-  ESC / Ctrl+C          Exit delete / Clear filter
-  a Add    e Edit       c Clone      d Delete        u Undo
+  ↑↓ / jk / Home End    Navigate     Enter / Shift+↵ Focus or New Tab
+  o / F4 / 1-9          PTY / Quick  / or Ctrl+F     Search (#tag / @group)
+  Ctrl+P / Alt+K        Command Palette
+  Tab / [ ]             Cycle group  ← → / Space     Fold / Expand group
+  \\ / F2 / Ctrl+B       Sidebar ↔ Terminal   Alt+[ ] Resize sidebar width
+  Alt+1-9 / Alt+←→      Switch Tab   F3 / Alt+P / X  Split / Switch / Swap pane
+  F6 / Alt+B            Broadcast    F9 / Alt+S      Snippets (/ search, a add)
+  F7 Alt+/ / F8 Alt+V   Term Search / Copy Mode      Alt+M Toggle mouse capture
+  Ctrl+W / Alt+0        Close Tab / Details          ESC / Ctrl+C Clear/Cancel
+  a Add    e Edit       c Clone      d Delete        u Undo (Form: Ctrl+T pass)
   p Preview  s Sort     F5 Refresh   r Recent        t Theme
   x Export   i Import   h Help       q Quit
 
