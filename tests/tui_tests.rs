@@ -3885,8 +3885,11 @@ fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
 #[test]
 fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
     let tmp = TempDir::new().unwrap();
-    let alpha = tmp.path().join("alpha");
-    let beta = tmp.path().join("beta");
+    // macOS 上 /var 是指向 /private/var 的符号链接，navigate_local / resolve_local_goto_path
+    // 会对本地路径 canonicalize，因此断言必须使用规范化后的根目录
+    let root = tmp.path().canonicalize().unwrap();
+    let alpha = root.join("alpha");
+    let beta = root.join("beta");
     let nested = alpha.join("nested");
     fs::create_dir_all(&nested).unwrap();
     fs::create_dir_all(&beta).unwrap();
@@ -3894,21 +3897,21 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
 
     // 1. Path resolvers: ~, ~/..., -, .., relative, error on missing prev / empty
     assert_eq!(
-        resolve_local_goto_path("~", &alpha, None, tmp.path()).unwrap(),
-        tmp.path()
+        resolve_local_goto_path("~", &alpha, None, &root).unwrap(),
+        root.as_path()
     );
     assert_eq!(
-        resolve_local_goto_path("~/alpha/nested", &beta, None, tmp.path()).unwrap(),
+        resolve_local_goto_path("~/alpha/nested", &beta, None, &root).unwrap(),
         nested
     );
     assert_eq!(
-        resolve_local_goto_path("-", &nested, Some(&beta), tmp.path()).unwrap(),
+        resolve_local_goto_path("-", &nested, Some(&beta), &root).unwrap(),
         beta
     );
-    assert!(resolve_local_goto_path("-", &alpha, None, tmp.path()).is_err());
-    assert!(resolve_local_goto_path("   ", &alpha, None, tmp.path()).is_err());
+    assert!(resolve_local_goto_path("-", &alpha, None, &root).is_err());
+    assert!(resolve_local_goto_path("   ", &alpha, None, &root).is_err());
     assert_eq!(
-        resolve_local_goto_path("../beta", &alpha, None, tmp.path()).unwrap(),
+        resolve_local_goto_path("../beta", &alpha, None, &root).unwrap(),
         beta
     );
 
@@ -3932,7 +3935,7 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
 
     // 2. Local pane keyboard navigation: l/Enter, h/Backspace with parent cursor restore, -, ~
     let node = mk_node("sftp-nav", "Prod", "10.0.0.9", "", None);
-    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
+    let mut sftp = SftpModalState::new_offline(&node, root.clone(), false);
     sftp.connecting = false;
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
@@ -3957,7 +3960,7 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
         &mut status,
     );
     assert_eq!(sftp.local_dir, beta);
-    assert_eq!(sftp.local_prev_dir.as_deref(), Some(tmp.path()));
+    assert_eq!(sftp.local_prev_dir.as_deref(), Some(root.as_path()));
 
     // Parent via 'h' restores cursor onto "beta" (index 1)
     handle_sftp_key(
@@ -3966,7 +3969,7 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
         &mut view,
         &mut status,
     );
-    assert_eq!(sftp.local_dir, tmp.path());
+    assert_eq!(sftp.local_dir, root);
     assert_eq!(
         sftp.visible_entries(SftpPane::Local)[sftp.local_cursor].name,
         "beta"
@@ -3993,7 +3996,7 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
         Some(&SftpPromptMode::GotoPath)
     );
     // Test Tab completion helper on current parent prefix
-    sftp.navigate_local(tmp.path().to_path_buf(), None);
+    sftp.navigate_local(root.clone(), None);
     let completed = complete_goto_path(SftpPane::Local, "al", &sftp).unwrap();
     assert_eq!(completed, "alpha/");
 
