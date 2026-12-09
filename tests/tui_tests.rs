@@ -25,8 +25,9 @@ use ssh_manager::tui::session::{
     TunnelReq, WorkspaceFocus,
 };
 use ssh_manager::tui::sftp::{
-    format_eta_secs, handle_sftp_key, SftpModalState, SftpPane, SftpPromptMode, SftpWorkerCmd,
-    SftpWorkerEvent, TransferJobStatus,
+    complete_goto_path, format_eta_secs, handle_sftp_key, handle_sftp_mouse,
+    resolve_local_goto_path, resolve_remote_goto_path, FileItem, SftpModalState, SftpPane,
+    SftpPromptMode, SftpWorkerCmd, SftpWorkerEvent, TransferJobStatus,
 };
 use ssh_manager::tui::terminal::{
     encode_key_event, encode_osc52_copy, format_terminal_paste, MouseTrackingMode, TermScreen,
@@ -3879,4 +3880,267 @@ fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
     assert_eq!(pending.remote_path, "/etc/app/nginx.conf");
     assert_eq!(pending.local_temp_path, tmp_edit);
     assert!(sftp.take_pending_edit().is_none());
+}
+
+#[test]
+fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
+    let tmp = TempDir::new().unwrap();
+    let alpha = tmp.path().join("alpha");
+    let beta = tmp.path().join("beta");
+    let nested = alpha.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(&beta).unwrap();
+    fs::write(alpha.join("a.txt"), b"a").unwrap();
+
+    // 1. Path resolvers: ~, ~/..., -, .., relative, error on missing prev / empty
+    assert_eq!(
+        resolve_local_goto_path("~", &alpha, None, tmp.path()).unwrap(),
+        tmp.path()
+    );
+    assert_eq!(
+        resolve_local_goto_path("~/alpha/nested", &beta, None, tmp.path()).unwrap(),
+        nested
+    );
+    assert_eq!(
+        resolve_local_goto_path("-", &nested, Some(&beta), tmp.path()).unwrap(),
+        beta
+    );
+    assert!(resolve_local_goto_path("-", &alpha, None, tmp.path()).is_err());
+    assert!(resolve_local_goto_path("   ", &alpha, None, tmp.path()).is_err());
+    assert_eq!(
+        resolve_local_goto_path("../beta", &alpha, None, tmp.path()).unwrap(),
+        beta
+    );
+
+    assert_eq!(
+        resolve_remote_goto_path("~", "/var/log", None, "/home/ops").unwrap(),
+        "/home/ops"
+    );
+    assert_eq!(
+        resolve_remote_goto_path("~/apps", "/etc", None, "/home/ops").unwrap(),
+        "/home/ops/apps"
+    );
+    assert_eq!(
+        resolve_remote_goto_path("-", "/etc", Some("/var/log"), "/home/ops").unwrap(),
+        "/var/log"
+    );
+    assert_eq!(
+        resolve_remote_goto_path("../nginx", "/etc/ssh", None, "/home/ops").unwrap(),
+        "/etc/nginx"
+    );
+    assert!(resolve_remote_goto_path("-", "/etc", None, "/home/ops").is_err());
+
+    // 2. Local pane keyboard navigation: l/Enter, h/Backspace with parent cursor restore, -, ~
+    let node = mk_node("sftp-nav", "Prod", "10.0.0.9", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
+    sftp.connecting = false;
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    sftp.cmd_tx = Some(cmd_tx);
+    sftp.event_rx = Some(ev_rx);
+
+    let mut view = AppView::Sftp;
+    let mut status = None;
+
+    // Select "beta" (index 1, after "alpha") and enter via 'l'
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.local_cursor, 1);
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.local_dir, beta);
+    assert_eq!(sftp.local_prev_dir.as_deref(), Some(tmp.path()));
+
+    // Parent via 'h' restores cursor onto "beta" (index 1)
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.local_dir, tmp.path());
+    assert_eq!(
+        sftp.visible_entries(SftpPane::Local)[sftp.local_cursor].name,
+        "beta"
+    );
+
+    // '-' toggles back to "beta"
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('-'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.local_dir, beta);
+
+    // 3. GotoPath modal: Tab completion, Up/Down history, Enter jump
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(
+        sftp.prompt.as_ref().map(|p| &p.mode),
+        Some(&SftpPromptMode::GotoPath)
+    );
+    // Test Tab completion helper on current parent prefix
+    sftp.navigate_local(tmp.path().to_path_buf(), None);
+    let completed = complete_goto_path(SftpPane::Local, "al", &sftp).unwrap();
+    assert_eq!(completed, "alpha/");
+
+    // Press Up in GotoPath to pick previous MRU history entry
+    if let Some(ref mut p) = sftp.prompt {
+        p.input.clear();
+    }
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    let picked = sftp.prompt.as_ref().unwrap().input.value.clone();
+    assert!(!picked.is_empty());
+
+    // Type "alpha/nested" and confirm with Enter
+    if let Some(ref mut p) = sftp.prompt {
+        p.input.set("alpha/nested");
+    }
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(sftp.prompt.is_none());
+    assert_eq!(sftp.local_dir, nested);
+
+    // 4. Remote pane navigation: symlink dir enter + Backspace focus restoration + '-'
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.focus, SftpPane::Remote);
+    ev_tx
+        .send(SftpWorkerEvent::Connected {
+            cwd: "/home/ops".to_string(),
+            entries: vec![
+                FileItem {
+                    name: "etc-link".to_string(),
+                    is_dir: false,
+                    is_symlink: true,
+                    size: 0,
+                    permissions: 0o777,
+                },
+                FileItem {
+                    name: "work".to_string(),
+                    is_dir: true,
+                    is_symlink: false,
+                    size: 4096,
+                    permissions: 0o755,
+                },
+            ],
+            reused_tab: false,
+        })
+        .unwrap();
+    sftp.poll_events(&mut status);
+
+    // Move to "work" and enter via 'l'
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        SftpWorkerCmd::ListRemote(ref p) if p == "/home/ops/work"
+    ));
+
+    // Simulate worker returning RemoteDir for "/home/ops/work"
+    ev_tx
+        .send(SftpWorkerEvent::RemoteDir {
+            cwd: "/home/ops/work".to_string(),
+            entries: vec![],
+        })
+        .unwrap();
+    sftp.poll_events(&mut status);
+    assert_eq!(sftp.remote_prev_dir.as_deref(), Some("/home/ops"));
+
+    // Backspace goes up and sets pending_remote_focus = "work"
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        SftpWorkerCmd::ListRemote(ref p) if p == "/home/ops"
+    ));
+    ev_tx
+        .send(SftpWorkerEvent::RemoteDir {
+            cwd: "/home/ops".to_string(),
+            entries: vec![
+                FileItem {
+                    name: "etc-link".to_string(),
+                    is_dir: false,
+                    is_symlink: true,
+                    size: 0,
+                    permissions: 0o777,
+                },
+                FileItem {
+                    name: "work".to_string(),
+                    is_dir: true,
+                    is_symlink: false,
+                    size: 4096,
+                    permissions: 0o755,
+                },
+            ],
+        })
+        .unwrap();
+    sftp.poll_events(&mut status);
+    assert_eq!(sftp.remote_cursor, 1);
+
+    // 5. Mouse navigation on Local pane: double-click first row ("alpha") then click "[.. 上级]"
+    sftp.navigate_local(tmp.path().to_path_buf(), None);
+    let area = Rect::new(0, 0, 120, 30);
+    // popup centered in 120x30 (92%, 90% -> 110x27 at x=5, y=1); local pane starts at x=8, y=3
+    // nav toolbar row is y=4; first list item row is y=5
+    let row0_click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 12,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    handle_sftp_mouse(row0_click, area, &mut sftp);
+    handle_sftp_mouse(row0_click, area, &mut sftp);
+    assert_eq!(sftp.focus, SftpPane::Local);
+    assert_eq!(sftp.local_dir, alpha);
+
+    // Click "[.. 上级]" at x=10, y=4 to return to tmp.path()
+    let parent_btn_click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 11,
+        row: 4,
+        modifiers: KeyModifiers::NONE,
+    };
+    handle_sftp_mouse(parent_btn_click, area, &mut sftp);
+    assert_eq!(sftp.local_dir, tmp.path());
 }

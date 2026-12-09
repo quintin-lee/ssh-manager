@@ -43,8 +43,8 @@ use crate::tui::session::{
     SplitPane, TabStatus, TunnelReq, TunnelReqTx, WorkspaceFocus,
 };
 use crate::tui::sftp::{
-    handle_sftp_key, spawn_sftp_worker_connect, spawn_sftp_worker_from_tab, PendingRemoteEdit,
-    SftpModalState, SftpWorkerCmd,
+    handle_sftp_key, handle_sftp_mouse, spawn_sftp_worker_connect, spawn_sftp_worker_from_tab,
+    PendingRemoteEdit, SftpModalState, SftpWorkerCmd,
 };
 use crate::tui::terminal::{
     encode_key_event, encode_osc52_copy, format_terminal_paste, TermPos, TermScreen,
@@ -1131,7 +1131,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         }
         let ev = event::read()?;
         if let Event::Mouse(mouse) = ev {
-            if view == AppView::List && active_auth.is_none() && list_state.connecting.is_none() {
+            if view == AppView::Sftp && active_auth.is_none() && list_state.connecting.is_none() {
+                if let Some(sftp) = sftp_state.as_mut() {
+                    handle_sftp_mouse(mouse, term_area, sftp);
+                }
+            } else if view == AppView::List
+                && active_auth.is_none()
+                && list_state.connecting.is_none()
+            {
                 let layout = compute_workspace_layout(
                     term_area,
                     list_state.sidebar_visible,

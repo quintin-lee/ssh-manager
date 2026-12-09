@@ -1800,6 +1800,15 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
             path: "script.sh".to_string(),
         }
     );
+    assert_eq!(parse_sftp_command("lcd").unwrap(), SftpShellCmd::LCd(None));
+    assert_eq!(
+        parse_sftp_command("lcd -").unwrap(),
+        SftpShellCmd::LCd(Some(PathBuf::from("-")))
+    );
+    assert_eq!(
+        parse_sftp_command("cd -").unwrap(),
+        SftpShellCmd::Cd(Some("-".to_string()))
+    );
     assert!(parse_sftp_command("put \"unclosed").is_err());
     assert!(parse_sftp_command("unknown_cmd").is_err());
 
@@ -1834,12 +1843,10 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
     .await
     .unwrap();
 
-    let mut state = SftpShellState {
-        remote_cwd: "/".to_string(),
-        remote_home: "/".to_string(),
-        local_cwd: local_dir.clone(),
-    };
+    let mut state = SftpShellState::new("/".to_string(), local_dir.clone());
     fs::write(local_dir.join("note.txt"), b"from-sftp-shell").unwrap();
+    let local_sub = local_dir.join("sub");
+    fs::create_dir_all(&local_sub).unwrap();
 
     for line in [
         "mkdir proj",
@@ -1851,6 +1858,8 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
         "get moved.txt fetched.txt",
         "rm moved.txt",
         "cd ..",
+        "cd -",
+        "cd -",
         "rmdir proj",
     ] {
         let cmd = parse_sftp_command(line).unwrap();
@@ -1858,6 +1867,22 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
             .await
             .unwrap());
     }
+    assert_eq!(state.remote_cwd, "/");
+    assert_eq!(state.remote_prev.as_deref(), Some("/proj"));
+
+    // Test lcd sub / lcd - / lcd (home) / lcd - roundtrip
+    for (line, expected_dir) in [("lcd sub", local_sub.clone()), ("lcd -", local_dir.clone())] {
+        let cmd = parse_sftp_command(line).unwrap();
+        assert!(execute_sftp_shell_cmd(&client, &mut state, cmd)
+            .await
+            .unwrap());
+        assert_eq!(state.local_cwd, expected_dir);
+    }
+    let bare_lcd = parse_sftp_command("lcd").unwrap();
+    assert!(execute_sftp_shell_cmd(&client, &mut state, bare_lcd)
+        .await
+        .unwrap());
+    assert_eq!(state.local_prev.as_deref(), Some(local_dir.as_path()));
     assert_eq!(
         fs::read(local_dir.join("fetched.txt")).unwrap(),
         b"from-sftp-shell"

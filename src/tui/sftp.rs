@@ -1,4 +1,5 @@
 use crate::config::model::{ConfigFile, Node};
+use crate::config::secret::expand_tilde;
 use crate::error::AppError;
 use crate::ssh::sftp::{
     format_byte_size, format_permissions, remote_join, remote_parent, sanitize_relative_component,
@@ -13,11 +14,13 @@ use crate::tui::render::{
 use crate::tui::session::SftpReqTx;
 use crate::tui::theme::ThemePalette;
 use crate::tui::{AuthPromptRequest, TuiPrompter};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, Gauge, List, ListItem, Padding, Paragraph,
+};
 use ratatui::Frame;
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
@@ -27,6 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+use unicode_width::UnicodeWidthStr;
 
 const MAX_EDIT_FILE_BYTES: u64 = 5 * 1024 * 1024;
 static EDIT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -126,6 +130,18 @@ pub struct SftpPromptState {
     pub pane: SftpPane,
     pub mode: SftpPromptMode,
     pub input: TextInput,
+    pub history_idx: Option<usize>,
+}
+
+impl SftpPromptState {
+    pub fn new(pane: SftpPane, mode: SftpPromptMode, input: TextInput) -> Self {
+        Self {
+            pane,
+            mode,
+            input,
+            history_idx: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,13 +261,21 @@ pub struct SftpModalState {
     pub connecting: bool,
     pub focus: SftpPane,
     pub local_dir: PathBuf,
+    pub local_prev_dir: Option<PathBuf>,
+    pub local_dir_history: Vec<String>,
     pub local_entries: Vec<FileItem>,
     pub local_cursor: usize,
     pub local_selected: HashSet<String>,
     pub remote_cwd: String,
+    pub remote_home: String,
+    pub remote_prev_dir: Option<String>,
+    pub remote_dir_history: Vec<String>,
     pub remote_entries: Vec<FileItem>,
     pub remote_cursor: usize,
     pub remote_selected: HashSet<String>,
+    pub pending_local_focus: Option<String>,
+    pub pending_remote_focus: Option<String>,
+    pub last_mouse_click: Option<(SftpPane, usize, Instant)>,
     pub show_hidden: bool,
     pub filter: TextInput,
     pub searching: bool,
@@ -271,6 +295,8 @@ impl SftpModalState {
     /// Build an initial SFTP state with loaded local entries (used by both runtime and unit tests).
     pub fn new_offline(node: &Node, local_dir: PathBuf, reused_tab: bool) -> Self {
         let local_entries = read_local_dir(&local_dir).unwrap_or_default();
+        let mut local_hist = Vec::new();
+        record_dir_history(&mut local_hist, local_dir.display().to_string());
         Self {
             node_name: node.name.clone(),
             node_addr: format!("{}:{}", node.host, node.port),
@@ -278,13 +304,21 @@ impl SftpModalState {
             connecting: true,
             focus: SftpPane::Local,
             local_dir,
+            local_prev_dir: None,
+            local_dir_history: local_hist,
             local_entries,
             local_cursor: 0,
             local_selected: HashSet::new(),
             remote_cwd: "/".to_string(),
+            remote_home: "/".to_string(),
+            remote_prev_dir: None,
+            remote_dir_history: Vec::new(),
             remote_entries: Vec::new(),
             remote_cursor: 0,
             remote_selected: HashSet::new(),
+            pending_local_focus: None,
+            pending_remote_focus: None,
+            last_mouse_click: None,
             show_hidden: false,
             filter: TextInput::default(),
             searching: false,
@@ -326,6 +360,35 @@ impl SftpModalState {
 
     pub fn take_pending_edit(&mut self) -> Option<PendingRemoteEdit> {
         self.pending_edit.take()
+    }
+
+    /// Switch the local pane directory, recording previous dir/history and optional cursor focus.
+    pub fn navigate_local(&mut self, target: PathBuf, focus_child: Option<String>) {
+        let canonical = target.canonicalize().unwrap_or(target);
+        if canonical != self.local_dir {
+            self.local_prev_dir = Some(self.local_dir.clone());
+            self.local_dir = canonical.clone();
+            record_dir_history(&mut self.local_dir_history, canonical.display().to_string());
+        }
+        self.local_selected.clear();
+        self.local_cursor = 0;
+        self.pending_local_focus = focus_child;
+        self.reload_local();
+        if let Some(child) = self.pending_local_focus.take() {
+            if let Some(idx) = self
+                .visible_entries(SftpPane::Local)
+                .iter()
+                .position(|e| e.name == child)
+            {
+                self.local_cursor = idx;
+            }
+        }
+    }
+
+    /// Request remote directory listing and preserve `focus_child` for cursor restoration.
+    pub fn navigate_remote(&mut self, target: String, focus_child: Option<String>) {
+        self.pending_remote_focus = focus_child;
+        self.send_cmd(SftpWorkerCmd::ListRemote(target));
     }
 
     pub fn allocate_job(
@@ -439,7 +502,9 @@ impl SftpModalState {
                 } => {
                     self.connecting = false;
                     self.reused_tab = reused_tab;
-                    self.remote_cwd = cwd;
+                    self.remote_cwd = cwd.clone();
+                    self.remote_home = cwd.clone();
+                    record_dir_history(&mut self.remote_dir_history, cwd);
                     self.remote_entries = entries;
                     self.remote_cursor = 0;
                     self.remote_selected.clear();
@@ -450,9 +515,23 @@ impl SftpModalState {
                     });
                 }
                 SftpWorkerEvent::RemoteDir { cwd, entries } => {
-                    self.remote_cwd = cwd;
+                    if cwd != self.remote_cwd {
+                        self.remote_prev_dir = Some(self.remote_cwd.clone());
+                        self.remote_cwd = cwd.clone();
+                        record_dir_history(&mut self.remote_dir_history, cwd);
+                    }
                     self.remote_entries = entries;
                     self.remote_selected.clear();
+                    if let Some(child) = self.pending_remote_focus.take() {
+                        if let Some(pos) = self
+                            .visible_entries(SftpPane::Remote)
+                            .iter()
+                            .position(|e| e.name == child)
+                        {
+                            self.remote_cursor = pos;
+                            continue;
+                        }
+                    }
                     let len = self.visible_entries(SftpPane::Remote).len();
                     self.remote_cursor = if len == 0 {
                         0
@@ -749,6 +828,12 @@ async fn run_sftp_worker_loop(
             SftpWorkerCmd::Close => break,
             SftpWorkerCmd::ListRemote(path) => {
                 let resolved = client.canonicalize(&path).await.unwrap_or(path);
+                if !client.is_dir(&resolved).await {
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(format!(
+                        "远程目录不存在或不是目录: {resolved}"
+                    )));
+                    continue;
+                }
                 match client.list_dir(&resolved).await {
                     Ok(list) => {
                         let _ = ev_tx.send(SftpWorkerEvent::RemoteDir {
@@ -1196,6 +1281,53 @@ pub fn handle_sftp_key(
                 execute_sftp_prompt(state, prompt, status_message);
                 return;
             }
+            KeyCode::Up if matches!(prompt.mode, SftpPromptMode::GotoPath) => {
+                let hist = match prompt.pane {
+                    SftpPane::Local => &state.local_dir_history,
+                    SftpPane::Remote => &state.remote_dir_history,
+                };
+                if !hist.is_empty() {
+                    let next = match prompt.history_idx {
+                        None => 0,
+                        Some(i) => (i + 1).min(hist.len() - 1),
+                    };
+                    prompt.history_idx = Some(next);
+                    prompt.input.set(&hist[next]);
+                }
+                state.prompt = Some(prompt);
+                return;
+            }
+            KeyCode::Down if matches!(prompt.mode, SftpPromptMode::GotoPath) => {
+                let hist = match prompt.pane {
+                    SftpPane::Local => &state.local_dir_history,
+                    SftpPane::Remote => &state.remote_dir_history,
+                };
+                if let Some(i) = prompt.history_idx {
+                    if i > 0 {
+                        let prev = i - 1;
+                        prompt.history_idx = Some(prev);
+                        prompt.input.set(&hist[prev]);
+                    } else {
+                        prompt.history_idx = None;
+                        let cur = match prompt.pane {
+                            SftpPane::Local => state.local_dir.display().to_string(),
+                            SftpPane::Remote => state.remote_cwd.clone(),
+                        };
+                        prompt.input.set(cur);
+                    }
+                }
+                state.prompt = Some(prompt);
+                return;
+            }
+            KeyCode::Tab if matches!(prompt.mode, SftpPromptMode::GotoPath) => {
+                if let Some(completed) =
+                    complete_goto_path(prompt.pane, prompt.input.as_str(), state)
+                {
+                    prompt.input.set(completed);
+                }
+                state.prompt = Some(prompt);
+                return;
+            }
             _ => {
                 if let SftpPromptMode::ConfirmDelete { .. } = prompt.mode {
                     if matches!(key.code, KeyCode::Char('y' | 'Y')) {
@@ -1207,8 +1339,8 @@ pub fn handle_sftp_key(
                         state.status_line = Some("已取消删除".to_string());
                         return;
                     }
-                } else {
-                    prompt.input.handle_edit_key(key);
+                } else if prompt.input.handle_edit_key(key) {
+                    prompt.history_idx = None;
                 }
                 state.prompt = Some(prompt);
                 return;
@@ -1333,39 +1465,20 @@ pub fn handle_sftp_key(
                 }
             }
         }
-        KeyCode::Enter => {
+        KeyCode::Enter | KeyCode::Char('l') => {
             if let Some(item) = current_item {
-                if item.is_dir {
-                    match focus {
-                        SftpPane::Local => {
-                            let next = state.local_dir.join(&item.name);
-                            state.local_dir = next;
-                            state.local_selected.clear();
-                            state.local_cursor = 0;
-                            state.reload_local();
-                        }
-                        SftpPane::Remote => {
-                            let next = remote_join(&state.remote_cwd, &item.name);
-                            state.send_cmd(SftpWorkerCmd::ListRemote(next));
-                        }
-                    }
-                }
+                enter_sftp_item(state, focus, &item);
             }
         }
-        KeyCode::Backspace => match focus {
-            SftpPane::Local => {
-                if let Some(parent) = state.local_dir.parent().map(Path::to_path_buf) {
-                    state.local_dir = parent;
-                    state.local_selected.clear();
-                    state.local_cursor = 0;
-                    state.reload_local();
-                }
-            }
-            SftpPane::Remote => {
-                let parent = remote_parent(&state.remote_cwd);
-                state.send_cmd(SftpWorkerCmd::ListRemote(parent));
-            }
-        },
+        KeyCode::Backspace | KeyCode::Char('h') => {
+            navigate_parent_dir(state, focus);
+        }
+        KeyCode::Char('~') => {
+            navigate_home_dir(state, focus);
+        }
+        KeyCode::Char('-') => {
+            navigate_prev_dir(state, focus);
+        }
         KeyCode::Char('R') => {
             trigger_pane_transfer(state, true, status_message);
         }
@@ -1394,21 +1507,21 @@ pub fn handle_sftp_key(
             trigger_pane_transfer(state, false, status_message);
         }
         KeyCode::Char('n' | 'N') => {
-            state.prompt = Some(SftpPromptState {
-                pane: focus,
-                mode: SftpPromptMode::Mkdir,
-                input: TextInput::default(),
-            });
+            state.prompt = Some(SftpPromptState::new(
+                focus,
+                SftpPromptMode::Mkdir,
+                TextInput::default(),
+            ));
         }
         KeyCode::Char('r') => {
             if let Some(item) = current_item {
-                state.prompt = Some(SftpPromptState {
-                    pane: focus,
-                    mode: SftpPromptMode::Rename {
+                state.prompt = Some(SftpPromptState::new(
+                    focus,
+                    SftpPromptMode::Rename {
                         old_name: item.name.clone(),
                     },
-                    input: TextInput::new(&item.name),
-                });
+                    TextInput::new(&item.name),
+                ));
             }
         }
         KeyCode::Char('c' | 'C') => {
@@ -1419,35 +1532,27 @@ pub fn handle_sftp_key(
                     } else {
                         "644".to_string()
                     };
-                    state.prompt = Some(SftpPromptState {
-                        pane: SftpPane::Remote,
-                        mode: SftpPromptMode::Chmod { target: item.name },
-                        input: TextInput::new(initial),
-                    });
+                    state.prompt = Some(SftpPromptState::new(
+                        SftpPane::Remote,
+                        SftpPromptMode::Chmod { target: item.name },
+                        TextInput::new(initial),
+                    ));
                 }
             } else {
                 state.status_line = Some("权限修改 (c) 仅作用于右侧远程目录".to_string());
             }
         }
         KeyCode::Char('g' | 'G') => {
-            let initial = match focus {
-                SftpPane::Local => state.local_dir.display().to_string(),
-                SftpPane::Remote => state.remote_cwd.clone(),
-            };
-            state.prompt = Some(SftpPromptState {
-                pane: focus,
-                mode: SftpPromptMode::GotoPath,
-                input: TextInput::new(initial),
-            });
+            open_goto_path_prompt(state, focus);
         }
         KeyCode::Char('d' | 'D') => {
             let targets = collect_target_names(state, focus);
             if !targets.is_empty() {
-                state.prompt = Some(SftpPromptState {
-                    pane: focus,
-                    mode: SftpPromptMode::ConfirmDelete { targets },
-                    input: TextInput::default(),
-                });
+                state.prompt = Some(SftpPromptState::new(
+                    focus,
+                    SftpPromptMode::ConfirmDelete { targets },
+                    TextInput::default(),
+                ));
             }
         }
         _ => {}
@@ -1697,18 +1802,33 @@ fn execute_sftp_prompt(
             }
             match prompt.pane {
                 SftpPane::Local => {
-                    let target = PathBuf::from(&val);
-                    if target.is_dir() {
-                        state.local_dir = target;
-                        state.local_selected.clear();
-                        state.local_cursor = 0;
-                        state.reload_local();
-                    } else {
-                        state.status_line = Some(format!("本地目录不存在: {val}"));
+                    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+                    match resolve_local_goto_path(
+                        &val,
+                        &state.local_dir,
+                        state.local_prev_dir.as_deref(),
+                        &home,
+                    ) {
+                        Ok(target) => state.navigate_local(target, None),
+                        Err(err) => {
+                            state.status_line = Some(err.clone());
+                            *status_message = Some(err);
+                        }
                     }
                 }
                 SftpPane::Remote => {
-                    state.send_cmd(SftpWorkerCmd::ListRemote(val));
+                    match resolve_remote_goto_path(
+                        &val,
+                        &state.remote_cwd,
+                        state.remote_prev_dir.as_deref(),
+                        &state.remote_home,
+                    ) {
+                        Ok(target) => state.navigate_remote(target, None),
+                        Err(err) => {
+                            state.status_line = Some(err.clone());
+                            *status_message = Some(err);
+                        }
+                    }
                 }
             }
         }
@@ -1754,29 +1874,324 @@ fn execute_sftp_prompt(
     }
 }
 
-/// Render the embedded Xftp-style dual-pane SFTP modal inside `AppView::Sftp`.
-pub fn render_sftp_modal(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    state: &SftpModalState,
-    theme: &ThemePalette,
-) {
-    let popup = centered_rect_bounded(92, 90, 74, 160, 20, 42, area);
-    frame.render_widget(Clear, popup);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SftpNavAction {
+    Parent,
+    Home,
+    Back,
+    Goto,
+}
 
-    let mode_tag = if state.reused_tab {
-        "复用会话"
+const SFTP_NAV_BTNS: [(&str, SftpNavAction); 4] = [
+    ("[.. 上级]", SftpNavAction::Parent),
+    ("[~ 家]", SftpNavAction::Home),
+    ("[- 返回]", SftpNavAction::Back),
+    ("[g 跳转]", SftpNavAction::Goto),
+];
+
+fn record_dir_history(hist: &mut Vec<String>, path: String) {
+    if path.is_empty() {
+        return;
+    }
+    hist.retain(|p| p != &path);
+    hist.insert(0, path);
+    if hist.len() > 20 {
+        hist.truncate(20);
+    }
+}
+
+pub fn resolve_local_goto_path(
+    raw: &str,
+    cur: &Path,
+    prev: Option<&Path>,
+    home: &Path,
+) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    if trimmed == "-" {
+        let p = prev.ok_or_else(|| "尚无上一个本地目录".to_string())?;
+        return Ok(p.to_path_buf());
+    }
+    let candidate = if trimmed == "~" || trimmed.starts_with("~/") {
+        expand_tilde(trimmed, home)
     } else {
-        "独立连接"
+        let p = Path::new(trimmed);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cur.join(p)
+        }
     };
-    let title = format!(
-        "SFTP 文件管理 — {} ({}) [{}]",
-        state.node_name, state.node_addr, mode_tag
-    );
-    let block = modal_block(&title, theme);
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    if !candidate.is_dir() {
+        return Err(format!("本地目录不存在: {}", candidate.display()));
+    }
+    Ok(candidate.canonicalize().unwrap_or(candidate))
+}
 
+fn normalize_remote_path(raw: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    if parts.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+pub fn resolve_remote_goto_path(
+    raw: &str,
+    cur: &str,
+    prev: Option<&str>,
+    home: &str,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    if trimmed == "-" {
+        return prev
+            .map(str::to_string)
+            .ok_or_else(|| "尚无上一个远程目录".to_string());
+    }
+    if trimmed == "~" {
+        return Ok(home.to_string());
+    }
+    if trimmed == "." {
+        return Ok(cur.to_string());
+    }
+    if trimmed == ".." {
+        return Ok(remote_parent(cur));
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix("~/") {
+        remote_join(home, rest)
+    } else if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        remote_join(cur, trimmed)
+    };
+    if candidate.starts_with('/') {
+        Ok(normalize_remote_path(&candidate))
+    } else {
+        Ok(candidate)
+    }
+}
+
+fn longest_common_prefix(items: &[String]) -> String {
+    let Some(first) = items.first() else {
+        return String::new();
+    };
+    let mut prefix: Vec<char> = first.chars().collect();
+    for item in &items[1..] {
+        let mut matched = 0usize;
+        for (a, b) in prefix.iter().zip(item.chars()) {
+            if a == &b {
+                matched += 1;
+            } else {
+                break;
+            }
+        }
+        prefix.truncate(matched);
+    }
+    prefix.into_iter().collect()
+}
+
+pub fn complete_goto_path(pane: SftpPane, raw: &str, state: &SftpModalState) -> Option<String> {
+    let trimmed = raw.trim_start();
+    match pane {
+        SftpPane::Local => {
+            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+            let (head_disp, tail_prefix) = match trimmed.rfind('/') {
+                Some(pos) => (&trimmed[..=pos], &trimmed[pos + 1..]),
+                None => ("", trimmed),
+            };
+            let dir_to_scan = if head_disp.is_empty() {
+                state.local_dir.clone()
+            } else if head_disp == "~/" {
+                home.clone()
+            } else if let Some(rest) = head_disp.strip_prefix("~/") {
+                home.join(rest)
+            } else if Path::new(head_disp).is_absolute() {
+                PathBuf::from(head_disp)
+            } else {
+                state.local_dir.join(head_disp)
+            };
+            let rd = fs::read_dir(&dir_to_scan).ok()?;
+            let mut matches: Vec<String> = rd
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| {
+                    let name = e.file_name().to_str()?.to_string();
+                    if (!tail_prefix.starts_with('.') && name.starts_with('.'))
+                        || !name.starts_with(tail_prefix)
+                    {
+                        return None;
+                    }
+                    Some(name)
+                })
+                .collect();
+            matches.sort();
+            if matches.is_empty() {
+                return None;
+            }
+            let suffix = if matches.len() == 1 {
+                format!("{}/", matches[0])
+            } else {
+                longest_common_prefix(&matches)
+            };
+            let next = format!("{head_disp}{suffix}");
+            (next != raw).then_some(next)
+        }
+        SftpPane::Remote => {
+            let (head_disp, tail_prefix, in_cur_dir) = match trimmed.rfind('/') {
+                Some(pos) => {
+                    let dir_part = trimmed[..pos].trim_end_matches('/');
+                    let normalized_head = if dir_part.is_empty() { "/" } else { dir_part };
+                    (
+                        &trimmed[..=pos],
+                        &trimmed[pos + 1..],
+                        normalized_head == state.remote_cwd.trim_end_matches('/'),
+                    )
+                }
+                None => ("", trimmed, true),
+            };
+            if !in_cur_dir {
+                return None;
+            }
+            let mut matches: Vec<String> = state
+                .remote_entries
+                .iter()
+                .filter(|e| {
+                    (e.is_dir || e.is_symlink)
+                        && (tail_prefix.starts_with('.') || !e.name.starts_with('.'))
+                        && e.name.starts_with(tail_prefix)
+                })
+                .map(|e| e.name.clone())
+                .collect();
+            matches.sort();
+            if matches.is_empty() {
+                return None;
+            }
+            let suffix = if matches.len() == 1 {
+                format!("{}/", matches[0])
+            } else {
+                longest_common_prefix(&matches)
+            };
+            let next = format!("{head_disp}{suffix}");
+            (next != raw).then_some(next)
+        }
+    }
+}
+
+fn enter_sftp_item(state: &mut SftpModalState, pane: SftpPane, item: &FileItem) {
+    match pane {
+        SftpPane::Local if item.is_dir => {
+            let next = state.local_dir.join(&item.name);
+            state.navigate_local(next, None);
+        }
+        SftpPane::Remote if item.is_dir || item.is_symlink => {
+            let next = remote_join(&state.remote_cwd, &item.name);
+            state.navigate_remote(next, None);
+        }
+        _ => {}
+    }
+}
+
+fn navigate_parent_dir(state: &mut SftpModalState, pane: SftpPane) {
+    match pane {
+        SftpPane::Local => {
+            let exited = state
+                .local_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_string);
+            if let Some(parent) = state.local_dir.parent().map(Path::to_path_buf) {
+                state.navigate_local(parent, exited);
+            }
+        }
+        SftpPane::Remote => {
+            let exited = state
+                .remote_cwd
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let parent = remote_parent(&state.remote_cwd);
+            state.navigate_remote(parent, exited);
+        }
+    }
+}
+
+fn navigate_home_dir(state: &mut SftpModalState, pane: SftpPane) {
+    match pane {
+        SftpPane::Local => {
+            if let Some(home) = dirs::home_dir() {
+                state.navigate_local(home, None);
+            }
+        }
+        SftpPane::Remote => {
+            let home = state.remote_home.clone();
+            state.navigate_remote(home, None);
+        }
+    }
+}
+
+fn navigate_prev_dir(state: &mut SftpModalState, pane: SftpPane) {
+    match pane {
+        SftpPane::Local => {
+            if let Some(prev) = state.local_prev_dir.clone() {
+                state.navigate_local(prev, None);
+            } else {
+                state.status_line = Some("尚无上一个本地目录可切换".to_string());
+            }
+        }
+        SftpPane::Remote => {
+            if let Some(prev) = state.remote_prev_dir.clone() {
+                state.navigate_remote(prev, None);
+            } else {
+                state.status_line = Some("尚无上一个远程目录可切换".to_string());
+            }
+        }
+    }
+}
+
+fn open_goto_path_prompt(state: &mut SftpModalState, pane: SftpPane) {
+    let initial = match pane {
+        SftpPane::Local => state.local_dir.display().to_string(),
+        SftpPane::Remote => state.remote_cwd.clone(),
+    };
+    state.prompt = Some(SftpPromptState::new(
+        pane,
+        SftpPromptMode::GotoPath,
+        TextInput::new(initial),
+    ));
+}
+
+struct SftpLayoutRects {
+    popup: Rect,
+    search: Rect,
+    local_pane: Rect,
+    remote_pane: Rect,
+    progress: Rect,
+    footer: Rect,
+}
+
+fn compute_sftp_layout(area: Rect, state: &SftpModalState) -> SftpLayoutRects {
+    let popup = centered_rect_bounded(92, 90, 74, 160, 20, 42, area);
+    let inner = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::new(2, 2, 1, 1))
+        .inner(popup);
     let search_h = if state.searching || !state.filter.is_empty() {
         2
     } else {
@@ -1792,8 +2207,149 @@ pub fn render_sftp_modal(
             Constraint::Length(2),
         ])
         .split(inner);
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(chunks[1]);
+    SftpLayoutRects {
+        popup,
+        search: chunks[0],
+        local_pane: panes[0],
+        remote_pane: panes[1],
+        progress: chunks[2],
+        footer: chunks[3],
+    }
+}
 
-    if search_h > 0 {
+fn pane_inner_parts(pane_rect: Rect) -> (Rect, Rect) {
+    let inner = Block::default().borders(Borders::ALL).inner(pane_rect);
+    let sub = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(inner);
+    (sub[0], sub[1])
+}
+
+/// Handle mouse click, double-click, toolbar actions, and wheel scrolling inside `AppView::Sftp`.
+pub fn handle_sftp_mouse(mouse: MouseEvent, area: Rect, state: &mut SftpModalState) {
+    if state.prompt.is_some() {
+        return;
+    }
+    let layout = compute_sftp_layout(area, state);
+    let col = mouse.column;
+    let row = mouse.row;
+    let in_rect = |r: Rect| {
+        col >= r.x
+            && col < r.x.saturating_add(r.width)
+            && row >= r.y
+            && row < r.y.saturating_add(r.height)
+    };
+    let pane_hit = if in_rect(layout.local_pane) {
+        Some((SftpPane::Local, layout.local_pane))
+    } else if in_rect(layout.remote_pane) {
+        Some((SftpPane::Remote, layout.remote_pane))
+    } else {
+        None
+    };
+
+    let Some((pane, pane_rect)) = pane_hit else {
+        return;
+    };
+
+    match mouse.kind {
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            state.focus = pane;
+            let len = state.visible_entries(pane).len();
+            if len > 0 {
+                let c = state.cursor_mut(pane);
+                if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                    *c = c.saturating_sub(1);
+                } else {
+                    *c = (*c + 1).min(len - 1);
+                }
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            state.focus = pane;
+            if pane == SftpPane::Remote && state.connecting {
+                return;
+            }
+            let (nav_rect, list_rect) = pane_inner_parts(pane_rect);
+            if in_rect(nav_rect) {
+                let mut x = nav_rect.x.saturating_add(1);
+                for (label, action) in SFTP_NAV_BTNS {
+                    let w = UnicodeWidthStr::width(label) as u16;
+                    if col >= x && col < x.saturating_add(w) {
+                        match action {
+                            SftpNavAction::Parent => navigate_parent_dir(state, pane),
+                            SftpNavAction::Home => navigate_home_dir(state, pane),
+                            SftpNavAction::Back => navigate_prev_dir(state, pane),
+                            SftpNavAction::Goto => open_goto_path_prompt(state, pane),
+                        }
+                        return;
+                    }
+                    x = x.saturating_add(w).saturating_add(1);
+                }
+                return;
+            }
+
+            if in_rect(list_rect) {
+                let visible: Vec<FileItem> =
+                    state.visible_entries(pane).into_iter().cloned().collect();
+                if visible.is_empty() {
+                    return;
+                }
+                let view_h = list_rect.height.max(1) as usize;
+                let cur = match pane {
+                    SftpPane::Local => state.local_cursor,
+                    SftpPane::Remote => state.remote_cursor,
+                };
+                let start = if cur >= view_h { cur - view_h + 1 } else { 0 };
+                let clicked = start + usize::from(row - list_rect.y);
+                if clicked < visible.len() {
+                    *state.cursor_mut(pane) = clicked;
+                    let now = Instant::now();
+                    let is_double = state.last_mouse_click.is_some_and(|(p, idx, at)| {
+                        p == pane
+                            && idx == clicked
+                            && now.duration_since(at) <= Duration::from_millis(400)
+                    });
+                    if is_double {
+                        state.last_mouse_click = None;
+                        enter_sftp_item(state, pane, &visible[clicked]);
+                    } else {
+                        state.last_mouse_click = Some((pane, clicked, now));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Render the embedded Xftp-style dual-pane SFTP modal inside `AppView::Sftp`.
+pub fn render_sftp_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &SftpModalState,
+    theme: &ThemePalette,
+) {
+    let layout = compute_sftp_layout(area, state);
+    frame.render_widget(Clear, layout.popup);
+
+    let mode_tag = if state.reused_tab {
+        "复用会话"
+    } else {
+        "独立连接"
+    };
+    let title = format!(
+        "SFTP 文件管理 — {} ({}) [{}]",
+        state.node_name, state.node_addr, mode_tag
+    );
+    let block = modal_block(&title, theme);
+    frame.render_widget(block, layout.popup);
+
+    if layout.search.height > 0 {
         let mut spans = vec![Span::styled(
             " / 过滤: ",
             Style::default()
@@ -1817,17 +2373,12 @@ pub fn render_sftp_modal(
         frame.render_widget(
             Paragraph::new(vec![Line::from(spans), Line::from("")])
                 .style(Style::default().bg(theme.surface)),
-            chunks[0],
+            layout.search,
         );
     }
 
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(chunks[1]);
-
-    render_sftp_pane(frame, panes[0], state, SftpPane::Local, theme);
-    render_sftp_pane(frame, panes[1], state, SftpPane::Remote, theme);
+    render_sftp_pane(frame, layout.local_pane, state, SftpPane::Local, theme);
+    render_sftp_pane(frame, layout.remote_pane, state, SftpPane::Remote, theme);
 
     if let Some(prog) = &state.progress {
         let ratio = if prog.file_total == 0 {
@@ -1870,11 +2421,12 @@ pub fn render_sftp_modal(
             )
             .ratio(ratio)
             .label(label);
-        frame.render_widget(gauge, chunks[2]);
+        frame.render_widget(gauge, layout.progress);
     }
 
     let status_text = state.status_line.as_deref().unwrap_or("");
-    let mut hints = keycap_spans("Tab/←→", "切栏", theme);
+    let mut hints = keycap_spans("Enter/Bksp", "目录", theme);
+    hints.extend(keycap_spans("g/~/-", "跳转/家/返回", theme));
     hints.extend(keycap_spans("Space", "选", theme));
     hints.extend(keycap_spans(
         "u/F5",
@@ -1885,9 +2437,8 @@ pub fn render_sftp_modal(
         },
         theme,
     ));
-    hints.extend(keycap_spans("R/S", "续传/同步", theme));
-    hints.extend(keycap_spans("e/X", "编辑/取消", theme));
-    hints.extend(keycap_spans("n/r/d/c", "管理", theme));
+    hints.extend(keycap_spans("R/S/e/X", "续/同/编/停", theme));
+    hints.extend(keycap_spans("n/r/d/c", "管", theme));
     hints.extend(keycap_spans("ESC", "退", theme));
     let footer_lines = vec![
         Line::from(Span::styled(
@@ -1898,11 +2449,11 @@ pub fn render_sftp_modal(
     ];
     frame.render_widget(
         Paragraph::new(footer_lines).style(Style::default().bg(theme.surface)),
-        chunks[3],
+        layout.footer,
     );
 
     if let Some(prompt) = &state.prompt {
-        render_sftp_prompt_overlay(frame, popup, prompt, theme);
+        render_sftp_prompt_overlay(frame, layout.popup, prompt, theme);
     }
 }
 
@@ -1930,14 +2481,31 @@ fn render_sftp_pane(
                 .fg(if focused { theme.cyan } else { theme.muted })
                 .add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
     frame.render_widget(block, area);
+    let (nav_rect, list_rect) = pane_inner_parts(area);
+
+    let mut nav_spans = vec![Span::styled(" ", Style::default().bg(theme.surface))];
+    for (idx, (label, _)) in SFTP_NAV_BTNS.iter().enumerate() {
+        nav_spans.push(Span::styled(
+            *label,
+            Style::default()
+                .fg(if focused { theme.cyan } else { theme.muted })
+                .bg(theme.badge_bg),
+        ));
+        if idx + 1 < SFTP_NAV_BTNS.len() {
+            nav_spans.push(Span::styled(" ", Style::default().bg(theme.surface)));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(nav_spans)).style(Style::default().bg(theme.surface)),
+        nav_rect,
+    );
 
     if pane == SftpPane::Remote && state.connecting {
         frame.render_widget(
             Paragraph::new(" ◌ 正在建立 SFTP 会话...")
                 .style(Style::default().fg(theme.yellow).bg(theme.surface)),
-            inner,
+            list_rect,
         );
         return;
     }
@@ -1946,7 +2514,7 @@ fn render_sftp_pane(
     if visible.is_empty() {
         frame.render_widget(
             Paragraph::new(" (空目录)").style(Style::default().fg(theme.muted).bg(theme.surface)),
-            inner,
+            list_rect,
         );
         return;
     }
@@ -1959,14 +2527,14 @@ fn render_sftp_pane(
         SftpPane::Local => &state.local_selected,
         SftpPane::Remote => &state.remote_selected,
     };
-    let view_h = inner.height.max(1) as usize;
+    let view_h = list_rect.height.max(1) as usize;
     let start = if cursor >= view_h {
         cursor - view_h + 1
     } else {
         0
     };
     let end = (start + view_h).min(visible.len());
-    let name_w = (inner.width as usize).saturating_sub(24).max(10);
+    let name_w = (list_rect.width as usize).saturating_sub(24).max(10);
 
     let items: Vec<ListItem<'_>> = visible[start..end]
         .iter()
@@ -2032,7 +2600,7 @@ fn render_sftp_pane(
 
     frame.render_widget(
         List::new(items).style(Style::default().bg(theme.surface)),
-        inner,
+        list_rect,
     );
 }
 
@@ -2086,8 +2654,12 @@ fn render_sftp_prompt_overlay(
             ));
             lines.push(Line::from(spans));
             lines.push(Line::from(""));
+            let hint = match prompt.mode {
+                SftpPromptMode::GotoPath => "Enter 跳转 · Tab 补全 · ↑↓ 历史 · 支持 ~/.. /-",
+                _ => "Enter 确认 · ESC 取消",
+            };
             lines.push(Line::from(Span::styled(
-                "Enter 确认 · ESC 取消",
+                hint,
                 Style::default().fg(theme.muted),
             )));
         }

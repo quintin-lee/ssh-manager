@@ -1,3 +1,4 @@
+use crate::config::secret::expand_tilde;
 use crate::error::AppError;
 use crate::ssh::sftp::{
     format_byte_size, format_permissions, remote_join, remote_parent, sanitize_relative_component,
@@ -18,7 +19,7 @@ pub enum SftpShellCmd {
     Ls(Option<String>),
     LLs(Option<String>),
     Cd(Option<String>),
-    LCd(PathBuf),
+    LCd(Option<PathBuf>),
     Get {
         recursive: bool,
         remote: String,
@@ -49,10 +50,21 @@ pub enum SftpShellCmd {
 pub struct SftpShellState {
     pub remote_cwd: String,
     pub remote_home: String,
+    pub remote_prev: Option<String>,
     pub local_cwd: PathBuf,
+    pub local_prev: Option<PathBuf>,
 }
 
 impl SftpShellState {
+    pub fn new(remote_home: String, local_cwd: PathBuf) -> Self {
+        Self {
+            remote_cwd: remote_home.clone(),
+            remote_home,
+            remote_prev: None,
+            local_cwd,
+            local_prev: None,
+        }
+    }
     pub fn resolve_remote(&self, raw: &str) -> String {
         if raw.starts_with('/') {
             raw.to_string()
@@ -148,10 +160,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         "ls" | "dir" => Ok(SftpShellCmd::Ls(rest.first().cloned())),
         "lls" => Ok(SftpShellCmd::LLs(rest.first().cloned())),
         "cd" => Ok(SftpShellCmd::Cd(rest.first().cloned())),
-        "lcd" => {
-            let target = rest.first().ok_or("用法: lcd <local_dir>")?;
-            Ok(SftpShellCmd::LCd(PathBuf::from(target)))
-        }
+        "lcd" => Ok(SftpShellCmd::LCd(rest.first().map(PathBuf::from))),
         "mkdir" => {
             let target = rest.first().ok_or("用法: mkdir <remote_dir>")?;
             Ok(SftpShellCmd::Mkdir(target.clone()))
@@ -251,7 +260,7 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Help => {
             writeln!(
                 out,
-                "可用命令:\n  pwd / lpwd             显示远端 / 本地当前目录\n  cd / lcd <dir>         切换远端 / 本地目录\n  ls / lls [path]        列出远端 / 本地文件\n  get [-r] <rem> [loc]   下载文件或目录\n  put [-r] <loc> [rem]   上传文件或目录\n  mkdir / rmdir <dir>    创建 / 删除空目录\n  rm [-r] <path>         删除远端文件（加 -r 递归删除）\n  rename <old> <new>     重命名/移动远端路径\n  chmod <mode> <path>    修改远端权限（如 chmod 755 run.sh）\n  exit / quit / bye      退出 SFTP 会话"
+                "可用命令:\n  pwd / lpwd             显示远端 / 本地当前目录\n  cd / lcd [dir|~|-]     切换远端 / 本地目录\n  ls / lls [path]        列出远端 / 本地文件\n  get [-r] <rem> [loc]   下载文件或目录\n  put [-r] <loc> [rem]   上传文件或目录\n  mkdir / rmdir <dir>    创建 / 删除空目录\n  rm [-r] <path>         删除远端文件（加 -r 递归删除）\n  rename <old> <new>     重命名/移动远端路径\n  chmod <mode> <path>    修改远端权限（如 chmod 755 run.sh）\n  exit / quit / bye      退出 SFTP 会话"
             )?;
         }
         SftpShellCmd::Pwd => writeln!(out, "Remote working directory: {}", state.remote_cwd)?,
@@ -261,25 +270,54 @@ async fn execute_sftp_shell_cmd_to(
             state.local_cwd.display()
         )?,
         SftpShellCmd::Cd(opt) => {
-            let target = opt
-                .as_deref()
-                .map(|p| state.resolve_remote(p))
-                .unwrap_or_else(|| state.remote_home.clone());
+            let is_dash = opt.as_deref().is_some_and(|s| s.trim() == "-");
+            let target = match opt.as_deref().map(str::trim) {
+                Some("-") => state
+                    .remote_prev
+                    .clone()
+                    .ok_or_else(|| AppError::Message("尚无上一个远程目录".to_string()))?,
+                Some(p) => state.resolve_remote(p),
+                None => state.remote_home.clone(),
+            };
             let canonical = client.canonicalize(&target).await?;
             if !client.is_dir(&canonical).await {
                 return Err(AppError::Message(format!("远程目录不存在: {canonical}")));
             }
-            state.remote_cwd = canonical;
+            if canonical != state.remote_cwd {
+                state.remote_prev = Some(state.remote_cwd.clone());
+                state.remote_cwd = canonical;
+            }
+            if is_dash {
+                writeln!(out, "{}", state.remote_cwd)?;
+            }
         }
-        SftpShellCmd::LCd(path) => {
-            let next = state.resolve_local(&path);
+        SftpShellCmd::LCd(opt) => {
+            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+            let raw_str = opt.as_ref().map(|p| p.to_string_lossy().trim().to_string());
+            let is_dash = raw_str.as_deref() == Some("-");
+            let next = match raw_str.as_deref() {
+                None | Some("~") => home,
+                Some("-") => state
+                    .local_prev
+                    .clone()
+                    .ok_or_else(|| AppError::Message("尚无上一个本地目录".to_string()))?,
+                Some(s) if s.starts_with("~/") => expand_tilde(s, &home),
+                Some(s) => state.resolve_local(std::path::Path::new(s)),
+            };
             if !next.is_dir() {
                 return Err(AppError::Message(format!(
                     "本地目录不存在: {}",
                     next.display()
                 )));
             }
-            state.local_cwd = next.canonicalize().unwrap_or(next);
+            let canonical = next.canonicalize().unwrap_or(next);
+            if canonical != state.local_cwd {
+                state.local_prev = Some(state.local_cwd.clone());
+                state.local_cwd = canonical;
+            }
+            if is_dash {
+                writeln!(out, "{}", state.local_cwd.display())?;
+            }
         }
         SftpShellCmd::Ls(opt) => {
             let target = opt
@@ -419,11 +457,7 @@ pub async fn run_sftp_shell(client: SftpClient, node_name: &str) -> Result<i32, 
         .await
         .unwrap_or_else(|_| "/".to_string());
     let local_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut state = SftpShellState {
-        remote_cwd: remote_home.clone(),
-        remote_home,
-        local_cwd,
-    };
+    let mut state = SftpShellState::new(remote_home, local_cwd);
 
     println!(
         "已连接到 {node_name} SFTP（远程目录: {}，输入 help 查看命令）",
