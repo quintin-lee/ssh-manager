@@ -6,8 +6,9 @@ use ssh_key::{PrivateKey, PublicKey};
 use ssh_manager::config::model::{AuthType, ConfigFile, Node};
 use ssh_manager::error::AppError;
 use ssh_manager::ssh::{
-    connect_node_with_options, exec_node_command_with_options, exec_nodes_parallel, ConnectOptions,
-    ExecIo, InteractionPrompt, SessionIo,
+    connect_node_with_options, establish_connection, exec_node_command_with_options,
+    exec_nodes_parallel, parse_dynamic_forward, parse_local_forward, start_forwards,
+    ConnectOptions, ExecIo, InteractionPrompt, SessionIo,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -906,4 +907,98 @@ async fn test_exec_nodes_parallel_captures_results_and_exit_codes() {
     assert_eq!(outcomes[2].name, "web-down");
     assert_ne!(outcomes[2].exit_code, 0);
     assert!(outcomes[2].error.is_some());
+}
+
+#[tokio::test]
+async fn test_local_and_dynamic_socks5_forwarding_via_mock_ssh() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    // Ephemeral remote echo TCP service behind Mock SSH server
+    let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echo_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = echo_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut reply = b"TCP_ECHO:".to_vec();
+                    reply.extend_from_slice(&buf[..n]);
+                    if s.write_all(&reply).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let ssh_addr = spawn_mock_server(17, MockAuthMode::Password("pw".to_string()), true).await;
+    let node = make_node("tunnel-srv", ssh_addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("");
+
+    let chain = establish_connection(
+        &cfg,
+        &node,
+        &known,
+        tmp.path(),
+        &prompter,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    let handle = Arc::new(chain.target_handle);
+
+    let local_spec = parse_local_forward(&format!(
+        "127.0.0.1:0:{}:{}",
+        echo_addr.ip(),
+        echo_addr.port()
+    ))
+    .unwrap();
+    let dyn_spec = parse_dynamic_forward("127.0.0.1:0").unwrap();
+    let tunnels = start_forwards(Arc::clone(&handle), &[local_spec], &[dyn_spec])
+        .await
+        .unwrap();
+    let local_listen = tunnels[0].local_addr;
+    let socks_listen = tunnels[1].local_addr;
+
+    // 1. Test -L local port forwarding
+    let mut c_local = tokio::net::TcpStream::connect(local_listen).await.unwrap();
+    c_local.write_all(b"ping-local\n").await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = c_local.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"TCP_ECHO:ping-local\n");
+
+    // 2. Test -D SOCKS5 dynamic proxy (IPv4 connect)
+    let mut c_socks = tokio::net::TcpStream::connect(socks_listen).await.unwrap();
+    c_socks.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+    let mut greet_rep = [0u8; 2];
+    c_socks.read_exact(&mut greet_rep).await.unwrap();
+    assert_eq!(greet_rep, [0x05, 0x00]);
+
+    let ipv4 = match echo_addr.ip() {
+        std::net::IpAddr::V4(v4) => v4.octets(),
+        std::net::IpAddr::V6(_) => unreachable!(),
+    };
+    let port_be = echo_addr.port().to_be_bytes();
+    let mut req = vec![0x05, 0x01, 0x00, 0x01];
+    req.extend_from_slice(&ipv4);
+    req.extend_from_slice(&port_be);
+    c_socks.write_all(&req).await.unwrap();
+
+    let mut conn_rep = [0u8; 10];
+    c_socks.read_exact(&mut conn_rep).await.unwrap();
+    assert_eq!(conn_rep[1], 0x00);
+
+    c_socks.write_all(b"ping-socks\n").await.unwrap();
+    let n2 = c_socks.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n2], b"TCP_ECHO:ping-socks\n");
 }

@@ -1,4 +1,5 @@
 use crate::config::model::ConfigFile;
+use crate::config::secret::is_secret_reference;
 use crate::error::VERSION;
 use crate::history::HistoryEntry;
 use crate::probe::{resolve_probe_target, ProbeStatus};
@@ -32,6 +33,19 @@ pub enum AppView {
     Form,
     ExportMenu,
     ImportMenu,
+    Snippets,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommandSnippet {
+    pub title: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnippetsState {
+    pub items: Vec<CommandSnippet>,
+    pub cursor: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +98,7 @@ pub struct RenderContext<'a> {
     pub cfg: &'a ConfigFile,
     /// 正在连接的节点信息，Some 时在 TUI 中显示"连接中..."覆盖层
     pub connecting: Option<&'a super::ConnectingInfo>,
+    pub snippets: Option<&'a SnippetsState>,
 }
 
 pub fn truncate_display_width(s: &str, max_width: usize) -> String {
@@ -386,7 +401,88 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         AppView::ThemePicker => render_theme_modal(frame, area, ctx, &theme),
         AppView::Form => render_form_modal(frame, area, ctx, &theme),
         AppView::ExportMenu | AppView::ImportMenu => render_io_modal(frame, area, ctx, &theme),
+        AppView::Snippets => render_snippets_modal(frame, area, ctx, &theme),
     }
+}
+
+fn render_snippets_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let popup = centered_rect_bounded(74, 72, 56, 90, 14, 22, area);
+    frame.render_widget(Clear, popup);
+
+    let block = modal_block("常用命令片段 (Snippets)", theme);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let items: Vec<ListItem<'_>> = if let Some(state) = ctx.snippets {
+        if state.items.is_empty() {
+            vec![ListItem::new(Line::from(Span::styled(
+                "暂无可用命令片段",
+                Style::default().fg(theme.muted),
+            )))]
+        } else {
+            state
+                .items
+                .iter()
+                .enumerate()
+                .map(|(idx, snip)| {
+                    let is_sel = idx == state.cursor;
+                    let row_bg = if is_sel { theme.sel_bg } else { theme.surface };
+                    let marker = if is_sel { "▎ " } else { "  " };
+                    let title_w = pad_to_display_width(&snip.title, 18);
+                    let spans = vec![
+                        Span::styled(
+                            marker,
+                            Style::default()
+                                .fg(theme.accent)
+                                .bg(row_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            title_w,
+                            Style::default()
+                                .fg(theme.cyan)
+                                .bg(row_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(" │ ", Style::default().fg(theme.border).bg(row_bg)),
+                        Span::styled(
+                            snip.command.clone(),
+                            Style::default().fg(theme.white).bg(row_bg),
+                        ),
+                    ];
+                    ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
+                })
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(2)])
+        .split(inner);
+
+    frame.render_widget(
+        List::new(items).style(Style::default().bg(theme.surface)),
+        chunks[0],
+    );
+
+    let mut hints = keycap_spans("↑↓", "选择", theme);
+    hints.extend(keycap_spans("Enter", "发送到Tab", theme));
+    hints.extend(keycap_spans("b", "广播全部", theme));
+    hints.extend(keycap_spans("Tab", "填入广播栏", theme));
+    hints.extend(keycap_spans("ESC", "关闭", theme));
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(""), Line::from(hints)])
+            .style(Style::default().bg(theme.surface)),
+        chunks[1],
+    );
 }
 
 /// 全屏"连接中..."覆盖层，连接期间保持 TUI 可见，不切回原始终端。
@@ -1879,7 +1975,13 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             "选区复制 (Space/y)",
             theme,
         ),
-        help_row("ESC / Ctrl+C", "退出删除/清过滤", "", "", theme),
+        help_row(
+            "F9 / Alt+S",
+            "常用命令片段",
+            "ESC / Ctrl+C",
+            "退出删除/清过滤",
+            theme,
+        ),
         Line::from(""),
         Line::from(Span::styled(
             "节点管理与视图",
@@ -2178,7 +2280,7 @@ fn render_form_modal(
             ));
         } else {
             let shown = if *field == FormField::Pass && !is_empty {
-                if raw_val.starts_with("(env:") || raw_val.starts_with("${") {
+                if is_secret_reference(raw_val) {
                     raw_val.clone()
                 } else {
                     "••••••••".to_string()

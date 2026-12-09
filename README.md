@@ -70,7 +70,7 @@ sshm
 | 侧边栏 ↔ 终端焦点 | `F2` / `Ctrl+B`（无标签页时 `\` / `Ctrl+B` 显隐侧边栏） |
 | 切换标签页 / 分屏 | `Alt+1-9` / `Alt+←→` · `F3`（单窗/左右/上下分屏）· `Alt+P` 切窗格 |
 | 终端回滚 / 搜索 / 复制 | `Shift+PgUp/Dn`（`Alt+↑↓`）· `F7` / `Alt+/` 搜索 · `F8` / `Alt+V` 选区复制 |
-| 命令广播栏 / 关 Tab | `F6` / `Alt+B` · `Ctrl+W` · `Alt+0` 切回详情拓扑 |
+| 命令广播 / 片段 / 关 Tab | `F6` / `Alt+B` 广播栏 · `F9` / `Alt+S` 常用命令片段 · `Ctrl+W` · `Alt+0` |
 | 进入搜索模式 | `/` 或 `Ctrl+F`（支持 `#tag`、`@分组`，`Enter` 锁定筛选，`ESC` 清除） |
 | 添加 / 编辑 / 克隆 | `a` / `e` / `c`（表单：`↑↓/Tab` 切字段，`←→/Enter` 切选项或编辑，`Ctrl+S` 保存） |
 | 删除 / 撤销删除 | `d`（`Enter` 确认，`ESC` 退出删除模式）/ `u` |
@@ -89,6 +89,7 @@ sshm prod                  # 搜索"prod"，单结果直接 SSH 连接
 sshm prod -- uname -a      # 非交互执行远程命令（保留标准输出与退出码）
 sshm "#web" -- uptime      # 对匹配的多个节点并行执行（支持 #tag / @分组）
 sshm "#web" --parallel 4 --format json -- hostname  # 限制并发并输出 JSON
+sshm -N -L 8080:127.0.0.1:80 -D 1080 prod         # 本地端口转发与 SOCKS5 动态代理
 sshm db-server             # 多结果列出选项
 ```
 
@@ -103,6 +104,9 @@ sshm --list --format json    # 以 JSON 格式列出节点
 sshm --validate              # 校验配置文件
 sshm --import-ssh-config f   # 导入 ~/.ssh/config 的 Host 条目
 sshm --export-ssh-config     # 导出为 SSH config 格式
+sshm -L [bind:]lp:h:hp host  # 本地端口转发（可重复多次，支持 IPv6）
+sshm -D [bind:]port host     # SOCKS5 动态代理
+sshm -N host                 # 仅建连保持隧道不打开远程 shell
 ```
 
 ## 配置
@@ -183,7 +187,7 @@ tag `v*` 触发 Release 自动构建 Linux（`x86_64`/`aarch64`）与 macOS（`x
 - 配置文件权限自动设为 `600`
 - 所有修改操作前自动备份并保留最近 5 份（`config.yaml.bak.<timestamp>`）
 - 校验 `known_hosts` 主机密钥，密钥变更时中止连接并返回退出码 `5`
-- 支持 `(env:VAR)` / `${VAR}` 环境变量引用密码，避免明文落盘
+- 支持 `(env:VAR)` / `${VAR}` 环境变量引用，以及 `(cmd:...)` 动态命令取密，避免明文落盘
 - 推荐使用 SSH 密钥认证或跳板机配置
 
 ### 密码存储警告

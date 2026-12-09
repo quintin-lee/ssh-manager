@@ -1,4 +1,5 @@
 use crate::config::model::{AuthType, ConfigFile, Node};
+use crate::config::secret::is_secret_reference;
 use crate::config::writer::append_node_preserving_comments;
 use crate::error::AppError;
 use base64::engine::general_purpose::STANDARD;
@@ -374,20 +375,15 @@ pub fn import_ssh_config_str(ssh_cfg: &str, existing: &ConfigFile) -> (Vec<Node>
     (imported, skipped)
 }
 
-fn is_env_password_ref(raw: &str) -> bool {
-    (raw.starts_with("(env:") && raw.ends_with(')'))
-        || (raw.starts_with("${") && raw.ends_with('}'))
-}
-
 /// Produce a redacted YAML string with plaintext `pass` values replaced by `***REDACTED***`.
-/// Environment-variable references (`(env:VAR)` and `${VAR}`) are preserved as-is.
+/// Secret references (`(env:VAR)`, `${VAR}`, `(cmd:...)`) are preserved as-is.
 pub fn redact_config_passwords_str(cfg: &ConfigFile) -> String {
     let mut out =
         String::from("# Redacted SSH Manager config (plaintext passwords masked)\nnodes: []\n");
     for node in &cfg.nodes {
         let mut masked = node.clone();
         let p = masked.pass.trim();
-        if !p.is_empty() && !is_env_password_ref(p) {
+        if !p.is_empty() && !is_secret_reference(p) {
             masked.pass = "***REDACTED***".to_string();
         }
         out = append_node_preserving_comments(&out, &masked);

@@ -276,6 +276,32 @@ fn test_cli_remote_exec_args_and_help() {
     let help_text = String::from_utf8_lossy(&out_h.stdout);
     assert!(help_text.contains("sshm <keyword> -- cmd"));
     assert!(help_text.contains("--parallel"));
+    assert!(help_text.contains("-L [bind:]lp:host:hp"));
+    assert!(help_text.contains("-D [bind:]port"));
+
+    let parsed_fwd = CliArgs::try_parse_from([
+        "sshm",
+        "-N",
+        "-L",
+        "8080:127.0.0.1:80",
+        "-D",
+        "1080",
+        "prod-web",
+    ])
+    .expect("parse forward flags");
+    assert!(parsed_fwd.no_shell);
+    assert_eq!(parsed_fwd.local_forwards, vec!["8080:127.0.0.1:80"]);
+    assert_eq!(parsed_fwd.dynamic_forwards, vec!["1080"]);
+    assert_eq!(parsed_fwd.keyword.as_deref(), Some("prod-web"));
+
+    let out_bad_fwd = Command::new(sshm_bin())
+        .args(["-L", "badspec", "prod-web"])
+        .output()
+        .unwrap();
+    assert_eq!(out_bad_fwd.status.code(), Some(1));
+
+    let out_no_kw = Command::new(sshm_bin()).args(["-N"]).output().unwrap();
+    assert_eq!(out_no_kw.status.code(), Some(1));
 
     let tmp = TempDir::new().unwrap();
     let cfg = tmp.path().join("config.yaml");

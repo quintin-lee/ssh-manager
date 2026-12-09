@@ -10,8 +10,9 @@ use ssh_manager::error::{AppError, VERSION};
 use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
 use ssh_manager::ssh::{
-    connect_node, default_known_hosts_path, exec_node_command, exec_nodes_parallel, ConnectOptions,
-    TtyPrompter,
+    default_known_hosts_path, exec_nodes_parallel, parse_dynamic_forward, parse_local_forward,
+    run_node_with_forwards, ConnectOptions, ExecIo, ForwardConfig, SessionIo, TtyPrompter,
+    TunnelSessionMode,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -193,6 +194,24 @@ fn run() -> Result<i32, AppError> {
         return Ok(0);
     }
 
+    let local_forwards = args
+        .local_forwards
+        .iter()
+        .map(|s| parse_local_forward(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let dynamic_forwards = args
+        .dynamic_forwards
+        .iter()
+        .map(|s| parse_dynamic_forward(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    if args.keyword.is_none()
+        && (!local_forwards.is_empty() || !dynamic_forwards.is_empty() || args.no_shell)
+    {
+        return Err(AppError::Message(
+            "-L / -D / -N 需要指定目标节点关键词".to_string(),
+        ));
+    }
+
     let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
 
     if let Some(keyword) = args.keyword {
@@ -219,17 +238,30 @@ fn run() -> Result<i32, AppError> {
                 let _ = record_connection(&default_history_path(&home), &node.name, &node.host, ts);
                 let known_hosts = default_known_hosts_path(&home);
                 let rt = tokio::runtime::Runtime::new()?;
-                if args.command.is_empty() {
+                let mode = if args.no_shell && args.command.is_empty() {
+                    eprintln!("建立隧道连接: {} ({}:{})", node.name, node.host, node.port);
+                    TunnelSessionMode::NoCommand
+                } else if args.command.is_empty() {
                     println!("连接: {} ({}:{})", node.name, node.host, node.port);
-                    return rt.block_on(connect_node(&cfg, node, &known_hosts, &TtyPrompter));
-                }
-                let command = args.command.join(" ");
-                return rt.block_on(exec_node_command(
+                    TunnelSessionMode::Interactive(SessionIo::Stdio)
+                } else {
+                    TunnelSessionMode::Exec {
+                        command: args.command.join(" "),
+                        io: ExecIo::Stdio,
+                    }
+                };
+                let forwards = ForwardConfig {
+                    locals: local_forwards,
+                    dynamics: dynamic_forwards,
+                };
+                return rt.block_on(run_node_with_forwards(
                     &cfg,
                     node,
                     &known_hosts,
                     &TtyPrompter,
-                    &command,
+                    &forwards,
+                    mode,
+                    ConnectOptions::default(),
                 ));
             }
             _ if !args.command.is_empty() => {

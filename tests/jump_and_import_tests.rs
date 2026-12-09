@@ -4,6 +4,7 @@ use ssh_manager::import_export::{
     import_ssh_config_str, redact_config_passwords_str,
 };
 use ssh_manager::ssh::jump::{parse_jump_list, resolve_jump_chain, validate_jump_graph, JumpSpec};
+use ssh_manager::ssh::{parse_dynamic_forward, parse_local_forward};
 
 fn mk_node(name: &str, host: &str, jump: Option<&str>) -> Node {
     Node {
@@ -245,20 +246,51 @@ fn test_redact_config_passwords_preserves_env_and_masks_plaintext() {
     n2.pass = "(env:PROD_PASS)".to_string();
     let mut n3 = mk_node("env2", "10.0.0.3", None);
     n3.pass = "${STAGE_PASS}".to_string();
-    let n4 = mk_node("keynode", "10.0.0.4", None);
+    let mut n4 = mk_node("cmdnode", "10.0.0.4", None);
+    n4.pass = "(cmd:pass show prod/ssh)".to_string();
+    let n5 = mk_node("keynode", "10.0.0.5", None);
 
     let cfg = ConfigFile {
-        nodes: vec![n1, n2, n3, n4],
+        nodes: vec![n1, n2, n3, n4, n5],
     };
     let redacted = redact_config_passwords_str(&cfg);
     assert!(!redacted.contains("My$ecret!"));
     assert!(redacted.contains("***REDACTED***"));
     assert!(redacted.contains("(env:PROD_PASS)"));
     assert!(redacted.contains("${STAGE_PASS}"));
+    assert!(redacted.contains("(cmd:pass show prod/ssh)"));
 
     let parsed = parse_config_str(&redacted).unwrap();
     assert_eq!(parsed.nodes[0].pass, "***REDACTED***");
     assert_eq!(parsed.nodes[1].pass, "(env:PROD_PASS)");
     assert_eq!(parsed.nodes[2].pass, "${STAGE_PASS}");
-    assert_eq!(parsed.nodes[3].pass, "");
+    assert_eq!(parsed.nodes[3].pass, "(cmd:pass show prod/ssh)");
+    assert_eq!(parsed.nodes[4].pass, "");
+}
+
+#[test]
+fn test_forward_spec_parsing_ipv4_ipv6_and_errors() {
+    let f1 = parse_local_forward("8080:127.0.0.1:80").unwrap();
+    assert_eq!(f1.bind_addr, "127.0.0.1");
+    assert_eq!(f1.bind_port, 8080);
+    assert_eq!(f1.target_host, "127.0.0.1");
+    assert_eq!(f1.target_port, 80);
+
+    let f2 = parse_local_forward("[::1]:9090:[2001:db8::1]:5432").unwrap();
+    assert_eq!(f2.bind_addr, "::1");
+    assert_eq!(f2.bind_port, 9090);
+    assert_eq!(f2.target_host, "2001:db8::1");
+    assert_eq!(f2.target_port, 5432);
+
+    let d1 = parse_dynamic_forward("1080").unwrap();
+    assert_eq!(d1.bind_addr, "127.0.0.1");
+    assert_eq!(d1.bind_port, 1080);
+
+    let d2 = parse_dynamic_forward("[::1]:1080").unwrap();
+    assert_eq!(d2.bind_addr, "::1");
+    assert_eq!(d2.bind_port, 1080);
+
+    assert!(parse_local_forward("bad").is_err());
+    assert!(parse_local_forward("8080:host:0").is_err());
+    assert!(parse_dynamic_forward("0.0.0.0:notaport").is_err());
 }

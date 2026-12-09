@@ -22,9 +22,10 @@ use ssh_manager::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
-    handle_export_io_key, handle_import_io_key, handle_list_key_event,
-    handle_terminal_copy_or_scroll_key, handle_workspace_global_key, open_export_prompt,
-    open_import_prompt, resolve_history_node, ListCommand, ListUiState, TerminalCopyAction,
+    handle_export_io_key, handle_import_io_key, handle_list_key_event, handle_snippets_key,
+    handle_terminal_copy_or_scroll_key, handle_workspace_global_key, load_snippets_for_config,
+    open_export_prompt, open_import_prompt, resolve_history_node, ListCommand, ListUiState,
+    TerminalCopyAction,
 };
 use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
@@ -248,6 +249,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
                 nodes: nodes.clone(),
             },
             connecting: None,
+            snippets: None,
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
         let rendered = buffer_text(terminal.backend().buffer());
@@ -315,6 +317,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
             nodes: nodes.clone(),
         },
         connecting: None,
+        snippets: None,
     };
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
     let buf = terminal.backend().buffer();
@@ -506,6 +509,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -645,6 +649,7 @@ fn test_search_mode_rendering_header_and_footer() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -755,6 +760,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
     let narrow_text = buffer_text(narrow_term.backend().buffer());
@@ -854,6 +860,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
     let wide_text = buffer_text(wide_term.backend().buffer());
@@ -1067,6 +1074,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1139,6 +1147,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let scrolled_text = buffer_text(terminal.backend().buffer());
@@ -1205,6 +1214,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let modal_text = buffer_text(terminal.backend().buffer());
@@ -1426,6 +1436,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        snippets: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1482,4 +1493,126 @@ fn test_tui_import_ssh_config_menu_appends_nodes() {
     assert_eq!(cfg.nodes[1].user, "ops");
     assert!(raw_yaml.contains("# Keep top comment"));
     assert!(status.unwrap().contains("导入 1 个主机"));
+}
+
+#[test]
+fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.yaml");
+    std::fs::write(
+        tmp.path().join("snippets.yaml"),
+        "snippets:\n  - title: \"Nginx 状态\"\n    command: \"systemctl status nginx --no-pager\"\n",
+    )
+    .unwrap();
+
+    let mut snippets = load_snippets_for_config(&cfg_path);
+    assert_eq!(snippets.items[0].title, "Nginx 状态");
+    assert!(snippets.items.len() >= 7);
+
+    let n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    let n2 = mk_node("web-2", "Prod", "10.0.0.2", "web", None);
+    let cfg = ConfigFile {
+        nodes: vec![n1.clone(), n2.clone()],
+    };
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let mut mgr = SessionManager::new();
+    let (tx1, mut rx1) = mpsc::unbounded_channel();
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    mgr.add_tab(n1, 80, 20, tx1);
+    mgr.add_tab(n2, 80, 20, tx2);
+    mgr.select_tab(0);
+
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(110, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::Snippets,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: Some(&mgr),
+        status_message: None,
+        total_nodes: 2,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        snippets: Some(&snippets),
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("Snippets"));
+    assert!(rendered.contains("Nginx 状态"));
+
+    let mut view = AppView::Snippets;
+    let mut status = None;
+
+    // Enter sends custom snippet only to focused tab 0
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert_eq!(view, AppView::List);
+    assert_eq!(
+        rx1.try_recv().unwrap(),
+        SessionCmd::Data(b"systemctl status nginx --no-pager\n".to_vec())
+    );
+    assert!(rx2.try_recv().is_err());
+
+    // Down + 'b' broadcasts second snippet to all active tabs
+    view = AppView::Snippets;
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(matches!(rx1.try_recv(), Ok(SessionCmd::Data(_))));
+    assert!(matches!(rx2.try_recv(), Ok(SessionCmd::Data(_))));
+
+    // Tab populates compose bar for editing
+    view = AppView::Snippets;
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert_eq!(mgr.focus, WorkspaceFocus::ComposeBar);
+    assert_eq!(mgr.compose_input.as_str(), snippets.items[1].command);
 }

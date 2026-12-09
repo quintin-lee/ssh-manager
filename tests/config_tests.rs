@@ -2,7 +2,10 @@ use ssh_manager::config::model::{
     parse_config_str, validate_config, validate_config_str, AuthType, ConfigFile, EffectiveProbe,
     ProbeMode,
 };
-use ssh_manager::config::secret::{expand_tilde, resolve_password, SecretResult};
+use ssh_manager::config::secret::{
+    expand_tilde, is_secret_reference, resolve_password, resolve_password_with, run_secret_command,
+    SecretResult,
+};
 use ssh_manager::config::{
     backup_config, enforce_permissions_600, init_config_with_etc, resolve_existing_config_with_etc,
 };
@@ -237,4 +240,21 @@ fn test_resolve_password_env_variants_and_tilde() {
         expand_tilde("/etc/ssh/key", &home),
         PathBuf::from("/etc/ssh/key")
     );
+}
+
+#[test]
+fn test_resolve_password_cmd_and_secret_reference() {
+    assert!(is_secret_reference("(env:MY_PASS)"));
+    assert!(is_secret_reference("${MY_PASS}"));
+    assert!(is_secret_reference("(cmd:echo hello)"));
+    assert!(!is_secret_reference("plain-pass"));
+
+    let res = resolve_password_with("(cmd:printf 'dyn-secret\\n')", |_| None, run_secret_command);
+    assert_eq!(res, SecretResult::Resolved("dyn-secret".to_string()));
+
+    let fail_res = resolve_password_with("(cmd:exit 2)", |_| None, run_secret_command);
+    assert!(matches!(fail_res, SecretResult::CommandFailed(_)));
+
+    let empty_cmd = resolve_password_with("(cmd:   )", |_| None, run_secret_command);
+    assert!(matches!(empty_cmd, SecretResult::CommandFailed(_)));
 }

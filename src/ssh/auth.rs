@@ -1,5 +1,7 @@
 use crate::config::model::AuthType;
-use crate::config::secret::{expand_tilde, resolve_password, SecretResult};
+use crate::config::secret::{
+    expand_tilde, resolve_password_with, run_secret_command, SecretResult,
+};
 use crate::error::AppError;
 use crate::ssh::client::SshClientHandler;
 use russh::client::{Handle, KeyboardInteractiveAuthResponse};
@@ -124,10 +126,14 @@ pub struct AuthTarget {
 }
 
 fn resolve_pass_field(raw: &str) -> String {
-    match resolve_password(raw, |name| std::env::var(name).ok()) {
+    match resolve_password_with(raw, |name| std::env::var(name).ok(), run_secret_command) {
         SecretResult::Resolved(val) => val,
         SecretResult::MissingEnv(name) => {
             eprintln!("警告：环境变量 {name} 未设置");
+            String::new()
+        }
+        SecretResult::CommandFailed(err) => {
+            eprintln!("警告：动态凭据命令失败: {err}");
             String::new()
         }
     }

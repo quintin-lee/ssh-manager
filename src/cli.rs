@@ -43,6 +43,15 @@ pub struct CliArgs {
     #[arg(long = "parallel", default_value_t = 8, value_name = "N")]
     pub parallel: usize,
 
+    #[arg(short = 'L', value_name = "[BIND:]LPORT:RHOST:RPORT")]
+    pub local_forwards: Vec<String>,
+
+    #[arg(short = 'D', value_name = "[BIND:]PORT")]
+    pub dynamic_forwards: Vec<String>,
+
+    #[arg(short = 'N')]
+    pub no_shell: bool,
+
     #[arg(value_name = "KEYWORD")]
     pub keyword: Option<String>,
 
@@ -75,6 +84,9 @@ Options:
   --list                List nodes (use --format json for machine-readable output)
   --format <fmt>        Output format: text (default), json
   --parallel <n>        Max concurrent SSH exec tasks (default: 8)
+  -L [bind:]lp:host:hp  Forward local port over SSH tunnel
+  -D [bind:]port        Start local SOCKS5 dynamic proxy over SSH
+  -N                    Do not start remote shell/command (for tunnels)
 
 Interactive keys:
   ↑↓ / jk / Home End    Navigate     Enter / o / 1-9 Tab / Native PTY / Quick

@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod client;
+pub mod forward;
 pub mod jump;
 pub mod pty;
 
@@ -19,6 +20,10 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 pub use auth::{InteractionPrompt, TtyPrompter};
+pub use forward::{
+    parse_dynamic_forward, parse_local_forward, start_forwards, DynamicForwardSpec, ForwardConfig,
+    LocalForwardSpec, TunnelHandle,
+};
 pub use pty::{ExecIo, SessionIo};
 
 #[derive(Debug, Clone)]
@@ -99,6 +104,77 @@ async fn connect_target_chain(
     establish_connection(cfg, node, known_hosts_path, &home, prompter, opts).await
 }
 
+pub enum TunnelSessionMode {
+    Interactive(SessionIo),
+    Exec { command: String, io: ExecIo },
+    NoCommand,
+}
+
+/// Connect to a node, optionally open `-L` / `-D` tunnels, run the requested session mode,
+/// and return the final process exit code.
+pub async fn run_node_with_forwards(
+    cfg: &ConfigFile,
+    node: &Node,
+    known_hosts_path: &Path,
+    prompter: &dyn InteractionPrompt,
+    forwards: &ForwardConfig,
+    mode: TunnelSessionMode,
+    opts: ConnectOptions,
+) -> Result<i32, AppError> {
+    let chain = connect_target_chain(cfg, node, known_hosts_path, prompter, opts).await?;
+    let target_handle = Arc::new(chain.target_handle);
+    let _bastion_handles = chain._bastion_handles;
+
+    let _tunnels = if forwards.is_empty() {
+        Vec::new()
+    } else {
+        start_forwards(
+            Arc::clone(&target_handle),
+            &forwards.locals,
+            &forwards.dynamics,
+        )
+        .await?
+    };
+
+    if matches!(mode, TunnelSessionMode::NoCommand) && !_tunnels.is_empty() {
+        for t in &_tunnels {
+            eprintln!("隧道监听中: {} (按 Ctrl+C 停止)", t.local_addr);
+        }
+    }
+
+    let code = match mode {
+        TunnelSessionMode::Interactive(io) => {
+            let channel = target_handle.channel_open_session().await?;
+            run_interactive_session(channel, io).await?
+        }
+        TunnelSessionMode::Exec { command, io } => {
+            let channel = target_handle.channel_open_session().await?;
+            run_exec_session(channel, &command, io).await?
+        }
+        TunnelSessionMode::NoCommand => {
+            wait_for_tunnel_interrupt().await?;
+            0
+        }
+    };
+
+    drop(_tunnels);
+    let _ = target_handle
+        .disconnect(russh::Disconnect::ByApplication, "", "en")
+        .await;
+    Ok(code)
+}
+
+async fn wait_for_tunnel_interrupt() -> Result<(), AppError> {
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = sigterm.recv() => {}
+        _ = sighup.recv() => {}
+    }
+    Ok(())
+}
+
 pub async fn connect_node_with_options(
     cfg: &ConfigFile,
     node: &Node,
@@ -107,14 +183,16 @@ pub async fn connect_node_with_options(
     io: SessionIo,
     opts: ConnectOptions,
 ) -> Result<i32, AppError> {
-    let chain = connect_target_chain(cfg, node, known_hosts_path, prompter, opts).await?;
-    let channel = chain.target_handle.channel_open_session().await?;
-    let code = run_interactive_session(channel, io).await?;
-    let _ = chain
-        .target_handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
-    Ok(code)
+    run_node_with_forwards(
+        cfg,
+        node,
+        known_hosts_path,
+        prompter,
+        &ForwardConfig::default(),
+        TunnelSessionMode::Interactive(io),
+        opts,
+    )
+    .await
 }
 
 /// Execute a single non-PTY remote command using standard stdio streams.
@@ -147,14 +225,19 @@ pub async fn exec_node_command_with_options(
     io: ExecIo,
     opts: ConnectOptions,
 ) -> Result<i32, AppError> {
-    let chain = connect_target_chain(cfg, node, known_hosts_path, prompter, opts).await?;
-    let channel = chain.target_handle.channel_open_session().await?;
-    let code = run_exec_session(channel, command, io).await?;
-    let _ = chain
-        .target_handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
-    Ok(code)
+    run_node_with_forwards(
+        cfg,
+        node,
+        known_hosts_path,
+        prompter,
+        &ForwardConfig::default(),
+        TunnelSessionMode::Exec {
+            command: command.to_string(),
+            io,
+        },
+        opts,
+    )
+    .await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

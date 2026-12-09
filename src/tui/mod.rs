@@ -31,7 +31,8 @@ use crate::tui::filter::{build_visible_nodes_in_group, cycle_group_filter, SortM
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
 use crate::tui::render::{
-    compute_terminal_pane_sizes, render_app, AppView, IoInputMode, IoPromptState, RenderContext,
+    compute_terminal_pane_sizes, render_app, AppView, CommandSnippet, IoInputMode, IoPromptState,
+    RenderContext, SnippetsState,
 };
 use crate::tui::session::{
     open_ssh_channel_for_tab, spawn_tab_channel_task, SessionManager, TabStatus, WorkspaceFocus,
@@ -541,6 +542,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let mut mutation_state = TuiMutationState::default();
     let mut form: Option<NodeFormState> = None;
     let mut io_prompt: Option<IoPromptState> = None;
+    let mut snippets: Option<SnippetsState> = None;
     let mut history = load_recent_connections(&history_path, 10);
     let mut history_cursor: usize = 0;
     let mut status_message: Option<String> =
@@ -665,6 +667,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 config_path: &cfg_display,
                 cfg: &cfg,
                 connecting: list_state.connecting.as_ref(),
+                snippets: snippets.as_ref(),
             };
             render_app(f, &ctx);
         })?;
@@ -945,7 +948,28 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     &mut status_message,
                 );
             }
+            AppView::Snippets => {
+                if let Some(state) = snippets.as_mut() {
+                    handle_snippets_key(
+                        key,
+                        state,
+                        &mut view,
+                        &mut session_mgr,
+                        &mut status_message,
+                    );
+                } else {
+                    view = AppView::List;
+                }
+            }
             AppView::List => {
+                if key.code == KeyCode::F(9)
+                    || (key.modifiers.contains(KeyModifiers::ALT)
+                        && matches!(key.code, KeyCode::Char('s' | 'S')))
+                {
+                    snippets = Some(load_snippets_for_config(&resolved.path));
+                    view = AppView::Snippets;
+                    continue;
+                }
                 if handle_workspace_global_key(
                     key,
                     &mut list_state,
@@ -1853,6 +1877,106 @@ pub fn handle_terminal_copy_or_scroll_key(
     }
 
     Some(TerminalCopyAction::None)
+}
+
+/// Load custom snippets from `<config_dir>/snippets.yaml` combined with built-in defaults.
+pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState {
+    #[derive(serde::Deserialize)]
+    struct SnippetsFile {
+        #[serde(default)]
+        snippets: Vec<CommandSnippet>,
+    }
+
+    let mut items = Vec::new();
+    if let Some(dir) = config_path.parent() {
+        let snippets_path = dir.join("snippets.yaml");
+        if let Ok(raw) = fs::read_to_string(&snippets_path) {
+            if let Ok(parsed) = serde_yaml::from_str::<SnippetsFile>(&raw) {
+                items.extend(parsed.snippets);
+            }
+        }
+    }
+
+    let defaults = [
+        ("系统负载与内存", "uptime && free -h"),
+        ("磁盘空间统计", "df -hT"),
+        ("监听端口排查", "ss -tulpn"),
+        ("近期系统日志", "journalctl -n 50 --no-pager"),
+        ("异常服务检查", "systemctl --failed"),
+        (
+            "运行中容器",
+            "docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"",
+        ),
+    ];
+    for (title, command) in defaults {
+        if !items.iter().any(|s| s.command == command) {
+            items.push(CommandSnippet {
+                title: title.to_string(),
+                command: command.to_string(),
+            });
+        }
+    }
+
+    SnippetsState { items, cursor: 0 }
+}
+
+/// Handle key navigation and actions inside the Snippets popup modal.
+pub fn handle_snippets_key(
+    key: KeyEvent,
+    state: &mut SnippetsState,
+    view: &mut AppView,
+    session_mgr: &mut SessionManager,
+    status_message: &mut Option<String>,
+) {
+    let len = state.items.len();
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+            *view = AppView::List;
+        }
+        KeyCode::Up | KeyCode::Char('k') if len > 0 => {
+            state.cursor = if state.cursor == 0 {
+                len - 1
+            } else {
+                state.cursor - 1
+            };
+        }
+        KeyCode::Down | KeyCode::Char('j') if len > 0 => {
+            state.cursor = (state.cursor + 1) % len;
+        }
+        KeyCode::Enter => {
+            if let Some(snip) = state.items.get(state.cursor) {
+                if session_mgr.has_tabs() {
+                    let payload = format!("{}\n", snip.command);
+                    session_mgr.send_bytes_to_focused(payload.as_bytes());
+                    session_mgr.show_inspector = false;
+                    session_mgr.focus = WorkspaceFocus::Terminal;
+                    *status_message = Some(format!("已发送片段: {}", snip.title));
+                } else {
+                    *status_message = Some("请先打开至少一个会话标签页".to_string());
+                }
+            }
+            *view = AppView::List;
+        }
+        KeyCode::Char('b' | 'B') => {
+            if let Some(snip) = state.items.get(state.cursor) {
+                let sent = session_mgr.broadcast_command(&snip.command);
+                *status_message = Some(format!(
+                    "已广播片段 '{}' 到 {} 个活跃会话",
+                    snip.title, sent
+                ));
+            }
+            *view = AppView::List;
+        }
+        KeyCode::Tab | KeyCode::Char('e' | 'E') => {
+            if let Some(snip) = state.items.get(state.cursor) {
+                session_mgr.compose_input = TextInput::new(&snip.command);
+                session_mgr.focus = WorkspaceFocus::ComposeBar;
+                *status_message = Some(format!("已填入广播栏: {}", snip.title));
+            }
+            *view = AppView::List;
+        }
+        _ => {}
+    }
 }
 
 /// Build the initial export menu modal state.
