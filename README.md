@@ -69,12 +69,13 @@ sshm
 | 打开会话 Tab / 直连 | `Enter` / `1-9`（宽屏开启标签页，`o` / `F4` 原生全屏 PTY） |
 | 侧边栏 ↔ 终端焦点 | `F2` / `Ctrl+B`（无标签页时 `\` / `Ctrl+B` 显隐侧边栏） |
 | 切换标签页 / 分屏 | `Alt+1-9` / `Alt+←→` · `F3`（单窗/左右/上下分屏）· `Alt+P` 切窗格 |
+| 终端回滚 / 搜索 / 复制 | `Shift+PgUp/Dn`（`Alt+↑↓`）· `F7` / `Alt+/` 搜索 · `F8` / `Alt+V` 选区复制 |
 | 命令广播栏 / 关 Tab | `F6` / `Alt+B` · `Ctrl+W` · `Alt+0` 切回详情拓扑 |
 | 进入搜索模式 | `/` 或 `Ctrl+F`（支持 `#tag`、`@分组`，`Enter` 锁定筛选，`ESC` 清除） |
 | 添加 / 编辑 / 克隆 | `a` / `e` / `c`（表单：`↑↓/Tab` 切字段，`←→/Enter` 切选项或编辑，`Ctrl+S` 保存） |
 | 删除 / 撤销删除 | `d`（`Enter` 确认，`ESC` 退出删除模式）/ `u` |
 | 预览 / 排序 / 探活 | `p` / `s`（按组→按名→按状态）/ `F5`（`Ctrl+R` 刷新探活） |
-| 导出 / 导入配置 | `x`（完整/脱敏 Base64、YAML 文件、SSH Config）/ `i`（Base64 或 YAML 文件） |
+| 导出 / 导入配置 | `x`（完整/脱敏 Base64、YAML 文件、SSH Config）/ `i`（Base64、YAML 或 SSH Config） |
 | 最近连接 / 主题 | `r`（支持选中重连）/ `t`（12 套 TrueColor 主题实时预览） |
 | 帮助 / 退出 | `h` / `q` |
 | 优雅重置 | `Ctrl+C`（清过滤、退出搜索与删除模式） |
@@ -86,6 +87,8 @@ sshm
 ```bash
 sshm prod                  # 搜索"prod"，单结果直接 SSH 连接
 sshm prod -- uname -a      # 非交互执行远程命令（保留标准输出与退出码）
+sshm "#web" -- uptime      # 对匹配的多个节点并行执行（支持 #tag / @分组）
+sshm "#web" --parallel 4 --format json -- hostname  # 限制并发并输出 JSON
 sshm db-server             # 多结果列出选项
 ```
 

@@ -9,10 +9,14 @@ use ssh_manager::config::{
 use ssh_manager::error::{AppError, VERSION};
 use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
-use ssh_manager::ssh::{connect_node, default_known_hosts_path, exec_node_command, TtyPrompter};
+use ssh_manager::ssh::{
+    connect_node, default_known_hosts_path, exec_node_command, exec_nodes_parallel, ConnectOptions,
+    TtyPrompter,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::process;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize)]
@@ -27,6 +31,16 @@ struct JsonNodeItem<'a> {
     tags: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     jump: Option<&'a str>,
+}
+
+fn print_prefixed_output(name: &str, text: &str, to_stderr: bool) {
+    for line in text.lines() {
+        if to_stderr {
+            eprintln!("[{name}] {line}");
+        } else {
+            println!("[{name}] {line}");
+        }
+    }
 }
 
 fn run() -> Result<i32, AppError> {
@@ -196,7 +210,7 @@ fn run() -> Result<i32, AppError> {
 
         match matches.len() {
             0 => return Err(AppError::Message(format!("无匹配节点: {keyword}"))),
-            1 => {
+            1 if args.command.is_empty() || args.format == OutputFormat::Text => {
                 let (_idx, node) = matches[0];
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -217,6 +231,57 @@ fn run() -> Result<i32, AppError> {
                     &TtyPrompter,
                     &command,
                 ));
+            }
+            _ if !args.command.is_empty() => {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64;
+                let history_path = default_history_path(&home);
+                let target_nodes: Vec<_> = matches
+                    .iter()
+                    .map(|(_, node)| {
+                        let _ = record_connection(&history_path, &node.name, &node.host, ts);
+                        (*node).clone()
+                    })
+                    .collect();
+                let known_hosts = default_known_hosts_path(&home);
+                let command = args.command.join(" ");
+                let rt = tokio::runtime::Runtime::new()?;
+                let outcomes = rt.block_on(exec_nodes_parallel(
+                    &cfg,
+                    &target_nodes,
+                    &known_hosts,
+                    Arc::new(TtyPrompter),
+                    &command,
+                    args.parallel,
+                    ConnectOptions::default(),
+                ));
+
+                match args.format {
+                    OutputFormat::Json => {
+                        let json = serde_json::to_string_pretty(&outcomes)
+                            .map_err(|e| AppError::Message(e.to_string()))?;
+                        println!("{json}");
+                    }
+                    OutputFormat::Text => {
+                        for outcome in &outcomes {
+                            print_prefixed_output(&outcome.name, &outcome.stdout, false);
+                            print_prefixed_output(&outcome.name, &outcome.stderr, true);
+                            if let Some(err) = &outcome.error {
+                                eprintln!("[{}] 错误: {err}", outcome.name);
+                            } else if outcome.exit_code != 0 && outcome.stderr.trim().is_empty() {
+                                eprintln!("[{}] 退出码: {}", outcome.name, outcome.exit_code);
+                            }
+                        }
+                    }
+                }
+
+                let fail_code = outcomes
+                    .iter()
+                    .find(|o| o.error.is_some() || o.exit_code != 0)
+                    .map(|o| if o.exit_code != 0 { o.exit_code } else { 1 });
+                return Ok(fail_code.unwrap_or(0));
             }
             count => {
                 println!("找到 {count} 个匹配节点:");

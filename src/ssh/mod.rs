@@ -8,9 +8,15 @@ use crate::error::AppError;
 use crate::ssh::jump::{connect_session_chain, ConnectedChain};
 use crate::ssh::pty::{run_exec_session, run_interactive_session};
 use russh::client as russh_client;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::AsyncWrite;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 pub use auth::{InteractionPrompt, TtyPrompter};
 pub use pty::{ExecIo, SessionIo};
@@ -149,4 +155,155 @@ pub async fn exec_node_command_with_options(
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;
     Ok(code)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NodeExecOutcome {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub error: Option<String>,
+}
+
+struct SharedBufferWriter(Arc<Mutex<Vec<u8>>>);
+
+impl AsyncWrite for SharedBufferWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct SerializedPrompter {
+    inner: Arc<dyn InteractionPrompt>,
+    lock: Mutex<()>,
+}
+
+impl InteractionPrompt for SerializedPrompter {
+    fn prompt_secret(&self, prompt: &str) -> Result<String, AppError> {
+        let _guard = self.lock.lock().unwrap();
+        self.inner.prompt_secret(prompt)
+    }
+
+    fn prompt_text(&self, prompt: &str) -> Result<String, AppError> {
+        let _guard = self.lock.lock().unwrap();
+        self.inner.prompt_text(prompt)
+    }
+
+    fn confirm_host_key(
+        &self,
+        host: &str,
+        port: u16,
+        key_type: &str,
+        fingerprint: &str,
+    ) -> Result<bool, AppError> {
+        let _guard = self.lock.lock().unwrap();
+        self.inner
+            .confirm_host_key(host, port, key_type, fingerprint)
+    }
+}
+
+/// Execute a non-PTY remote command concurrently across multiple nodes, bounded by
+/// `concurrency` and returning captured results in the original node order.
+pub async fn exec_nodes_parallel(
+    cfg: &ConfigFile,
+    nodes: &[Node],
+    known_hosts_path: &Path,
+    prompter: Arc<dyn InteractionPrompt>,
+    command: &str,
+    concurrency: usize,
+    opts: ConnectOptions,
+) -> Vec<NodeExecOutcome> {
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+
+    let cfg_arc = Arc::new(cfg.clone());
+    let kh_arc = Arc::new(known_hosts_path.to_path_buf());
+    let cmd_arc = Arc::new(command.to_string());
+    let sem = Arc::new(Semaphore::new(concurrency.max(1)));
+    let serialized_prompter = Arc::new(SerializedPrompter {
+        inner: prompter,
+        lock: Mutex::new(()),
+    });
+
+    let mut join_set = JoinSet::new();
+    for (idx, node) in nodes.iter().cloned().enumerate() {
+        let cfg_cloned = Arc::clone(&cfg_arc);
+        let kh_cloned = Arc::clone(&kh_arc);
+        let cmd_cloned = Arc::clone(&cmd_arc);
+        let sem_cloned = Arc::clone(&sem);
+        let prompt_cloned = Arc::clone(&serialized_prompter);
+        let opts_cloned = opts.clone();
+
+        join_set.spawn(async move {
+            let _permit = sem_cloned.acquire_owned().await.ok();
+            let out_buf = Arc::new(Mutex::new(Vec::new()));
+            let err_buf = Arc::new(Mutex::new(Vec::new()));
+            let io = ExecIo::Piped {
+                stdin: Box::new(tokio::io::empty()),
+                stdout: Box::new(SharedBufferWriter(Arc::clone(&out_buf))),
+                stderr: Box::new(SharedBufferWriter(Arc::clone(&err_buf))),
+            };
+
+            let res = exec_node_command_with_options(
+                &cfg_cloned,
+                &node,
+                &kh_cloned,
+                prompt_cloned.as_ref(),
+                &cmd_cloned,
+                io,
+                opts_cloned,
+            )
+            .await;
+
+            let stdout = String::from_utf8_lossy(&out_buf.lock().unwrap()).into_owned();
+            let stderr = String::from_utf8_lossy(&err_buf.lock().unwrap()).into_owned();
+            let outcome = match res {
+                Ok(code) => NodeExecOutcome {
+                    name: node.name,
+                    host: node.host,
+                    port: node.port,
+                    exit_code: code,
+                    stdout,
+                    stderr,
+                    error: None,
+                },
+                Err(err) => NodeExecOutcome {
+                    name: node.name,
+                    host: node.host,
+                    port: node.port,
+                    exit_code: err.exit_code(),
+                    stdout,
+                    stderr,
+                    error: Some(err.to_string()),
+                },
+            };
+            (idx, outcome)
+        });
+    }
+
+    let mut collected = Vec::with_capacity(nodes.len());
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(item) = joined {
+            collected.push(item);
+        }
+    }
+    collected.sort_by_key(|(idx, _)| *idx);
+    collected.into_iter().map(|(_, outcome)| outcome).collect()
 }

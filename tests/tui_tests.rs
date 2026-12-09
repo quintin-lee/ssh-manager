@@ -18,12 +18,13 @@ use ssh_manager::tui::render::{
 use ssh_manager::tui::session::{
     SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
 };
-use ssh_manager::tui::terminal::{encode_key_event, TermScreen};
+use ssh_manager::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen};
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
-    handle_export_io_key, handle_list_key_event, handle_workspace_global_key, open_export_prompt,
-    resolve_history_node, ListCommand, ListUiState,
+    handle_export_io_key, handle_import_io_key, handle_list_key_event,
+    handle_terminal_copy_or_scroll_key, handle_workspace_global_key, open_export_prompt,
+    open_import_prompt, resolve_history_node, ListCommand, ListUiState, TerminalCopyAction,
 };
 use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
@@ -1278,4 +1279,207 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
     assert!(decode_config_base64(full_b64)
         .unwrap()
         .contains("SuperSecret123"));
+}
+
+#[test]
+fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
+    let mut screen = TermScreen::new(40, 6);
+    for i in 1..=12 {
+        let line = match i {
+            2 => "WARN: disk-usage 95% 日志告警\r\n".to_string(),
+            8 => "warn: cpu-load high\r\n".to_string(),
+            _ => format!("info-line-{i:02}\r\n"),
+        };
+        screen.feed_bytes(line.as_bytes());
+    }
+
+    // F7 enters terminal search typing mode
+    assert_eq!(
+        handle_terminal_copy_or_scroll_key(
+            &mut screen,
+            KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE)
+        ),
+        Some(TerminalCopyAction::None)
+    );
+    assert!(screen.copy_mode.as_ref().unwrap().search_typing);
+
+    for ch in "warn".chars() {
+        handle_terminal_copy_or_scroll_key(
+            &mut screen,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+        );
+    }
+    let cm = screen.copy_mode.as_ref().unwrap();
+    assert_eq!(cm.matches.len(), 2);
+
+    // Confirm search typing, then cycle matches cleanly into scrollback history
+    handle_terminal_copy_or_scroll_key(
+        &mut screen,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert!(!screen.copy_mode.as_ref().unwrap().search_typing);
+    let first_jump = screen.copy_mode.as_ref().unwrap().active_match;
+    handle_terminal_copy_or_scroll_key(
+        &mut screen,
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+    );
+    let second_jump = screen.copy_mode.as_ref().unwrap().active_match;
+    assert_ne!(first_jump, second_jump);
+    assert!(screen.view_offset() > 0);
+
+    // Toggle backward and back to scrollback WARN row, select to line end ($), and yank
+    handle_terminal_copy_or_scroll_key(
+        &mut screen,
+        KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT),
+    );
+    handle_terminal_copy_or_scroll_key(
+        &mut screen,
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+    );
+    handle_terminal_copy_or_scroll_key(
+        &mut screen,
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+    );
+    handle_terminal_copy_or_scroll_key(
+        &mut screen,
+        KeyEvent::new(KeyCode::Char('$'), KeyModifiers::NONE),
+    );
+    let copied_action = handle_terminal_copy_or_scroll_key(
+        &mut screen,
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+    );
+    match copied_action {
+        Some(TerminalCopyAction::Copied(text)) => {
+            assert_eq!(text, "WARN: disk-usage 95% 日志告警");
+            let osc = encode_osc52_copy(&text);
+            assert!(osc.starts_with("\x1b]52;c;"));
+            assert!(osc.ends_with('\x07'));
+        }
+        other => panic!("expected Copied action, got {other:?}"),
+    }
+    assert!(screen.copy_mode.is_none());
+
+    // Verify TestBackend renders active search badge in terminal pane title
+    let n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    let cfg = ConfigFile {
+        nodes: vec![n1.clone()],
+    };
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let mut mgr = SessionManager::new();
+    let tx_event = mgr.event_sender();
+    let (cmd_tx, _rx) = mpsc::unbounded_channel();
+    let id = mgr.add_tab(n1, 60, 10, cmd_tx);
+    tx_event
+        .send(SessionEvent::Output {
+            id,
+            bytes: b"hello match world\r\n".to_vec(),
+        })
+        .unwrap();
+    mgr.poll_events();
+    let tab_screen = &mut mgr.focused_tab_mut().unwrap().screen;
+    handle_terminal_copy_or_scroll_key(
+        tab_screen,
+        KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE),
+    );
+    for ch in "match".chars() {
+        handle_terminal_copy_or_scroll_key(
+            tab_screen,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+        );
+    }
+
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(110, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: Some(&mgr),
+        status_message: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("搜索: match"));
+}
+
+#[test]
+fn test_tui_import_ssh_config_menu_appends_nodes() {
+    let tmp = TempDir::new().unwrap();
+    let ssh_dir = tmp.path().join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::write(
+        ssh_dir.join("config"),
+        "Host existing\n    HostName 10.0.0.1\n\nHost imported-host\n    HostName 10.0.0.99\n    User ops\n",
+    )
+    .unwrap();
+
+    let cfg_path = tmp.path().join("config.yaml");
+    let mut raw_yaml =
+        "# Keep top comment\nnodes:\n  - name: existing\n    host: 10.0.0.1\n".to_string();
+    std::fs::write(&cfg_path, &raw_yaml).unwrap();
+    let mut cfg = ssh_manager::config::model::parse_config_str(&raw_yaml).unwrap();
+
+    let mut io_opt = Some(open_import_prompt());
+    let mut view = AppView::ImportMenu;
+    let mut status = None;
+
+    // Select option 3 (OpenSSH config), leave input blank to default to ~/.ssh/config, press Enter
+    handle_import_io_key(
+        KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        &mut io_opt,
+        &mut view,
+        &cfg_path,
+        tmp.path(),
+        &mut raw_yaml,
+        &mut cfg,
+        &mut status,
+    );
+    let modified = handle_import_io_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut io_opt,
+        &mut view,
+        &cfg_path,
+        tmp.path(),
+        &mut raw_yaml,
+        &mut cfg,
+        &mut status,
+    );
+    assert!(modified);
+    assert!(io_opt.is_none());
+    assert_eq!(view, AppView::List);
+    assert_eq!(cfg.nodes.len(), 2);
+    assert_eq!(cfg.nodes[1].name, "imported-host");
+    assert_eq!(cfg.nodes[1].user, "ops");
+    assert!(raw_yaml.contains("# Keep top comment"));
+    assert!(status.unwrap().contains("导入 1 个主机"));
 }

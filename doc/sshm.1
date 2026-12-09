@@ -52,7 +52,10 @@ Toggle delete mode (Enter confirms) or undo last deletion
 Preview selected node details or refresh TCP health probes
 .TP
 .B x / i
-Export configuration (full/redacted Base64, YAML file, or OpenSSH config) or import configuration (Base64 or YAML file)
+Export configuration (full/redacted Base64, YAML file, or OpenSSH config) or import configuration (Base64, YAML file, or incremental OpenSSH config)
+.TP
+.B F7 / Alt+/ , F8 / Alt+V
+Inside embedded terminal: search scrollback/screen (\fBn\fR/\fBN\fR to jump) or enter selection copy mode (\fBSpace\fR/\fBv\fR toggle anchor, \fBy\fR/\fBEnter\fR copy via OSC 52 / system clipboard)
 .TP
 .B r
 Show recent connections history (supports interactive reconnect)
@@ -72,8 +75,11 @@ Search nodes by keyword (supports \fB#tag\fR). If exactly one match, connect dir
 If multiple matches, list them with details.
 .PP
 \fBsshm \fIkeyword\fR \fB\-\-\fR \fIcommand\fR ...
-Execute \fIcommand\fR remotely without allocating a PTY, streaming stdout/stderr cleanly and propagating the remote exit code.
+Execute \fIcommand\fR remotely without allocating a PTY. On a single match, streams stdout/stderr directly and propagates the remote exit code. On multiple matches (e.g., \fB#tag\fR or \fB@group\fR), executes in parallel across all matched hosts with \fB[name]\fR prefixes (or \fB\-\-format json\fR).
 .SH OPTIONS
+.TP
+.BI \-\-parallel " n"
+Maximum concurrent SSH execution tasks when running commands across multiple matched nodes (default: 8)
 .TP
 .BR \-h , " --help"
 Show help message and exit

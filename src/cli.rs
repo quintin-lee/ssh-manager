@@ -40,6 +40,9 @@ pub struct CliArgs {
     #[arg(long = "format", value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 
+    #[arg(long = "parallel", default_value_t = 8, value_name = "N")]
+    pub parallel: usize,
+
     #[arg(value_name = "KEYWORD")]
     pub keyword: Option<String>,
 
@@ -59,7 +62,7 @@ SSH Manager v{VERSION} - SSH connection management tool
 
 Usage:
   sshm [keyword]        Search & connect directly
-  sshm <keyword> -- cmd Execute remote command without PTY
+  sshm <keyword> -- cmd Execute command on 1 match or in parallel (#tag/@group)
   sshm                  Interactive mode (arrow keys, real-time filter)
 
 Options:
@@ -71,6 +74,7 @@ Options:
   --export-ssh-config   Export nodes to SSH config format
   --list                List nodes (use --format json for machine-readable output)
   --format <fmt>        Output format: text (default), json
+  --parallel <n>        Max concurrent SSH exec tasks (default: 8)
 
 Interactive keys:
   ↑↓ / jk / Home End    Navigate     Enter / o / 1-9 Tab / Native PTY / Quick

@@ -264,9 +264,18 @@ fn test_cli_remote_exec_args_and_help() {
     assert_eq!(parsed.keyword.as_deref(), Some("prod-web"));
     assert_eq!(parsed.command, vec!["ls", "-la", "/var/log"]);
 
+    let parsed_par =
+        CliArgs::try_parse_from(["sshm", "--parallel", "4", "#web", "--", "uname", "-a"])
+            .expect("parse parallel tag exec args");
+    assert_eq!(parsed_par.parallel, 4);
+    assert_eq!(parsed_par.keyword.as_deref(), Some("#web"));
+    assert_eq!(parsed_par.command, vec!["uname", "-a"]);
+
     let out_h = Command::new(sshm_bin()).arg("--help").output().unwrap();
     assert_eq!(out_h.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out_h.stdout).contains("sshm <keyword> -- cmd"));
+    let help_text = String::from_utf8_lossy(&out_h.stdout);
+    assert!(help_text.contains("sshm <keyword> -- cmd"));
+    assert!(help_text.contains("--parallel"));
 
     let tmp = TempDir::new().unwrap();
     let cfg = tmp.path().join("config.yaml");

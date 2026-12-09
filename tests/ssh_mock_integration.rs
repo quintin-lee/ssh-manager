@@ -6,8 +6,8 @@ use ssh_key::{PrivateKey, PublicKey};
 use ssh_manager::config::model::{AuthType, ConfigFile, Node};
 use ssh_manager::error::AppError;
 use ssh_manager::ssh::{
-    connect_node_with_options, exec_node_command_with_options, ConnectOptions, ExecIo,
-    InteractionPrompt, SessionIo,
+    connect_node_with_options, exec_node_command_with_options, exec_nodes_parallel, ConnectOptions,
+    ExecIo, InteractionPrompt, SessionIo,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -854,4 +854,56 @@ async fn test_exec_node_command_streams_and_exit_status() {
         String::from_utf8_lossy(&err_fail.lock().unwrap()),
         "failing\n"
     );
+}
+
+#[tokio::test]
+async fn test_exec_nodes_parallel_captures_results_and_exit_codes() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let addr1 = spawn_mock_server(15, MockAuthMode::Password("pw".to_string()), false).await;
+    let addr2 = spawn_mock_server(16, MockAuthMode::Password("pw".to_string()), false).await;
+
+    let mut n1 = make_node("web-1", addr1, AuthType::Pass, "pw");
+    n1.tags = "web,prod".to_string();
+    let mut n2 = make_node("web-2", addr2, AuthType::Pass, "pw");
+    n2.tags = "web,prod".to_string();
+    // Closed ephemeral port to verify error isolation in parallel batch
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let mut n3 = make_node("web-down", closed_addr, AuthType::Pass, "pw");
+    n3.tags = "web".to_string();
+
+    let cfg = ConfigFile {
+        nodes: vec![n1.clone(), n2.clone(), n3.clone()],
+    };
+    let targets = vec![n1, n2, n3];
+    let prompter = Arc::new(ScriptedPrompter::new(""));
+
+    let outcomes = exec_nodes_parallel(
+        &cfg,
+        &targets,
+        &known,
+        prompter,
+        "uname -a",
+        2,
+        ConnectOptions::default(),
+    )
+    .await;
+
+    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes[0].name, "web-1");
+    assert_eq!(outcomes[0].exit_code, 0);
+    assert_eq!(outcomes[0].stdout, "Linux mock-host\n");
+    assert_eq!(outcomes[0].stderr, "warn: mock\n");
+    assert!(outcomes[0].error.is_none());
+
+    assert_eq!(outcomes[1].name, "web-2");
+    assert_eq!(outcomes[1].exit_code, 0);
+    assert_eq!(outcomes[1].stdout, "Linux mock-host\n");
+    assert!(outcomes[1].error.is_none());
+
+    assert_eq!(outcomes[2].name, "web-down");
+    assert_ne!(outcomes[2].exit_code, 0);
+    assert!(outcomes[2].error.is_some());
 }

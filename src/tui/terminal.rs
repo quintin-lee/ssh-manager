@@ -1,3 +1,5 @@
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -269,6 +271,29 @@ enum ParseState {
     OscEsc,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermPos {
+    pub abs_row: usize,
+    pub col: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSearchMatch {
+    pub abs_row: usize,
+    pub start_col: u16,
+    pub end_col: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermCopyState {
+    pub cursor: TermPos,
+    pub anchor: Option<TermPos>,
+    pub search_query: String,
+    pub search_typing: bool,
+    pub matches: Vec<TermSearchMatch>,
+    pub active_match: Option<usize>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TermScreen {
     primary: ScreenBuffer,
@@ -283,6 +308,7 @@ pub struct TermScreen {
     pub cursor_visible: bool,
     pub application_cursor_keys: bool,
     pub bracketed_paste: bool,
+    pub copy_mode: Option<TermCopyState>,
 }
 
 impl TermScreen {
@@ -300,6 +326,7 @@ impl TermScreen {
             cursor_visible: true,
             application_cursor_keys: false,
             bracketed_paste: false,
+            copy_mode: None,
         }
     }
 
@@ -862,6 +889,314 @@ impl TermScreen {
             .and_then(|r| r.get(col as usize))
             .copied()
     }
+
+    pub fn total_lines(&self) -> usize {
+        let buf = self.active_buf();
+        let sb = if self.use_alternate {
+            0
+        } else {
+            buf.scrollback.len()
+        };
+        sb + buf.rows as usize
+    }
+
+    fn row_cells_abs(&self, abs_row: usize) -> Option<&[TermCell]> {
+        let buf = self.active_buf();
+        let sb_len = if self.use_alternate {
+            0
+        } else {
+            buf.scrollback.len()
+        };
+        if abs_row < sb_len {
+            buf.scrollback.get(abs_row).map(Vec::as_slice)
+        } else {
+            buf.cells.get(abs_row - sb_len).map(Vec::as_slice)
+        }
+    }
+
+    fn line_text_abs(&self, abs_row: usize) -> String {
+        let Some(row) = self.row_cells_abs(abs_row) else {
+            return String::new();
+        };
+        let s: String = row.iter().filter(|c| c.width > 0).map(|c| c.ch).collect();
+        s.trim_end().to_string()
+    }
+
+    fn ensure_row_visible(&mut self, abs_row: usize) {
+        if self.use_alternate {
+            return;
+        }
+        let sb_len = self.primary.scrollback.len();
+        let rows = self.primary.rows.max(1) as usize;
+        let offset = self.primary.view_offset.min(sb_len);
+        let vis_start = sb_len.saturating_sub(offset);
+        let vis_end = vis_start + rows;
+        if abs_row < vis_start {
+            self.primary.view_offset = (sb_len - abs_row).min(sb_len);
+        } else if abs_row >= vis_end {
+            let new_start = abs_row + 1 - rows;
+            self.primary.view_offset = sb_len.saturating_sub(new_start);
+        }
+    }
+
+    pub fn enter_copy_mode(&mut self, start_search: bool) {
+        let buf = self.active_buf();
+        let sb_len = if self.use_alternate {
+            0
+        } else {
+            buf.scrollback.len()
+        };
+        let offset = self.view_offset();
+        let (abs_row, col) = if offset > 0 {
+            (sb_len.saturating_sub(offset), 0)
+        } else {
+            (sb_len + buf.cursor_row as usize, buf.cursor_col)
+        };
+        let max_row = self.total_lines().saturating_sub(1);
+        let max_col = buf.cols.saturating_sub(1);
+        self.copy_mode = Some(TermCopyState {
+            cursor: TermPos {
+                abs_row: abs_row.min(max_row),
+                col: col.min(max_col),
+            },
+            anchor: None,
+            search_query: String::new(),
+            search_typing: start_search,
+            matches: Vec::new(),
+            active_match: None,
+        });
+    }
+
+    pub fn exit_copy_mode(&mut self) {
+        self.copy_mode = None;
+    }
+
+    pub fn move_copy_cursor(&mut self, drow: isize, dcol: isize) {
+        let total_rows = self.total_lines();
+        let (cols, _) = self.size();
+        if total_rows == 0 || cols == 0 {
+            return;
+        }
+        let Some(ref mut cm) = self.copy_mode else {
+            return;
+        };
+        let new_row = (cm.cursor.abs_row as isize + drow).clamp(0, (total_rows - 1) as isize);
+        let new_col = (cm.cursor.col as isize + dcol).clamp(0, (cols - 1) as isize);
+        cm.cursor.abs_row = new_row as usize;
+        cm.cursor.col = new_col as u16;
+        self.ensure_row_visible(new_row as usize);
+    }
+
+    pub fn set_copy_cursor_pos(&mut self, abs_row: usize, col: u16) {
+        let total_rows = self.total_lines();
+        let (cols, _) = self.size();
+        if total_rows == 0 || cols == 0 {
+            return;
+        }
+        let target_row = abs_row.min(total_rows - 1);
+        let target_col = col.min(cols - 1);
+        if let Some(ref mut cm) = self.copy_mode {
+            cm.cursor = TermPos {
+                abs_row: target_row,
+                col: target_col,
+            };
+            self.ensure_row_visible(target_row);
+        }
+    }
+
+    pub fn copy_cursor_to_line_end(&mut self) {
+        let Some(abs_row) = self.copy_mode.as_ref().map(|c| c.cursor.abs_row) else {
+            return;
+        };
+        let end_col = self
+            .row_cells_abs(abs_row)
+            .and_then(|cells| {
+                cells
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, c)| c.width > 0 && c.ch != ' ')
+                    .map(|(idx, _)| idx as u16)
+            })
+            .unwrap_or(0);
+        self.set_copy_cursor_pos(abs_row, end_col);
+    }
+
+    pub fn toggle_copy_selection(&mut self) {
+        if let Some(ref mut cm) = self.copy_mode {
+            if cm.anchor.is_some() {
+                cm.anchor = None;
+            } else {
+                cm.anchor = Some(cm.cursor);
+            }
+        }
+    }
+
+    fn normalized_selection(&self) -> Option<(TermPos, TermPos)> {
+        let cm = self.copy_mode.as_ref()?;
+        let anchor = cm.anchor?;
+        if (anchor.abs_row, anchor.col) <= (cm.cursor.abs_row, cm.cursor.col) {
+            Some((anchor, cm.cursor))
+        } else {
+            Some((cm.cursor, anchor))
+        }
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.normalized_selection()?;
+        let mut lines = Vec::with_capacity(end.abs_row - start.abs_row + 1);
+        for row_idx in start.abs_row..=end.abs_row {
+            let Some(cells) = self.row_cells_abs(row_idx) else {
+                lines.push(String::new());
+                continue;
+            };
+            let min_c = if row_idx == start.abs_row {
+                let mut c = start.col as usize;
+                if c > 0 && cells.get(c).is_some_and(|cell| cell.width == 0) {
+                    c -= 1;
+                }
+                c
+            } else {
+                0
+            };
+            let max_c = if row_idx == end.abs_row {
+                (end.col as usize).min(cells.len().saturating_sub(1))
+            } else {
+                cells.len().saturating_sub(1)
+            };
+            let mut line = String::new();
+            for cell in &cells[min_c..=max_c] {
+                if cell.width > 0 {
+                    line.push(cell.ch);
+                }
+            }
+            lines.push(line.trim_end().to_string());
+        }
+        Some(lines.join("\n"))
+    }
+
+    pub fn copy_current_line_text(&self) -> Option<String> {
+        let cm = self.copy_mode.as_ref()?;
+        Some(self.line_text_abs(cm.cursor.abs_row))
+    }
+
+    pub fn update_copy_search(&mut self, query: String) {
+        let total = self.total_lines();
+        let needle = query.to_lowercase();
+        let mut matches = Vec::new();
+        if !needle.is_empty() {
+            for abs_row in 0..total {
+                let Some(cells) = self.row_cells_abs(abs_row) else {
+                    continue;
+                };
+                let mut glyphs: Vec<(u16, u8, char)> = Vec::new();
+                for (col_idx, cell) in cells.iter().enumerate() {
+                    if cell.width > 0 {
+                        glyphs.push((col_idx as u16, cell.width, cell.ch));
+                    }
+                }
+                while glyphs.last().is_some_and(|(_, _, ch)| *ch == ' ') {
+                    glyphs.pop();
+                }
+                if glyphs.is_empty() {
+                    continue;
+                }
+                let mut hay = String::new();
+                let mut byte_to_glyph = Vec::new();
+                for (g_idx, (_, _, ch)) in glyphs.iter().enumerate() {
+                    for lc in ch.to_lowercase() {
+                        let start = hay.len();
+                        hay.push(lc);
+                        while byte_to_glyph.len() < hay.len() {
+                            byte_to_glyph.push(g_idx);
+                        }
+                        let _ = start;
+                    }
+                }
+                let mut search_from = 0usize;
+                while search_from < hay.len() {
+                    let Some(rel) = hay[search_from..].find(&needle) else {
+                        break;
+                    };
+                    let b_start = search_from + rel;
+                    let b_end = b_start + needle.len();
+                    if let (Some(&g_start), Some(&g_last)) = (
+                        byte_to_glyph.get(b_start),
+                        byte_to_glyph.get(b_end.saturating_sub(1)),
+                    ) {
+                        let start_col = glyphs[g_start].0;
+                        let last = glyphs[g_last];
+                        let end_col = last.0 + u16::from(last.1.saturating_sub(1));
+                        matches.push(TermSearchMatch {
+                            abs_row,
+                            start_col,
+                            end_col,
+                        });
+                    }
+                    search_from = b_end;
+                }
+            }
+        }
+
+        let jump_idx = if matches.is_empty() {
+            None
+        } else {
+            let cur_row = self.copy_mode.as_ref().map_or(0, |c| c.cursor.abs_row);
+            Some(
+                matches
+                    .iter()
+                    .rposition(|m| m.abs_row <= cur_row)
+                    .unwrap_or(matches.len() - 1),
+            )
+        };
+        let jump_target = jump_idx.and_then(|i| matches.get(i).copied());
+        if let Some(ref mut cm) = self.copy_mode {
+            cm.search_query = query;
+            cm.matches = matches;
+            cm.active_match = jump_idx;
+            if let Some(m) = jump_target {
+                cm.cursor = TermPos {
+                    abs_row: m.abs_row,
+                    col: m.start_col,
+                };
+            }
+        }
+        if let Some(m) = jump_target {
+            self.ensure_row_visible(m.abs_row);
+        }
+    }
+
+    pub fn jump_copy_match(&mut self, forward: bool) -> bool {
+        let target = {
+            let Some(ref mut cm) = self.copy_mode else {
+                return false;
+            };
+            if cm.matches.is_empty() {
+                return false;
+            }
+            let len = cm.matches.len();
+            let next_idx = match cm.active_match {
+                Some(i) if forward => (i + 1) % len,
+                Some(i) => (i + len - 1) % len,
+                None if forward => 0,
+                None => len - 1,
+            };
+            cm.active_match = Some(next_idx);
+            let m = cm.matches[next_idx];
+            cm.cursor = TermPos {
+                abs_row: m.abs_row,
+                col: m.start_col,
+            };
+            m
+        };
+        self.ensure_row_visible(target.abs_row);
+        true
+    }
+}
+
+/// Encode copied text using standard OSC 52 clipboard escape sequence.
+pub fn encode_osc52_copy(text: &str) -> String {
+    format!("\x1b]52;c;{}\x07", STANDARD.encode(text.as_bytes()))
 }
 
 fn ansi_basic_color(idx: u16, bright: bool) -> Color {
@@ -996,7 +1331,15 @@ pub fn render_term_screen(
     let sb_len = buf.scrollback.len();
     let visible_start_in_sb = sb_len.saturating_sub(offset);
 
+    let selection_range = screen.normalized_selection();
+    let copy_state = screen.copy_mode.as_ref();
+
     for r in 0..max_rows {
+        let abs_row = if offset == 0 {
+            sb_len + r as usize
+        } else {
+            visible_start_in_sb + (r as usize)
+        };
         let row_slice: Option<&[TermCell]> = if offset == 0 {
             buf.cells.get(r as usize).map(Vec::as_slice)
         } else {
@@ -1032,17 +1375,46 @@ pub fn render_term_screen(
             if src.reverse {
                 std::mem::swap(&mut fg, &mut bg);
             }
-            let is_cursor = focused
+            let is_copy_cursor =
+                copy_state.is_some_and(|cm| cm.cursor.abs_row == abs_row && cm.cursor.col == c);
+            let is_selected = selection_range.is_some_and(|(s, e)| {
+                abs_row >= s.abs_row
+                    && abs_row <= e.abs_row
+                    && (abs_row > s.abs_row || c >= s.col)
+                    && (abs_row < e.abs_row || c <= e.col)
+            });
+            let match_hit = copy_state.and_then(|cm| {
+                cm.matches
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| m.abs_row == abs_row && c >= m.start_col && c <= m.end_col)
+            });
+            let is_active_match = match_hit
+                .is_some_and(|(idx, _)| copy_state.and_then(|cm| cm.active_match) == Some(idx));
+            let is_normal_cursor = copy_state.is_none()
+                && focused
                 && offset == 0
                 && screen.cursor_visible
                 && r == buf.cursor_row
                 && c == buf.cursor_col;
-            if is_cursor {
+
+            let mut style = Style::default();
+            if is_copy_cursor || is_normal_cursor {
                 fg = default_bg;
                 bg = cursor_bg;
+            } else if is_active_match {
+                fg = Color::Black;
+                bg = Color::Yellow;
+                style = style.add_modifier(Modifier::BOLD);
+            } else if is_selected {
+                fg = default_bg;
+                bg = Color::LightBlue;
+            } else if match_hit.is_some() {
+                fg = Color::Black;
+                bg = Color::Gray;
             }
 
-            let mut style = Style::default().fg(fg).bg(bg);
+            style = style.fg(fg).bg(bg);
             if src.bold {
                 style = style.add_modifier(Modifier::BOLD);
             }

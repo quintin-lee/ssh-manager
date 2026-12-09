@@ -21,7 +21,8 @@ use crate::history::{
     default_history_path, load_recent_connections, record_connection, HistoryEntry,
 };
 use crate::import_export::{
-    decode_config_base64, encode_config_base64, export_ssh_config_str, redact_config_passwords_str,
+    decode_config_base64, encode_config_base64, export_ssh_config_str, import_ssh_config_from_path,
+    redact_config_passwords_str,
 };
 use crate::probe::{resolve_probe_target, ProbeManager, ProbeStatus};
 use crate::ssh::jump::ConnectedChain;
@@ -35,7 +36,7 @@ use crate::tui::render::{
 use crate::tui::session::{
     open_ssh_channel_for_tab, spawn_tab_channel_task, SessionManager, TabStatus, WorkspaceFocus,
 };
-use crate::tui::terminal::encode_key_event;
+use crate::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use crate::tui::tree::{
     build_tree_rows, find_group_header_row, find_row_for_node, nth_shortcut_node,
@@ -739,6 +740,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 );
                             }
                             IoInputMode::ImportFilePath
+                            | IoInputMode::ImportSshConfigPath
                             | IoInputMode::ExportFilePath
                             | IoInputMode::ExportSshConfigPath => {
                                 insert_str_at_cursor(
@@ -980,35 +982,38 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 if session_mgr.focus == WorkspaceFocus::Terminal
                     && session_mgr.is_showing_terminal()
                 {
+                    if let Some(tab) = session_mgr.focused_tab_mut() {
+                        if let Some(action) =
+                            handle_terminal_copy_or_scroll_key(&mut tab.screen, key)
+                        {
+                            match action {
+                                TerminalCopyAction::Copied(text) => {
+                                    copy_to_clipboard(&text);
+                                    status_message = Some(format!(
+                                        "已复制 {} 字符到剪贴板",
+                                        text.chars().count()
+                                    ));
+                                }
+                                TerminalCopyAction::Exited => {
+                                    status_message = Some("已退出终端复制/搜索模式".to_string());
+                                }
+                                TerminalCopyAction::None => {}
+                            }
+                            continue;
+                        }
+                    }
+
                     let tab_status = session_mgr.focused_tab().map(|t| t.status.clone());
                     match tab_status {
                         Some(TabStatus::Active) => {
-                            if (key.modifiers.contains(KeyModifiers::SHIFT)
-                                && key.code == KeyCode::PageUp)
-                                || (key.modifiers.contains(KeyModifiers::ALT)
-                                    && key.code == KeyCode::Up)
-                            {
-                                if let Some(tab) = session_mgr.focused_tab_mut() {
-                                    tab.screen.scroll_up_view(5);
-                                }
-                            } else if (key.modifiers.contains(KeyModifiers::SHIFT)
-                                && key.code == KeyCode::PageDown)
-                                || (key.modifiers.contains(KeyModifiers::ALT)
-                                    && key.code == KeyCode::Down)
-                            {
-                                if let Some(tab) = session_mgr.focused_tab_mut() {
-                                    tab.screen.scroll_down_view(5);
-                                }
-                            } else {
-                                if let Some(tab) = session_mgr.focused_tab_mut() {
-                                    tab.screen.reset_view_scroll();
-                                }
-                                let app_cursor = session_mgr
-                                    .focused_tab()
-                                    .is_some_and(|t| t.screen.application_cursor_keys);
-                                let bytes = encode_key_event(key, app_cursor);
-                                session_mgr.send_bytes_to_focused(&bytes);
+                            if let Some(tab) = session_mgr.focused_tab_mut() {
+                                tab.screen.reset_view_scroll();
                             }
+                            let app_cursor = session_mgr
+                                .focused_tab()
+                                .is_some_and(|t| t.screen.application_cursor_keys);
+                            let bytes = encode_key_event(key, app_cursor);
+                            session_mgr.send_bytes_to_focused(&bytes);
                         }
                         Some(TabStatus::Exited(_) | TabStatus::Error(_)) => match key.code {
                             KeyCode::Enter => {
@@ -1222,14 +1227,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         if resolved.read_only {
                             status_message = Some("只读配置无法导入".to_string());
                         } else {
-                            io_prompt = Some(IoPromptState {
-                                title: "导入配置".to_string(),
-                                prompt: "选择导入方式: 1) Base64 字符串  2) 从文件导入".to_string(),
-                                input: String::new(),
-                                input_cursor: 0,
-                                output_preview: None,
-                                mode: IoInputMode::ChooseImport,
-                            });
+                            io_prompt = Some(open_import_prompt());
                             view = AppView::ImportMenu;
                         }
                     }
@@ -1672,6 +1670,191 @@ fn handle_form_key(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalCopyAction {
+    None,
+    Copied(String),
+    Exited,
+}
+
+fn copy_to_clipboard(text: &str) {
+    use std::io::Write;
+    let osc52 = encode_osc52_copy(text);
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(osc52.as_bytes());
+    let _ = stdout.flush();
+
+    for (cmd, args) in [
+        ("wl-copy", &[][..]),
+        ("xclip", &["-selection", "clipboard"][..]),
+        ("xsel", &["--clipboard", "--input"][..]),
+        ("pbcopy", &[][..]),
+    ] {
+        if let Ok(mut child) = std::process::Command::new(cmd)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            break;
+        }
+    }
+}
+
+/// Handle copy/search mode and scrollback keys for the embedded terminal pane.
+/// Returns `Some(action)` when the key was handled internally (not sent to remote PTY).
+pub fn handle_terminal_copy_or_scroll_key(
+    screen: &mut TermScreen,
+    key: KeyEvent,
+) -> Option<TerminalCopyAction> {
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+    if screen.copy_mode.is_none() {
+        if key.code == KeyCode::F(7) || (alt && key.code == KeyCode::Char('/')) {
+            screen.enter_copy_mode(true);
+            return Some(TerminalCopyAction::None);
+        }
+        if key.code == KeyCode::F(8) || (alt && matches!(key.code, KeyCode::Char('v' | 'V'))) {
+            screen.enter_copy_mode(false);
+            return Some(TerminalCopyAction::None);
+        }
+        if (shift && key.code == KeyCode::PageUp) || (alt && key.code == KeyCode::Up) {
+            screen.scroll_up_view(5);
+            return Some(TerminalCopyAction::None);
+        }
+        if (shift && key.code == KeyCode::PageDown) || (alt && key.code == KeyCode::Down) {
+            screen.scroll_down_view(5);
+            return Some(TerminalCopyAction::None);
+        }
+        return None;
+    }
+
+    let typing_search = screen.copy_mode.as_ref().is_some_and(|c| c.search_typing);
+    if typing_search {
+        match key.code {
+            KeyCode::Esc => {
+                let keep_open = screen
+                    .copy_mode
+                    .as_ref()
+                    .is_some_and(|c| !c.search_query.is_empty() || c.anchor.is_some());
+                if keep_open {
+                    if let Some(ref mut cm) = screen.copy_mode {
+                        cm.search_typing = false;
+                    }
+                    return Some(TerminalCopyAction::None);
+                }
+                screen.exit_copy_mode();
+                return Some(TerminalCopyAction::Exited);
+            }
+            KeyCode::Enter => {
+                if let Some(ref mut cm) = screen.copy_mode {
+                    cm.search_typing = false;
+                }
+            }
+            KeyCode::Backspace => {
+                let mut q = screen
+                    .copy_mode
+                    .as_ref()
+                    .map(|c| c.search_query.clone())
+                    .unwrap_or_default();
+                q.pop();
+                screen.update_copy_search(q);
+            }
+            KeyCode::Up => {
+                screen.jump_copy_match(false);
+            }
+            KeyCode::Down => {
+                screen.jump_copy_match(true);
+            }
+            KeyCode::Char(c) if !ctrl && !alt => {
+                let mut q = screen
+                    .copy_mode
+                    .as_ref()
+                    .map(|cm| cm.search_query.clone())
+                    .unwrap_or_default();
+                q.push(c);
+                screen.update_copy_search(q);
+            }
+            _ => {}
+        }
+        return Some(TerminalCopyAction::None);
+    }
+
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            screen.exit_copy_mode();
+            return Some(TerminalCopyAction::Exited);
+        }
+        KeyCode::Char('/') | KeyCode::F(7) => {
+            if let Some(ref mut cm) = screen.copy_mode {
+                cm.search_typing = true;
+            }
+        }
+        KeyCode::Char(' ') | KeyCode::Char('v') => {
+            screen.toggle_copy_selection();
+        }
+        KeyCode::Char('y') | KeyCode::Enter => {
+            let copied = screen
+                .selected_text()
+                .or_else(|| screen.copy_current_line_text());
+            screen.exit_copy_mode();
+            if let Some(text) = copied {
+                return Some(TerminalCopyAction::Copied(text));
+            }
+            return Some(TerminalCopyAction::Exited);
+        }
+        KeyCode::Char('n') => {
+            screen.jump_copy_match(true);
+        }
+        KeyCode::Char('N') => {
+            screen.jump_copy_match(false);
+        }
+        KeyCode::Up | KeyCode::Char('k') => screen.move_copy_cursor(-1, 0),
+        KeyCode::Down | KeyCode::Char('j') => screen.move_copy_cursor(1, 0),
+        KeyCode::Left | KeyCode::Char('h') => screen.move_copy_cursor(0, -1),
+        KeyCode::Right | KeyCode::Char('l') => screen.move_copy_cursor(0, 1),
+        KeyCode::PageUp => {
+            let step = (screen.size().1 as isize / 2).max(1);
+            screen.move_copy_cursor(-step, 0);
+        }
+        KeyCode::PageDown => {
+            let step = (screen.size().1 as isize / 2).max(1);
+            screen.move_copy_cursor(step, 0);
+        }
+        KeyCode::Char('u') if ctrl => {
+            let step = (screen.size().1 as isize / 2).max(1);
+            screen.move_copy_cursor(-step, 0);
+        }
+        KeyCode::Char('d') if ctrl => {
+            let step = (screen.size().1 as isize / 2).max(1);
+            screen.move_copy_cursor(step, 0);
+        }
+        KeyCode::Home | KeyCode::Char('0') | KeyCode::Char('^') => {
+            if let Some(row) = screen.copy_mode.as_ref().map(|c| c.cursor.abs_row) {
+                screen.set_copy_cursor_pos(row, 0);
+            }
+        }
+        KeyCode::End | KeyCode::Char('$') => {
+            screen.copy_cursor_to_line_end();
+        }
+        KeyCode::Char('g') => screen.set_copy_cursor_pos(0, 0),
+        KeyCode::Char('G') => {
+            let last = screen.total_lines().saturating_sub(1);
+            screen.set_copy_cursor_pos(last, 0);
+        }
+        _ => {}
+    }
+
+    Some(TerminalCopyAction::None)
+}
+
 /// Build the initial export menu modal state.
 pub fn open_export_prompt() -> IoPromptState {
     IoPromptState {
@@ -1782,6 +1965,237 @@ pub fn handle_export_io_key(
     }
 }
 
+/// Build the initial import menu modal state.
+pub fn open_import_prompt() -> IoPromptState {
+    IoPromptState {
+        title: "导入配置".to_string(),
+        prompt: "选择导入方式:\n  1) Base64 字符串（覆盖当前配置）\n  2) YAML 配置文件（覆盖当前配置）\n  3) OpenSSH Config 追加导入（默认 ~/.ssh/config）"
+            .to_string(),
+        input: String::new(),
+        input_cursor: 0,
+        output_preview: None,
+        mode: IoInputMode::ChooseImport,
+    }
+}
+
+fn persist_imported_yaml(
+    yaml: String,
+    new_cfg: ConfigFile,
+    config_path: &std::path::Path,
+    raw_yaml: &mut String,
+    cfg: &mut ConfigFile,
+    success_msg: String,
+    status_message: &mut Option<String>,
+) -> bool {
+    let _ = backup_config(config_path);
+    match fs::write(config_path, &yaml) {
+        Ok(()) => {
+            let _ = enforce_permissions_600(config_path);
+            *raw_yaml = yaml;
+            *cfg = new_cfg;
+            *status_message = Some(success_msg);
+            true
+        }
+        Err(e) => {
+            *status_message = Some(format!("导入写入失败: {e}"));
+            false
+        }
+    }
+}
+
+/// Import YAML or OpenSSH entries into `raw_yaml` / `cfg` and persist to `config_path`.
+pub fn apply_ssh_config_import_from_path(
+    src: &std::path::Path,
+    config_path: &std::path::Path,
+    home: &std::path::Path,
+    raw_yaml: &mut String,
+    cfg: &mut ConfigFile,
+) -> Result<(String, bool), AppError> {
+    if !src.is_file() {
+        return Err(AppError::Message(format!(
+            "未找到 SSH 配置文件: {}",
+            src.display()
+        )));
+    }
+    let (imported, skipped) = import_ssh_config_from_path(src, cfg, home)?;
+    if imported.is_empty() {
+        let msg = if skipped > 0 {
+            format!("所有 {skipped} 个主机均已存在，未重复导入")
+        } else {
+            format!("未在 {} 中找到可导入的主机条目", src.display())
+        };
+        return Ok((msg, false));
+    }
+
+    let mut updated = raw_yaml.clone();
+    for node in &imported {
+        updated = append_node_preserving_comments(&updated, node);
+    }
+    let new_cfg = parse_config_str(&updated)?;
+    let _ = backup_config(config_path);
+    fs::write(config_path, &updated)?;
+    let _ = enforce_permissions_600(config_path);
+    *raw_yaml = updated;
+    *cfg = new_cfg;
+
+    let skipped_note = if skipped > 0 {
+        format!("（跳过 {skipped} 个重复项）")
+    } else {
+        String::new()
+    };
+    Ok((
+        format!(
+            "从 {} 导入 {} 个主机{skipped_note}",
+            src.display(),
+            imported.len()
+        ),
+        true,
+    ))
+}
+
+/// Handle key input while an import modal (`ChooseImport`, `ImportBase64`,
+/// `ImportFilePath`, or `ImportSshConfigPath`) is active.
+/// Returns `true` if configuration was modified.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_import_io_key(
+    key: KeyEvent,
+    io_opt: &mut Option<IoPromptState>,
+    view: &mut AppView,
+    config_path: &std::path::Path,
+    home: &std::path::Path,
+    raw_yaml: &mut String,
+    cfg: &mut ConfigFile,
+    status_message: &mut Option<String>,
+) -> bool {
+    let Some(io_state) = io_opt.as_mut() else {
+        *view = AppView::List;
+        return false;
+    };
+
+    let mut modified = false;
+    match io_state.mode {
+        IoInputMode::ChooseImport => match key.code {
+            KeyCode::Char('1') => {
+                io_state.mode = IoInputMode::ImportBase64;
+                io_state.prompt = "粘贴 Base64 字符串（将覆盖当前配置）:".to_string();
+                io_state.input.clear();
+                io_state.input_cursor = 0;
+            }
+            KeyCode::Char('2') => {
+                io_state.mode = IoInputMode::ImportFilePath;
+                io_state.prompt = "请输入待导入 YAML 文件路径（将覆盖当前配置）:".to_string();
+                io_state.input.clear();
+                io_state.input_cursor = 0;
+            }
+            KeyCode::Char('3') => {
+                io_state.mode = IoInputMode::ImportSshConfigPath;
+                io_state.prompt =
+                    "请输入 OpenSSH Config 路径 (留空默认 ~/.ssh/config，将追加导入):".to_string();
+                io_state.input.clear();
+                io_state.input_cursor = 0;
+            }
+            KeyCode::Esc => {
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            _ => {}
+        },
+        IoInputMode::ImportBase64 => match key.code {
+            KeyCode::Esc => {
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            KeyCode::Enter => {
+                match decode_config_base64(&io_state.input)
+                    .and_then(|yaml| validate_config_str(&yaml).map(|c| (yaml, c)))
+                {
+                    Ok((yaml, new_cfg)) => {
+                        modified = persist_imported_yaml(
+                            yaml,
+                            new_cfg,
+                            config_path,
+                            raw_yaml,
+                            cfg,
+                            "Base64 配置导入成功".to_string(),
+                            status_message,
+                        );
+                    }
+                    Err(e) => {
+                        *status_message = Some(format!("导入失败: {e}"));
+                    }
+                }
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            _ => {
+                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
+            }
+        },
+        IoInputMode::ImportFilePath => match key.code {
+            KeyCode::Esc => {
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            KeyCode::Enter => {
+                let src = expand_tilde(io_state.input.trim(), home);
+                match fs::read_to_string(&src)
+                    .map_err(AppError::from)
+                    .and_then(|yaml| validate_config_str(&yaml).map(|c| (yaml, c)))
+                {
+                    Ok((yaml, new_cfg)) => {
+                        modified = persist_imported_yaml(
+                            yaml,
+                            new_cfg,
+                            config_path,
+                            raw_yaml,
+                            cfg,
+                            format!("配置导入成功: {}", src.display()),
+                            status_message,
+                        );
+                    }
+                    Err(e) => {
+                        *status_message = Some(format!("导入失败: {e}"));
+                    }
+                }
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            _ => {
+                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
+            }
+        },
+        IoInputMode::ImportSshConfigPath => match key.code {
+            KeyCode::Esc => {
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            KeyCode::Enter => {
+                let src = if io_state.input.trim().is_empty() {
+                    home.join(".ssh").join("config")
+                } else {
+                    expand_tilde(io_state.input.trim(), home)
+                };
+                match apply_ssh_config_import_from_path(&src, config_path, home, raw_yaml, cfg) {
+                    Ok((msg, changed)) => {
+                        modified = changed;
+                        *status_message = Some(msg);
+                    }
+                    Err(e) => {
+                        *status_message = Some(format!("导入失败: {e}"));
+                    }
+                }
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            _ => {
+                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
+            }
+        },
+        _ => {}
+    }
+    modified
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_io_key(
     key: KeyEvent,
@@ -1813,98 +2227,23 @@ fn handle_io_key(
         | IoInputMode::ShowBase64 => {
             handle_export_io_key(key, io_opt, view, home, raw_yaml, cfg, status_message);
         }
-        IoInputMode::ChooseImport => match key.code {
-            KeyCode::Char('1') => {
-                io_state.mode = IoInputMode::ImportBase64;
-                io_state.prompt = "粘贴 Base64 字符串（将覆盖当前配置）:".to_string();
-                io_state.input.clear();
-                io_state.input_cursor = 0;
+        IoInputMode::ChooseImport
+        | IoInputMode::ImportBase64
+        | IoInputMode::ImportFilePath
+        | IoInputMode::ImportSshConfigPath => {
+            if handle_import_io_key(
+                key,
+                io_opt,
+                view,
+                &resolved.path,
+                home,
+                raw_yaml,
+                cfg,
+                status_message,
+            ) {
+                mutation_state.invalidate_undo();
+                probe_mgr.clear();
             }
-            KeyCode::Char('2') => {
-                io_state.mode = IoInputMode::ImportFilePath;
-                io_state.prompt = "请输入待导入 YAML 文件路径（将覆盖当前配置）:".to_string();
-                io_state.input.clear();
-                io_state.input_cursor = 0;
-            }
-            KeyCode::Esc => {
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            _ => {}
-        },
-        IoInputMode::ImportBase64 => match key.code {
-            KeyCode::Esc => {
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            KeyCode::Enter => {
-                match decode_config_base64(&io_state.input)
-                    .and_then(|yaml| validate_config_str(&yaml).map(|c| (yaml, c)))
-                {
-                    Ok((yaml, new_cfg)) => {
-                        let _ = backup_config(&resolved.path);
-                        match fs::write(&resolved.path, &yaml) {
-                            Ok(()) => {
-                                let _ = enforce_permissions_600(&resolved.path);
-                                mutation_state.invalidate_undo();
-                                *raw_yaml = yaml;
-                                *cfg = new_cfg;
-                                probe_mgr.clear();
-                                *status_message = Some("Base64 配置导入成功".to_string());
-                            }
-                            Err(e) => {
-                                *status_message = Some(format!("导入写入失败: {e}"));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        *status_message = Some(format!("导入失败: {e}"));
-                    }
-                }
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            _ => {
-                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
-            }
-        },
-        IoInputMode::ImportFilePath => match key.code {
-            KeyCode::Esc => {
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            KeyCode::Enter => {
-                let src = expand_tilde(io_state.input.trim(), home);
-                match fs::read_to_string(&src)
-                    .map_err(AppError::from)
-                    .and_then(|yaml| validate_config_str(&yaml).map(|c| (yaml, c)))
-                {
-                    Ok((yaml, new_cfg)) => {
-                        let _ = backup_config(&resolved.path);
-                        match fs::write(&resolved.path, &yaml) {
-                            Ok(()) => {
-                                let _ = enforce_permissions_600(&resolved.path);
-                                mutation_state.invalidate_undo();
-                                *raw_yaml = yaml;
-                                *cfg = new_cfg;
-                                probe_mgr.clear();
-                                *status_message = Some(format!("配置导入成功: {}", src.display()));
-                            }
-                            Err(e) => {
-                                *status_message = Some(format!("导入写入失败: {e}"));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        *status_message = Some(format!("导入失败: {e}"));
-                    }
-                }
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            _ => {
-                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
-            }
-        },
+        }
     }
 }

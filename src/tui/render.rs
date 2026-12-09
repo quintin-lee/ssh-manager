@@ -53,6 +53,7 @@ pub enum IoInputMode {
     ChooseImport,
     ImportBase64,
     ImportFilePath,
+    ImportSshConfigPath,
 }
 
 pub struct RenderContext<'a> {
@@ -1102,15 +1103,43 @@ fn render_terminal_pane(
     } else {
         String::new()
     };
+    let copy_note = if let Some(cm) = &tab.screen.copy_mode {
+        let match_info = if !cm.matches.is_empty() {
+            format!(
+                " ({}/{})",
+                cm.active_match.map_or(1, |i| i + 1),
+                cm.matches.len()
+            )
+        } else if !cm.search_query.is_empty() {
+            " (无匹配)".to_string()
+        } else {
+            String::new()
+        };
+        if cm.search_typing {
+            format!(" · [搜索: {}▎{match_info}]", cm.search_query)
+        } else if cm.anchor.is_some() {
+            format!(" · [选区中{match_info} · y复制 Esc取消]")
+        } else {
+            format!(" · [复制模式{match_info} · Space选区 y复制 /搜索 Esc退出]")
+        }
+    } else {
+        String::new()
+    };
     let title_str = if tab.screen.title.is_empty() {
         format!(
-            " [{pane_tag}] {} ({}@{}:{}) · {}{} ",
-            tab.node.name, tab.node.user, tab.node.host, tab.node.port, status_note, scroll_note
+            " [{pane_tag}] {} ({}@{}:{}) · {}{}{} ",
+            tab.node.name,
+            tab.node.user,
+            tab.node.host,
+            tab.node.port,
+            status_note,
+            scroll_note,
+            copy_note
         )
     } else {
         format!(
-            " [{pane_tag}] {} — {} · {}{} ",
-            tab.node.name, tab.screen.title, status_note, scroll_note
+            " [{pane_tag}] {} — {} · {}{}{} ",
+            tab.node.name, tab.screen.title, status_note, scroll_note, copy_note
         )
     };
 
@@ -1599,7 +1628,8 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             ("F2/Ctrl+B", "侧边栏"),
             ("Alt+1-9/←→", "切Tab"),
             ("F3", "分屏"),
-            ("Alt+P", "切窗格"),
+            ("F7/Alt+/", "搜索"),
+            ("F8/Alt+V", "选区复制"),
             ("F6", "广播"),
             ("Ctrl+W", "关Tab"),
             ("Alt+0", "详情"),
@@ -1840,6 +1870,13 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             "详情页 / 原生PTY",
             "Shift+PgUp/Dn",
             "终端回滚历史",
+            theme,
+        ),
+        help_row(
+            "F7 / Alt+/",
+            "终端搜索 (n/N)",
+            "F8 / Alt+V",
+            "选区复制 (Space/y)",
             theme,
         ),
         help_row("ESC / Ctrl+C", "退出删除/清过滤", "", "", theme),
@@ -2248,7 +2285,7 @@ fn render_io_modal(
         let keys_hint = if io.mode == IoInputMode::ChooseExport {
             "1-4"
         } else {
-            "1-2"
+            "1-3"
         };
         let mut hints = keycap_spans(keys_hint, "选择", theme);
         hints.extend(keycap_spans("ESC", "取消", theme));
