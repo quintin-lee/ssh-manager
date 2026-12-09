@@ -110,7 +110,7 @@ Interactive keys:
   o / F4 / 1-9          PTY / Quick  / or Ctrl+F     Search (#tag / @group)
   Ctrl+P / Alt+K        Command Palette
   Tab / [ ]             Cycle group  ← → / Space     Fold / Expand group
-  \\ / F2 / Ctrl+B       Sidebar ↔ Terminal   Alt+[ ] Resize sidebar width
+  \\ / F2 / Ctrl+B       Sidebar ↔ Terminal   < > 0 / Alt+-= Resize sidebar width
   Alt+1-9 / Alt+←→      Switch Tab   F3 / Alt+P / X  Split / Switch / Swap pane
   F6 / Alt+B            Broadcast    F9 / Alt+S      Snippets (/ search, a add)
   F7 Alt+/ / F8 Alt+V   Term Search / Copy Mode      Alt+M Toggle mouse capture

@@ -14,9 +14,10 @@ use ssh_manager::tui::filter::{
 use ssh_manager::tui::form::{FormField, NodeFormState};
 use ssh_manager::tui::input::TextInput;
 use ssh_manager::tui::render::{
-    compute_terminal_pane_sizes, compute_workspace_layout, format_relative_time,
-    pad_to_display_width, render_app, truncate_display_width, AppView, AuthPromptKind,
-    AuthPromptModalState, CommandPaletteState, PaletteAction, RenderContext, ToastLevel,
+    compute_sidebar_width, compute_terminal_pane_sizes, compute_workspace_layout,
+    format_relative_time, pad_to_display_width, render_app, truncate_display_width, AppView,
+    AuthPromptKind, AuthPromptModalState, CommandPaletteState, PaletteAction, RenderContext,
+    ToastLevel, SIDEBAR_WIDTH_DEFAULT_PCT, SIDEBAR_WIDTH_MAX_PCT, SIDEBAR_WIDTH_MIN_PCT,
 };
 use ssh_manager::tui::session::{
     SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
@@ -29,9 +30,10 @@ use ssh_manager::tui::{
     collect_form_candidates, handle_auth_prompt_key, handle_command_palette_key,
     handle_export_io_key, handle_form_input_key, handle_import_io_key, handle_list_key_event,
     handle_snippets_key, handle_terminal_copy_or_scroll_key, handle_workspace_global_key,
-    handle_workspace_mouse_event, load_snippets_for_config, open_export_prompt, open_import_prompt,
-    resolve_history_node, save_terminal_log_in_dir, ActiveAuthPrompt, ListCommand, ListUiState,
-    MouseAction, MouseInteractionState, StatusToast, TerminalCopyAction, TuiPrompter,
+    handle_workspace_mouse_event, load_sidebar_width_pct, load_snippets_for_config,
+    open_export_prompt, open_import_prompt, resolve_history_node, save_sidebar_width_pct,
+    save_terminal_log_in_dir, ActiveAuthPrompt, ListCommand, ListUiState, MouseAction,
+    MouseInteractionState, StatusToast, TerminalCopyAction, TuiPrompter,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -2851,35 +2853,116 @@ fn test_sidebar_width_resize_and_split_pane_swap() {
     assert_eq!(mgr.active_tab, 0);
     assert_eq!(mgr.secondary_tab, 1);
 
-    // Alt+] widens sidebar and Alt+[ narrows it, clamped within 20..=55
+    // Alt+=/Alt+- (and Alt+[/Alt+]) widen/narrow sidebar within 15..=65, removing ultrawide 56-col cap
     let area = Rect::new(0, 0, 120, 30);
     let ((base_cols, _), _) = compute_terminal_pane_sizes(area, true, 34, mgr.split_mode, 2);
-    for _ in 0..10 {
+    for _ in 0..15 {
         handle_workspace_global_key(
-            KeyEvent::new(KeyCode::Char(']'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('='), KeyModifiers::ALT),
             &mut list_state,
             &mut mgr,
             &mut status,
         );
     }
-    assert_eq!(list_state.sidebar_width_pct, 55);
-    let ((wide_cols, _), _) = compute_terminal_pane_sizes(area, true, 55, mgr.split_mode, 2);
-    let wide_layout = compute_workspace_layout(area, true, 55, Some(&mgr));
+    assert_eq!(list_state.sidebar_width_pct, SIDEBAR_WIDTH_MAX_PCT);
+    let ((wide_cols, _), _) =
+        compute_terminal_pane_sizes(area, true, SIDEBAR_WIDTH_MAX_PCT, mgr.split_mode, 2);
+    let wide_layout = compute_workspace_layout(area, true, SIDEBAR_WIDTH_MAX_PCT, Some(&mgr));
     assert_eq!(
         wide_layout.primary_pane.unwrap().width.saturating_sub(2),
         wide_cols
     );
     assert!(wide_cols < base_cols);
 
-    for _ in 0..20 {
+    // Ultrawide terminal scales cleanly past the old 56-column cap
+    let ultrawide = Rect::new(0, 0, 200, 30);
+    assert_eq!(compute_sidebar_width(200, 55), 110);
+    let uw_layout = compute_workspace_layout(ultrawide, true, 55, Some(&mgr));
+    assert_eq!(uw_layout.sidebar.unwrap().width, 110);
+
+    for _ in 0..25 {
         handle_workspace_global_key(
-            KeyEvent::new(KeyCode::Char('['), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('-'), KeyModifiers::ALT),
             &mut list_state,
             &mut mgr,
             &mut status,
         );
     }
-    assert_eq!(list_state.sidebar_width_pct, 20);
+    assert_eq!(list_state.sidebar_width_pct, SIDEBAR_WIDTH_MIN_PCT);
+
+    // Single-key '<' / '>' / '0' in Sidebar list view
+    let empty_rows: Vec<TreeRow> = Vec::new();
+    handle_list_key_event(
+        &mut list_state,
+        KeyEvent::new(KeyCode::Char('>'), KeyModifiers::NONE),
+        &empty_rows,
+    );
+    assert_eq!(list_state.sidebar_width_pct, SIDEBAR_WIDTH_MIN_PCT + 3);
+    handle_list_key_event(
+        &mut list_state,
+        KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE),
+        &empty_rows,
+    );
+    assert_eq!(list_state.sidebar_width_pct, SIDEBAR_WIDTH_DEFAULT_PCT);
+
+    // Mouse left-drag on vertical divider resizes sidebar smoothly
+    let sb = wide_layout.sidebar.unwrap();
+    let mut mouse_state = MouseInteractionState::default();
+    let divider_col = sb.x + sb.width - 1;
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: divider_col,
+            row: sb.y + 3,
+            modifiers: KeyModifiers::NONE,
+        },
+        &wide_layout,
+        &mut list_state,
+        &mut mgr,
+        &empty_rows,
+        &mut mouse_state,
+        &mut status,
+    );
+    assert!(mouse_state.resizing_sidebar);
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: 59,
+            row: sb.y + 3,
+            modifiers: KeyModifiers::NONE,
+        },
+        &wide_layout,
+        &mut list_state,
+        &mut mgr,
+        &empty_rows,
+        &mut mouse_state,
+        &mut status,
+    );
+    assert_eq!(list_state.sidebar_width_pct, 50);
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 59,
+            row: sb.y + 3,
+            modifiers: KeyModifiers::NONE,
+        },
+        &wide_layout,
+        &mut list_state,
+        &mut mgr,
+        &empty_rows,
+        &mut mouse_state,
+        &mut status,
+    );
+    assert!(!mouse_state.resizing_sidebar);
+
+    // Persistence round-trip
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.yaml");
+    assert_eq!(load_sidebar_width_pct(&cfg_path), SIDEBAR_WIDTH_DEFAULT_PCT);
+    save_sidebar_width_pct(&cfg_path, 48).unwrap();
+    assert_eq!(load_sidebar_width_pct(&cfg_path), 48);
+    save_sidebar_width_pct(&cfg_path, 99).unwrap();
+    assert_eq!(load_sidebar_width_pct(&cfg_path), SIDEBAR_WIDTH_MAX_PCT);
 }
 
 #[test]

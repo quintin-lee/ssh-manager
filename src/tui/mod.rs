@@ -32,9 +32,11 @@ use crate::tui::filter::{build_visible_nodes_in_group, cycle_group_filter, SortM
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
 use crate::tui::render::{
-    compute_terminal_pane_sizes, compute_workspace_layout, render_app, AppView, AuthPromptKind,
-    AuthPromptModalState, CommandPaletteState, CommandSnippet, IoInputMode, IoPromptState,
-    PaletteAction, RenderContext, SnippetAddDraft, SnippetsState, ToastLevel, WorkspaceLayout,
+    compute_sidebar_width, compute_terminal_pane_sizes, compute_workspace_layout, render_app,
+    AppView, AuthPromptKind, AuthPromptModalState, CommandPaletteState, CommandSnippet,
+    IoInputMode, IoPromptState, PaletteAction, RenderContext, SnippetAddDraft, SnippetsState,
+    ToastLevel, WorkspaceLayout, SIDEBAR_WIDTH_DEFAULT_PCT, SIDEBAR_WIDTH_MAX_PCT,
+    SIDEBAR_WIDTH_MIN_PCT,
 };
 use crate::tui::session::{
     spawn_tab_channel_task, SessionManager, SftpReqTx, SplitMode, SplitPane, TabStatus,
@@ -64,7 +66,7 @@ use ratatui::Terminal;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Stdout};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -256,6 +258,7 @@ pub struct MouseInteractionState {
     pub last_sidebar_click: Option<(usize, std::time::Instant)>,
     pub drag_pane: Option<SplitPane>,
     pub drag_anchor: Option<TermPos>,
+    pub resizing_sidebar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,7 +315,7 @@ impl Default for ListUiState {
             group_filter: None,
             collapsed_groups: HashSet::new(),
             sidebar_visible: true,
-            sidebar_width_pct: 34,
+            sidebar_width_pct: SIDEBAR_WIDTH_DEFAULT_PCT,
             mouse_enabled: true,
             searching: false,
             selected_idx: 0,
@@ -619,6 +622,33 @@ pub fn handle_list_key_event(
             state.delete_mode = false;
             (ListCommand::OpenImport, None)
         }
+        KeyCode::Char('<' | '-') => {
+            state.sidebar_width_pct = state
+                .sidebar_width_pct
+                .saturating_sub(3)
+                .clamp(SIDEBAR_WIDTH_MIN_PCT, SIDEBAR_WIDTH_MAX_PCT);
+            (
+                ListCommand::None,
+                Some(format!("左侧会话树宽度: {}%", state.sidebar_width_pct)),
+            )
+        }
+        KeyCode::Char('>' | '+' | '=') => {
+            state.sidebar_width_pct =
+                (state.sidebar_width_pct + 3).clamp(SIDEBAR_WIDTH_MIN_PCT, SIDEBAR_WIDTH_MAX_PCT);
+            (
+                ListCommand::None,
+                Some(format!("左侧会话树宽度: {}%", state.sidebar_width_pct)),
+            )
+        }
+        KeyCode::Char('0') => {
+            state.sidebar_width_pct = SIDEBAR_WIDTH_DEFAULT_PCT;
+            (
+                ListCommand::None,
+                Some(format!(
+                    "已重置左侧会话树宽度: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
+                )),
+            )
+        }
         KeyCode::Char('q' | 'Q') => (ListCommand::Quit, None),
         _ => (ListCommand::None, None),
     }
@@ -776,7 +806,11 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     terminal.clear()?;
 
     let mut view = AppView::List;
-    let mut list_state = ListUiState::default();
+    let mut list_state = ListUiState {
+        sidebar_width_pct: load_sidebar_width_pct(&resolved.path),
+        ..ListUiState::default()
+    };
+    let mut last_saved_sidebar_pct = list_state.sidebar_width_pct;
     let mut session_mgr = SessionManager::new();
     let mut mutation_state = TuiMutationState::default();
     let mut form: Option<NodeFormState> = None;
@@ -798,6 +832,12 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         }
         session_mgr.poll_events();
         screen.sync_mouse_capture(list_state.mouse_enabled);
+        if list_state.sidebar_width_pct != last_saved_sidebar_pct {
+            last_saved_sidebar_pct = list_state.sidebar_width_pct;
+            if !resolved.read_only {
+                let _ = save_sidebar_width_pct(&resolved.path, last_saved_sidebar_pct);
+            }
+        }
         if let Some(sftp) = sftp_state.as_mut() {
             sftp.poll_events(&mut status_message);
         }
@@ -1521,6 +1561,13 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         workspace_resize_sidebar(&mut list_state, -3, &mut status_message);
                         None
                     }
+                    PaletteAction::ResetSidebarWidth => {
+                        list_state.sidebar_width_pct = SIDEBAR_WIDTH_DEFAULT_PCT;
+                        status_message = Some(format!(
+                            "已重置左侧会话树宽度: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
+                        ));
+                        None
+                    }
                     PaletteAction::ToggleComposeBar => {
                         workspace_toggle_compose(&mut session_mgr, &mut status_message);
                         None
@@ -1766,7 +1813,13 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         if let Some(cmd) = pending_cmd {
             match cmd {
                 ListCommand::None => {}
-                ListCommand::Quit => return Ok(0),
+                ListCommand::Quit => {
+                    if !resolved.read_only {
+                        let _ =
+                            save_sidebar_width_pct(&resolved.path, list_state.sidebar_width_pct);
+                    }
+                    return Ok(0);
+                }
                 ListCommand::RefreshProbes => {
                     probe_mgr.clear();
                 }
@@ -2111,6 +2164,20 @@ pub fn handle_workspace_mouse_event(
             MouseAction::None
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(sb) = layout.sidebar {
+                let in_vertical_band = row >= sb.y && row < sb.y + sb.height;
+                let has_right_split = layout.right.x >= sb.x.saturating_add(sb.width);
+                let on_right_edge = col == sb.x + sb.width.saturating_sub(1)
+                    || (col == layout.right.x
+                        && !layout.tab_bar.is_some_and(|tb| rect_contains(tb, col, row)));
+                if has_right_split && in_vertical_band && on_right_edge {
+                    mouse_state.resizing_sidebar = true;
+                    mouse_state.drag_pane = None;
+                    mouse_state.drag_anchor = None;
+                    return MouseAction::None;
+                }
+            }
+
             if let Some(tb) = layout.tab_bar {
                 if rect_contains(tb, col, row) {
                     for &(x0, x1, target) in &layout.tab_hitboxes {
@@ -2201,6 +2268,18 @@ pub fn handle_workspace_mouse_event(
             MouseAction::None
         }
         MouseEventKind::Drag(MouseButton::Left) => {
+            if mouse_state.resizing_sidebar {
+                let total_w = u32::from(layout.total_width.max(1));
+                let desired_cols = u32::from(col.saturating_add(1));
+                let new_pct = ((desired_cols * 100) / total_w).clamp(
+                    u32::from(SIDEBAR_WIDTH_MIN_PCT),
+                    u32::from(SIDEBAR_WIDTH_MAX_PCT),
+                ) as u16;
+                list_state.sidebar_width_pct = new_pct;
+                let cols = compute_sidebar_width(layout.total_width, new_pct);
+                *status_message = Some(format!("左侧会话树宽度: {new_pct}% ({cols} 列)"));
+                return MouseAction::None;
+            }
             if let Some(pane) = mouse_state.drag_pane {
                 if let Some(anchor) = mouse_state.drag_anchor {
                     let pane_rect = match pane {
@@ -2228,6 +2307,10 @@ pub fn handle_workspace_mouse_event(
             MouseAction::None
         }
         MouseEventKind::Up(MouseButton::Left) => {
+            if mouse_state.resizing_sidebar {
+                mouse_state.resizing_sidebar = false;
+                return MouseAction::None;
+            }
             let pane_opt = mouse_state.drag_pane.take();
             let anchor_opt = mouse_state.drag_anchor.take();
             if let (Some(pane), Some(anchor)) = (pane_opt, anchor_opt) {
@@ -2527,12 +2610,44 @@ fn workspace_swap_panes(session_mgr: &mut SessionManager, status_message: &mut O
     }
 }
 
+fn sidebar_width_file_for_config(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".sidebar_width")
+}
+
+/// Load persisted sidebar width percentage (clamped `15..=65`), falling back to `34`.
+pub fn load_sidebar_width_pct(config_path: &Path) -> u16 {
+    let path = sidebar_width_file_for_config(config_path);
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(pct) = raw.trim().parse::<u16>() {
+            return pct.clamp(SIDEBAR_WIDTH_MIN_PCT, SIDEBAR_WIDTH_MAX_PCT);
+        }
+    }
+    SIDEBAR_WIDTH_DEFAULT_PCT
+}
+
+/// Persist sidebar width percentage next to the configuration file.
+pub fn save_sidebar_width_pct(config_path: &Path, pct: u16) -> Result<(), AppError> {
+    let path = sidebar_width_file_for_config(config_path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let clamped = pct.clamp(SIDEBAR_WIDTH_MIN_PCT, SIDEBAR_WIDTH_MAX_PCT);
+    fs::write(path, format!("{clamped}\n"))?;
+    Ok(())
+}
+
 fn workspace_resize_sidebar(
     list_state: &mut ListUiState,
     delta: i16,
     status_message: &mut Option<String>,
 ) {
-    let next = (i16::try_from(list_state.sidebar_width_pct).unwrap_or(34) + delta).clamp(20, 55);
+    let next = (i16::try_from(list_state.sidebar_width_pct)
+        .unwrap_or(SIDEBAR_WIDTH_DEFAULT_PCT as i16)
+        + delta)
+        .clamp(SIDEBAR_WIDTH_MIN_PCT as i16, SIDEBAR_WIDTH_MAX_PCT as i16);
     list_state.sidebar_width_pct = next as u16;
     *status_message = Some(format!("左侧会话树宽度: {}%", list_state.sidebar_width_pct));
 }
@@ -2644,11 +2759,11 @@ pub fn handle_workspace_global_key(
 
     if alt {
         match key.code {
-            KeyCode::Char('[') => {
+            KeyCode::Char('[' | '-' | ',') => {
                 workspace_resize_sidebar(list_state, -3, status_message);
                 return true;
             }
-            KeyCode::Char(']') => {
+            KeyCode::Char(']' | '=' | '+' | '.') => {
                 workspace_resize_sidebar(list_state, 3, status_message);
                 return true;
             }

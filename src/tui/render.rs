@@ -32,6 +32,7 @@ pub enum ToastLevel {
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceLayout {
+    pub total_width: u16,
     pub sidebar: Option<Rect>,
     pub sidebar_inner: Option<Rect>,
     pub right: Rect,
@@ -40,6 +41,18 @@ pub struct WorkspaceLayout {
     pub secondary_pane: Option<Rect>,
     /// `(x_start, x_end_exclusive, tab_idx)` where `None` is `0:详情`.
     pub tab_hitboxes: Vec<(u16, u16, Option<usize>)>,
+}
+
+pub const SIDEBAR_WIDTH_MIN_PCT: u16 = 15;
+pub const SIDEBAR_WIDTH_MAX_PCT: u16 = 65;
+pub const SIDEBAR_WIDTH_DEFAULT_PCT: u16 = 34;
+
+/// Compute the left sidebar width in terminal columns while guaranteeing usable panes on both sides.
+pub fn compute_sidebar_width(total_width: u16, sidebar_width_pct: u16) -> u16 {
+    let min_w = 22u16;
+    let max_w = total_width.saturating_sub(36).max(min_w);
+    let pct = u32::from(sidebar_width_pct.clamp(SIDEBAR_WIDTH_MIN_PCT, SIDEBAR_WIDTH_MAX_PCT));
+    (((u32::from(total_width) * pct) / 100) as u16).clamp(min_w, max_w)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView {
@@ -73,6 +86,7 @@ pub enum PaletteAction {
     ToggleSidebar,
     WidenSidebar,
     NarrowSidebar,
+    ResetSidebarWidth,
     ToggleComposeBar,
     ToggleMouseCapture,
     OpenHistory,
@@ -156,15 +170,21 @@ impl CommandPaletteState {
                 },
                 PaletteItem {
                     label: "加宽左侧会话树",
-                    shortcut: "Alt+]",
-                    keywords: "sidebar widen resize width",
+                    shortcut: "> / Alt+=",
+                    keywords: "sidebar widen resize width bigger",
                     action: PaletteAction::WidenSidebar,
                 },
                 PaletteItem {
                     label: "收窄左侧会话树",
-                    shortcut: "Alt+[",
-                    keywords: "sidebar narrow shrink resize width",
+                    shortcut: "< / Alt+-",
+                    keywords: "sidebar narrow shrink resize width smaller",
                     action: PaletteAction::NarrowSidebar,
+                },
+                PaletteItem {
+                    label: "重置左侧会话树宽度 (34%)",
+                    shortcut: "0",
+                    keywords: "sidebar reset default width",
+                    action: PaletteAction::ResetSidebarWidth,
                 },
                 PaletteItem {
                     label: "打开/关闭多节点命令广播栏",
@@ -604,8 +624,7 @@ pub fn compute_terminal_pane_sizes(
 ) -> ((u16, u16), Option<(u16, u16)>) {
     let body_h = area.height.saturating_sub(6);
     let right_w = if area.width >= 90 && sidebar_visible {
-        let pct = u32::from(sidebar_width_pct.clamp(20, 55));
-        let sidebar_w = ((area.width as u32 * pct) / 100).clamp(24, 56) as u16;
+        let sidebar_w = compute_sidebar_width(area.width, sidebar_width_pct);
         area.width.saturating_sub(sidebar_w)
     } else {
         area.width
@@ -665,7 +684,10 @@ pub fn compute_workspace_layout(
     sidebar_width_pct: u16,
     sessions: Option<&SessionManager>,
 ) -> WorkspaceLayout {
-    let mut out = WorkspaceLayout::default();
+    let mut out = WorkspaceLayout {
+        total_width: area.width,
+        ..WorkspaceLayout::default()
+    };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -678,11 +700,10 @@ pub fn compute_workspace_layout(
     let has_open_tabs = sessions.is_some_and(|s| s.has_tabs());
     let right_area = if area.width >= 90 {
         if sidebar_visible {
-            let pct = u32::from(sidebar_width_pct.clamp(20, 55));
-            let sidebar_w = ((area.width as u32 * pct) / 100).clamp(24, 56) as u16;
+            let sidebar_w = compute_sidebar_width(area.width, sidebar_width_pct);
             let body = Layout::default()
                 .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(sidebar_w), Constraint::Min(40)])
+                .constraints([Constraint::Length(sidebar_w), Constraint::Min(36)])
                 .split(chunks[1]);
             out.sidebar = Some(body[0]);
             out.sidebar_inner = Some(Rect {
@@ -2585,6 +2606,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             ("F2/Ctrl+B", "侧栏"),
             ("Alt+F/F11", "SFTP"),
             ("Alt+K", "命令面板"),
+            ("Alt+-/=", "栏宽"),
             ("Alt+1-9", "切Tab"),
             ("F3/Alt+X", "分屏"),
             ("F7/Alt+/", "搜索"),
@@ -2601,6 +2623,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             ("Enter", "连接"),
             ("Alt+F", "SFTP"),
             ("Ctrl+P", "命令"),
+            ("< >", "栏宽"),
             ("/", "搜索"),
             ("Tab/[]", "分组"),
             ("a/e/c/d", "增改克隆删"),
@@ -2815,8 +2838,8 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         help_row(
             "F3 / Alt+P / X",
             "分屏 / 切/换窗格",
-            "Alt+[ ] / Ctrl+P",
-            "调栏宽 / 命令面板",
+            "< > 0 / Alt+- =",
+            "栏宽调节(支持拖拽)",
             theme,
         ),
         help_row(
