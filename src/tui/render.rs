@@ -23,6 +23,25 @@ use std::collections::HashMap;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastLevel {
+    Info,
+    Success,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceLayout {
+    pub sidebar: Option<Rect>,
+    pub sidebar_inner: Option<Rect>,
+    pub right: Rect,
+    pub tab_bar: Option<Rect>,
+    pub primary_pane: Option<Rect>,
+    pub secondary_pane: Option<Rect>,
+    /// `(x_start, x_end_exclusive, tab_idx)` where `None` is `0:详情`.
+    pub tab_hitboxes: Vec<(u16, u16, Option<usize>)>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView {
     List,
     Connecting,
@@ -128,6 +147,7 @@ pub struct RenderContext<'a> {
     pub io_prompt: Option<&'a IoPromptState>,
     pub sessions: Option<&'a SessionManager>,
     pub status_message: Option<&'a str>,
+    pub status_level: Option<ToastLevel>,
     pub total_nodes: usize,
     pub config_path: &'a str,
     pub cfg: &'a ConfigFile,
@@ -394,6 +414,99 @@ pub fn compute_terminal_pane_sizes(
     }
 }
 
+pub fn compute_workspace_layout(
+    area: Rect,
+    sidebar_visible: bool,
+    sidebar_width_pct: u16,
+    sessions: Option<&SessionManager>,
+) -> WorkspaceLayout {
+    let mut out = WorkspaceLayout::default();
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(3),
+        ])
+        .split(area);
+
+    let has_open_tabs = sessions.is_some_and(|s| s.has_tabs());
+    let right_area = if area.width >= 90 {
+        if sidebar_visible {
+            let pct = u32::from(sidebar_width_pct.clamp(20, 55));
+            let sidebar_w = ((area.width as u32 * pct) / 100).clamp(24, 56) as u16;
+            let body = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(sidebar_w), Constraint::Min(40)])
+                .split(chunks[1]);
+            out.sidebar = Some(body[0]);
+            out.sidebar_inner = Some(Rect {
+                x: body[0].x.saturating_add(1),
+                y: body[0].y.saturating_add(1),
+                width: body[0].width.saturating_sub(2),
+                height: body[0].height.saturating_sub(2),
+            });
+            body[1]
+        } else {
+            chunks[1]
+        }
+    } else if has_open_tabs && sessions.is_some_and(|s| !s.show_inspector) {
+        chunks[1]
+    } else {
+        out.sidebar = Some(chunks[1]);
+        out.sidebar_inner = Some(Rect {
+            x: chunks[1].x.saturating_add(1),
+            y: chunks[1].y.saturating_add(1),
+            width: chunks[1].width.saturating_sub(2),
+            height: chunks[1].height.saturating_sub(2),
+        });
+        chunks[1]
+    };
+    out.right = right_area;
+
+    if let Some(sess) = sessions.filter(|s| s.has_tabs()) {
+        let right_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(3)])
+            .split(right_area);
+        let tab_bar = right_chunks[0];
+        out.tab_bar = Some(tab_bar);
+
+        let mut x = tab_bar.x;
+        let insp_w = UnicodeWidthStr::width(" 0:详情 ") as u16;
+        out.tab_hitboxes.push((x, x.saturating_add(insp_w), None));
+        x = x.saturating_add(insp_w).saturating_add(1);
+        for (idx, tab) in sess.tabs.iter().enumerate() {
+            let unread_mark = if tab.unread { "*" } else { "" };
+            let label = format!(" {}: {}{} ", idx + 1, tab.node.name, unread_mark);
+            // Leading space + status dot (1 col) + label
+            let tab_w = 2u16.saturating_add(UnicodeWidthStr::width(label.as_str()) as u16);
+            out.tab_hitboxes
+                .push((x, x.saturating_add(tab_w), Some(idx)));
+            x = x.saturating_add(tab_w).saturating_add(1);
+        }
+
+        if !sess.show_inspector && (area.width >= 90 || !sidebar_visible) {
+            if sess.split_mode != SplitMode::Single && sess.tabs.len() >= 2 {
+                let dir = match sess.split_mode {
+                    SplitMode::Horizontal => Direction::Horizontal,
+                    SplitMode::Vertical | SplitMode::Single => Direction::Vertical,
+                };
+                let panes = Layout::default()
+                    .direction(dir)
+                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+                    .split(right_chunks[1]);
+                out.primary_pane = Some(panes[0]);
+                out.secondary_pane = Some(panes[1]);
+            } else {
+                out.primary_pane = Some(right_chunks[1]);
+            }
+        }
+    }
+
+    out
+}
+
 pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
     let area = frame.area();
     let theme = if ctx.view == AppView::ThemePicker {
@@ -415,23 +528,19 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
         .split(area);
 
     render_header(frame, chunks[0], ctx, &theme);
-    let has_open_tabs = ctx.sessions.is_some_and(|s| s.has_tabs());
+    let layout = compute_workspace_layout(area, ctx.sidebar_visible, 34, ctx.sessions);
     if area.width >= 90 {
-        if ctx.sidebar_visible {
-            let sidebar_w = ((area.width as u32 * 34) / 100).clamp(30, 44) as u16;
-            let body = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(sidebar_w), Constraint::Min(40)])
-                .split(chunks[1]);
-            render_list(frame, body[0], ctx, &theme, true);
-            render_right_workspace(frame, body[1], ctx, &theme);
-        } else {
-            render_right_workspace(frame, chunks[1], ctx, &theme);
+        if let Some(sidebar_rect) = layout.sidebar {
+            render_list(frame, sidebar_rect, ctx, &theme, true);
         }
-    } else if has_open_tabs && ctx.sessions.is_some_and(|s| !s.show_inspector) {
-        render_right_workspace(frame, chunks[1], ctx, &theme);
-    } else {
-        render_list(frame, chunks[1], ctx, &theme, false);
+        render_right_workspace(frame, layout.right, ctx, &theme);
+    } else if ctx
+        .sessions
+        .is_some_and(|s| s.has_tabs() && !s.show_inspector)
+    {
+        render_right_workspace(frame, layout.right, ctx, &theme);
+    } else if let Some(sidebar_rect) = layout.sidebar {
+        render_list(frame, sidebar_rect, ctx, &theme, false);
     }
     render_footer(frame, chunks[2], ctx, &theme);
 
@@ -1178,7 +1287,17 @@ fn render_list(
                         Span::styled(format!("{dot} "), Style::default().fg(dot_color).bg(row_bg)),
                     ];
 
-                    let name_padded = pad_to_display_width(&v.node.name, name_w);
+                    let active_tab_num = ctx
+                        .sessions
+                        .and_then(|s| s.find_active_tab_for_node(&v.node))
+                        .map(|i| i + 1);
+                    let row_name_w = if compact_sidebar && active_tab_num.is_some() {
+                        name_w.saturating_sub(5).max(8)
+                    } else {
+                        name_w
+                    };
+                    let display_name = truncate_display_width(&v.node.name, row_name_w);
+                    let name_padded = pad_to_display_width(&display_name, row_name_w);
                     spans.extend(highlighted_spans(
                         &name_padded,
                         ctx.filter_key,
@@ -1192,6 +1311,15 @@ fn render_list(
                             auth_badge,
                             Style::default().fg(theme.magenta).bg(pill_bg),
                         ));
+                        if let Some(t_num) = active_tab_num {
+                            spans.push(Span::styled(
+                                format!(" [T{t_num}]"),
+                                Style::default()
+                                    .fg(theme.accent)
+                                    .bg(row_bg)
+                                    .add_modifier(Modifier::BOLD),
+                            ));
+                        }
                     } else {
                         let group_tag = format!(
                             "[{}]",
@@ -1226,6 +1354,15 @@ fn render_list(
                             spans.push(Span::styled(
                                 format!(" ↦ {jump}"),
                                 Style::default().fg(theme.yellow).bg(row_bg),
+                            ));
+                        }
+                        if let Some(t_num) = active_tab_num {
+                            spans.push(Span::styled(
+                                format!(" [T{t_num}]"),
+                                Style::default()
+                                    .fg(theme.accent)
+                                    .bg(row_bg)
+                                    .add_modifier(Modifier::BOLD),
                             ));
                         }
                         for tag in v
@@ -1970,10 +2107,16 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
 
     if let Some(msg) = ctx.status_message {
         let clipped = truncate_display_width(msg, avail.saturating_sub(4));
+        let (icon, fg) = match ctx.status_level {
+            Some(ToastLevel::Success) => ("✓", theme.green),
+            Some(ToastLevel::Info) => ("ℹ", theme.cyan),
+            Some(ToastLevel::Error) => ("✗", theme.red),
+            Some(ToastLevel::Warn) | None => ("★", theme.yellow),
+        };
         spans.push(Span::styled(
-            format!(" ★ {clipped} "),
+            format!(" {icon} {clipped} "),
             Style::default()
-                .fg(theme.yellow)
+                .fg(fg)
                 .bg(theme.badge_bg)
                 .add_modifier(Modifier::BOLD),
         ));

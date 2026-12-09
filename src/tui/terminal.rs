@@ -1080,6 +1080,43 @@ impl TermScreen {
         Some(self.line_text_abs(cm.cursor.abs_row))
     }
 
+    /// Map a viewport-relative cell coordinate to an absolute scrollback+screen position.
+    pub fn viewport_cell_to_abs(&self, rel_col: u16, rel_row: u16) -> Option<TermPos> {
+        let (cols, rows) = self.size();
+        let total = self.total_lines();
+        if cols == 0 || rows == 0 || total == 0 {
+            return None;
+        }
+        let sb_len = if self.use_alternate {
+            0
+        } else {
+            self.primary.scrollback.len()
+        };
+        let offset = self.view_offset().min(sb_len);
+        let vis_start = sb_len.saturating_sub(offset);
+        let abs_row = (vis_start + usize::from(rel_row)).min(total - 1);
+        let col = rel_col.min(cols - 1);
+        Some(TermPos { abs_row, col })
+    }
+
+    /// Update mouse-driven selection inside copy mode without clearing active search matches.
+    pub fn set_mouse_selection(&mut self, anchor: TermPos, cursor: TermPos) {
+        if let Some(ref mut cm) = self.copy_mode {
+            cm.anchor = Some(anchor);
+            cm.cursor = cursor;
+            cm.search_typing = false;
+        } else {
+            self.copy_mode = Some(TermCopyState {
+                cursor,
+                anchor: Some(anchor),
+                search_query: String::new(),
+                search_typing: false,
+                matches: Vec::new(),
+                active_match: None,
+            });
+        }
+    }
+
     pub fn update_copy_search(&mut self, query: String) {
         let total = self.total_lines();
         let needle = query.to_lowercase();

@@ -1,5 +1,6 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::TestBackend;
+use ratatui::layout::Rect;
 use ratatui::Terminal;
 use ssh_manager::config::model::{AuthType, ConfigFile, Node, ProbeMode};
 use ssh_manager::history::HistoryEntry;
@@ -13,8 +14,9 @@ use ssh_manager::tui::filter::{
 use ssh_manager::tui::form::{FormField, NodeFormState};
 use ssh_manager::tui::input::TextInput;
 use ssh_manager::tui::render::{
-    format_relative_time, pad_to_display_width, render_app, truncate_display_width, AppView,
-    AuthPromptKind, AuthPromptModalState, RenderContext,
+    compute_workspace_layout, format_relative_time, pad_to_display_width, render_app,
+    truncate_display_width, AppView, AuthPromptKind, AuthPromptModalState, RenderContext,
+    ToastLevel,
 };
 use ssh_manager::tui::session::{
     SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
@@ -25,9 +27,9 @@ use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
     handle_auth_prompt_key, handle_export_io_key, handle_import_io_key, handle_list_key_event,
     handle_snippets_key, handle_terminal_copy_or_scroll_key, handle_workspace_global_key,
-    load_snippets_for_config, open_export_prompt, open_import_prompt, resolve_history_node,
-    save_terminal_log_in_dir, ActiveAuthPrompt, ListCommand, ListUiState, TerminalCopyAction,
-    TuiPrompter,
+    handle_workspace_mouse_event, load_snippets_for_config, open_export_prompt, open_import_prompt,
+    resolve_history_node, save_terminal_log_in_dir, ActiveAuthPrompt, ListCommand, ListUiState,
+    MouseAction, MouseInteractionState, StatusToast, TerminalCopyAction, TuiPrompter,
 };
 use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
@@ -245,6 +247,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             io_prompt: None,
             sessions: None,
             status_message: None,
+            status_level: None,
             total_nodes: nodes.len(),
             config_path: "~/.config/ssh-manager/config.yaml",
             cfg: &ConfigFile {
@@ -315,6 +318,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         io_prompt: None,
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &ConfigFile {
@@ -511,6 +515,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         io_prompt: None,
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -653,6 +658,7 @@ fn test_search_mode_rendering_header_and_footer() {
         io_prompt: None,
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -766,6 +772,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         io_prompt: None,
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -868,6 +875,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         io_prompt: None,
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: nodes.len(),
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1084,6 +1092,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         io_prompt: None,
         sessions: Some(&mgr),
         status_message: None,
+        status_level: None,
         total_nodes: 2,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1159,6 +1168,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         io_prompt: None,
         sessions: Some(&mgr),
         status_message: None,
+        status_level: None,
         total_nodes: 1,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1228,6 +1238,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         io_prompt: io_opt.as_ref(),
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: 2,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1452,6 +1463,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         io_prompt: None,
         sessions: Some(&mgr),
         status_message: None,
+        status_level: None,
         total_nodes: 1,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1578,6 +1590,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         io_prompt: None,
         sessions: Some(&mgr),
         status_message: None,
+        status_level: None,
         total_nodes: 2,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1784,6 +1797,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         io_prompt: None,
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: 1,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1856,6 +1870,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
         io_prompt: None,
         sessions: None,
         status_message: None,
+        status_level: None,
         total_nodes: 0,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1977,6 +1992,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
         io_prompt: None,
         sessions: Some(&mgr),
         status_message: None,
+        status_level: None,
         total_nodes: 1,
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
@@ -1994,4 +2010,348 @@ async fn test_connecting_tab_render_and_cancel_abort() {
     assert!(!mgr.has_connecting_tabs());
     let joined = task.await.unwrap_err();
     assert!(joined.is_cancelled());
+}
+
+#[test]
+fn test_mouse_hit_testing_sidebar_tabs_split_and_drag_select() {
+    let nodes = vec![
+        mk_node("web-1", "prod", "10.0.0.1", "", None),
+        mk_node("db-1", "prod", "10.0.0.2", "", None),
+    ];
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &HashMap::new());
+    let collapsed = HashSet::new();
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &collapsed,
+        SortMode::Group,
+        false,
+    );
+
+    let mut mgr = SessionManager::new();
+    let (cmd_tx1, _rx1) = mpsc::unbounded_channel::<SessionCmd>();
+    let (cmd_tx2, _rx2) = mpsc::unbounded_channel::<SessionCmd>();
+    // Screen inner height matches primary_pane inner height (23 - 2 = 21) for 120x30 terminal
+    mgr.add_tab(nodes[0].clone(), 38, 21, cmd_tx1);
+    mgr.add_tab(nodes[1].clone(), 38, 21, cmd_tx2);
+    mgr.split_mode = SplitMode::Horizontal;
+    mgr.active_tab = 0;
+    mgr.secondary_tab = 1;
+    mgr.active_pane = SplitPane::Primary;
+
+    // Seed terminal content and scrollback in Tab 1
+    let mut seed = String::new();
+    for i in 0..30 {
+        seed.push_str(&format!("line-{i:02} hello_mouse_copy\r\n"));
+    }
+    seed.push_str("copy_me_here");
+    mgr.tabs[0].screen.feed_bytes(seed.as_bytes());
+
+    let mut list_state = ListUiState::default();
+    let mut mouse_state = MouseInteractionState::default();
+    let mut status_msg = None;
+
+    let layout = compute_workspace_layout(Rect::new(0, 0, 120, 30), true, 34, Some(&mgr));
+    let sb_inner = layout.sidebar_inner.expect("sidebar_inner present");
+
+    // Single click on row 2 (second node, db-1) selects index 2
+    let act1 = handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: sb_inner.x + 1,
+            row: sb_inner.y + 2,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert_eq!(act1, MouseAction::None);
+    assert_eq!(list_state.selected_idx, 2);
+
+    // Quick second click on the same row triggers ConnectSelected
+    let act2 = handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: sb_inner.x + 1,
+            row: sb_inner.y + 2,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert_eq!(act2, MouseAction::ConnectSelected);
+
+    // Wheel up/down on sidebar moves selection
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: sb_inner.x + 1,
+            row: sb_inner.y + 1,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert_eq!(list_state.selected_idx, 1);
+
+    // Click Tab 2 hitbox switches active_tab to 1
+    let tab2_box = layout
+        .tab_hitboxes
+        .iter()
+        .find(|&&(_, _, t)| t == Some(1))
+        .expect("tab 2 hitbox present");
+    let tb = layout.tab_bar.expect("tab bar present");
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: tab2_box.0 + 1,
+            row: tb.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert_eq!(mgr.active_tab, 1);
+
+    // Switch back to Tab 0 for primary drag-copy test, and test clicking secondary pane
+    mgr.select_tab(0);
+    let sec_pane = layout.secondary_pane.expect("secondary pane present");
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: sec_pane.x + 2,
+            row: sec_pane.y + 2,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert_eq!(mgr.active_pane, SplitPane::Secondary);
+
+    // Wheel scroll up in primary pane scrolls terminal viewport
+    let pri_pane = layout.primary_pane.expect("primary pane present");
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: pri_pane.x + 1,
+            row: pri_pane.y + 1,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert!(mgr.tabs[0].screen.view_offset() > 0);
+    mgr.tabs[0].screen.reset_view_scroll();
+
+    // Left-drag inside primary pane copies selected text
+    let row_y = pri_pane.y + pri_pane.height - 2; // bottom line where "copy_me_here" was printed
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: pri_pane.x + 1,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: pri_pane.x + 12,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    let copied = handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: pri_pane.x + 12,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert!(
+        matches!(&copied, MouseAction::Copied(s) if s.contains("copy_me")),
+        "expected copied text, got {copied:?}"
+    );
+
+    // Middle click on Tab 2 hitbox closes Tab 2
+    handle_workspace_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Middle),
+            column: tab2_box.0 + 1,
+            row: tb.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &layout,
+        &mut list_state,
+        &mut mgr,
+        &tree_rows,
+        &mut mouse_state,
+        &mut status_msg,
+    );
+    assert_eq!(mgr.tabs.len(), 1);
+    assert!(status_msg
+        .as_deref()
+        .is_some_and(|m| m.contains("已关闭标签页: db-1")));
+}
+
+#[test]
+fn test_status_toast_levels_and_active_tab_badge_rendering() {
+    assert_eq!(
+        StatusToast::infer("连接失败: timeout").level,
+        ToastLevel::Error
+    );
+    assert_eq!(StatusToast::infer("请先选择节点").level, ToastLevel::Warn);
+    assert_eq!(
+        StatusToast::infer("已复制 12 字符").level,
+        ToastLevel::Success
+    );
+    assert_eq!(
+        StatusToast::infer("视图布局: 左右分屏").level,
+        ToastLevel::Info
+    );
+
+    let nodes = vec![mk_node("web-1", "prod", "10.0.0.1", "", None)];
+    let cfg = ConfigFile {
+        nodes: nodes.clone(),
+    };
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &HashMap::new());
+    let collapsed = HashSet::new();
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &collapsed,
+        SortMode::Group,
+        false,
+    );
+    let mut mgr = SessionManager::new();
+    let (cmd_tx, _rx) = mpsc::unbounded_channel::<SessionCmd>();
+    mgr.add_tab(nodes[0].clone(), 60, 20, cmd_tx);
+
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: Some(&mgr),
+        status_message: Some("连接失败: auth rejected"),
+        status_level: Some(ToastLevel::Error),
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        latencies: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let txt = buffer_text(terminal.backend().buffer());
+    assert!(
+        txt.contains("[T1]"),
+        "expected [T1] badge in sidebar:\n{txt}"
+    );
+    assert!(
+        txt.contains("✗ 连接失败: auth rejected"),
+        "expected error toast icon in footer:\n{txt}"
+    );
+}
+
+#[test]
+fn test_shift_enter_connect_new_tab_command() {
+    let mut list_state = ListUiState {
+        selected_idx: 1,
+        ..ListUiState::default()
+    };
+    assert!(list_state.mouse_enabled);
+
+    let nodes = vec![mk_node("web-1", "prod", "10.0.0.1", "", None)];
+    let visible = build_visible_nodes(&nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let (cmd, _) = handle_list_key_event(
+        &mut list_state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        &tree_rows,
+    );
+    assert!(matches!(cmd, ListCommand::ConnectNewTabSelected));
+
+    let mut mgr = SessionManager::new();
+    let mut status = None;
+    let handled = handle_workspace_global_key(
+        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT),
+        &mut list_state,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(handled);
+    assert!(!list_state.mouse_enabled);
+    assert!(status.as_deref().is_some_and(|s| s.contains("Alt+M")));
 }

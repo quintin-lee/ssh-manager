@@ -263,6 +263,16 @@ impl SessionManager {
             .map(|t| t.screen.size())
     }
 
+    /// Find the first `Active` or `Connecting` tab matching `node`.
+    pub fn find_active_tab_for_node(&self, node: &Node) -> Option<usize> {
+        self.tabs.iter().position(|t| {
+            matches!(t.status, TabStatus::Active | TabStatus::Connecting)
+                && t.node.name == node.name
+                && t.node.host == node.host
+                && t.node.port == node.port
+        })
+    }
+
     pub fn focused_tab_index(&self) -> Option<usize> {
         if self.tabs.is_empty() {
             return None;
