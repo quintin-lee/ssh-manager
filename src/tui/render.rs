@@ -97,6 +97,8 @@ pub enum PaletteAction {
     RefreshProbe,
     ToggleCopyMode,
     SaveTerminalLog,
+    ReconnectTab,
+    ToggleAutoReconnect,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +211,18 @@ impl CommandPaletteState {
                     shortcut: "F10",
                     keywords: "save log export terminal",
                     action: PaletteAction::SaveTerminalLog,
+                },
+                PaletteItem {
+                    label: "重新连接当前标签页会话",
+                    shortcut: "Alt+R / Enter",
+                    keywords: "reconnect retry session tab chonglian",
+                    action: PaletteAction::ReconnectTab,
+                },
+                PaletteItem {
+                    label: "开启/关闭当前标签页断线自动重连",
+                    shortcut: "",
+                    keywords: "auto reconnect keepalive backoff zidongchonglian",
+                    action: PaletteAction::ToggleAutoReconnect,
                 },
                 PaletteItem {
                     label: "添加新 SSH 节点",
@@ -2041,9 +2055,41 @@ fn render_terminal_pane(
                 .unwrap_or(0);
             format!("连接中 {secs}s · ESC/Ctrl+W 取消")
         }
-        TabStatus::Active => "在线".to_string(),
-        TabStatus::Exited(code) => format!("已退出({code}) · Enter重连 · Ctrl+W关闭"),
-        TabStatus::Error(err) => format!("错误: {err}"),
+        TabStatus::Active => {
+            if tab.auto_reconnect {
+                "在线 · 自动重连:开".to_string()
+            } else {
+                "在线".to_string()
+            }
+        }
+        TabStatus::Exited(code) => {
+            if let Some(next_at) = tab.next_reconnect_at {
+                let rem = next_at
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs();
+                format!(
+                    "已退出({code}) · 自动重连 #{} ({}s) · Enter/r 立即重连",
+                    tab.reconnect_attempts + 1,
+                    rem
+                )
+            } else {
+                format!("已退出({code}) · Enter/r 重连 · Ctrl+W关闭")
+            }
+        }
+        TabStatus::Error(err) => {
+            if let Some(next_at) = tab.next_reconnect_at {
+                let rem = next_at
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs();
+                format!(
+                    "错误: {err} · 自动重连 #{} ({}s) · Enter/r 重连",
+                    tab.reconnect_attempts + 1,
+                    rem
+                )
+            } else {
+                format!("错误: {err} · Enter/r 重连")
+            }
+        }
     };
     let scroll_note = if tab.screen.view_offset() > 0 {
         format!(" · [回滚 +{} 行]", tab.screen.view_offset())

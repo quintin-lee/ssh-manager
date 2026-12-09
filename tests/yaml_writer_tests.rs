@@ -17,6 +17,7 @@ fn sample_node(name: &str) -> Node {
         tags: "prod,web".to_string(),
         jump: Some("bastion".to_string()),
         probe: Some(ProbeMode::Tcp),
+        keepalive_secs: None,
     }
 }
 
@@ -114,6 +115,7 @@ fn test_special_chars_roundtrip_through_serde_yaml() {
         tags: r#"tag1,中文"#.to_string(),
         jump: None,
         probe: None,
+        keepalive_secs: None,
     };
 
     let original = "# 中文注释\r\nnodes:\r\n  - name: old\r\n    host: 1.1.1.1\r\n";

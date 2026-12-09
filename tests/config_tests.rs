@@ -258,3 +258,36 @@ fn test_resolve_password_cmd_and_secret_reference() {
     let empty_cmd = resolve_password_with("(cmd:   )", |_| None, run_secret_command);
     assert!(matches!(empty_cmd, SecretResult::CommandFailed(_)));
 }
+
+#[test]
+fn test_keepalive_yaml_parse_writer_and_connect_options() {
+    use ssh_manager::config::writer::render_node_block;
+    use ssh_manager::ssh::ConnectOptions;
+    use std::time::Duration;
+
+    let yaml = r#"
+nodes:
+  - name: hb
+    host: 10.0.0.5
+    keepalive: 15
+  - name: nohb
+    host: 10.0.0.6
+    keepalive_secs: 0
+"#;
+    let cfg = parse_config_str(yaml).unwrap();
+    assert_eq!(cfg.nodes[0].keepalive_secs, Some(15));
+    assert_eq!(
+        ConnectOptions::for_node(&cfg.nodes[0]).keepalive_interval,
+        Some(Duration::from_secs(15))
+    );
+    assert_eq!(cfg.nodes[1].keepalive_secs, Some(0));
+    assert_eq!(
+        ConnectOptions::for_node(&cfg.nodes[1]).keepalive_interval,
+        None
+    );
+
+    let rendered = render_node_block(&cfg.nodes[0]);
+    assert!(rendered.contains("keepalive: 15"), "rendered:\n{rendered}");
+    let reparsed = parse_config_str(&format!("nodes:\n{rendered}\n")).unwrap();
+    assert_eq!(reparsed.nodes[0].keepalive_secs, Some(15));
+}

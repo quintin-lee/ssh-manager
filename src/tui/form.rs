@@ -60,6 +60,7 @@ pub struct NodeFormState {
     pub cursor: usize,
     pub reveal_pass: bool,
     pub values: [String; 11],
+    pub preserved_keepalive_secs: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -84,6 +85,7 @@ impl NodeFormState {
                 String::new(),
                 String::new(),
             ],
+            preserved_keepalive_secs: None,
             error: None,
         }
     }
@@ -110,6 +112,7 @@ impl NodeFormState {
                     .map(|p| p.as_str().to_string())
                     .unwrap_or_default(),
             ],
+            preserved_keepalive_secs: node.keepalive_secs,
             error: None,
         }
     }
@@ -283,6 +286,7 @@ impl NodeFormState {
             tags: self.get_field(FormField::Tags).trim().to_string(),
             jump,
             probe,
+            keepalive_secs: self.preserved_keepalive_secs,
         })
     }
 }

@@ -3,6 +3,7 @@ use crate::tui::filter::{SortMode, VisibleNode};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum TreeRow {
     GroupHeader {
         group: String,

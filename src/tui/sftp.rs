@@ -423,7 +423,7 @@ pub fn spawn_sftp_worker_connect(
             &kh_c,
             &home_c,
             &prompter,
-            ConnectOptions::default(),
+            ConnectOptions::for_node(&node_c),
         )
         .await
         {

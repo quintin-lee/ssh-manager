@@ -91,6 +91,9 @@ fn render_node_block_with_layout(node: &Node, eol: &str, base_indent: usize) -> 
     if let Some(probe) = node.probe {
         lines.push(format!("{field}probe: {}", probe.as_str()));
     }
+    if let Some(secs) = node.keepalive_secs {
+        lines.push(format!("{field}keepalive: {secs}"));
+    }
     lines.join(eol)
 }
 

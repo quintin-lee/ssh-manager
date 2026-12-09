@@ -733,6 +733,7 @@ fn make_node(name: &str, addr: SocketAddr, auth_type: AuthType, pass: &str) -> N
         tags: String::new(),
         jump: None,
         probe: None,
+        keepalive_secs: None,
     }
 }
 

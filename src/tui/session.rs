@@ -85,6 +85,17 @@ pub struct SessionTab {
     pub sftp_req_tx: Option<SftpReqTx>,
     pub connecting_since: Option<std::time::Instant>,
     pub cancel_handle: Option<tokio::task::AbortHandle>,
+    pub auto_reconnect: bool,
+    pub reconnect_attempts: u32,
+    pub next_reconnect_at: Option<std::time::Instant>,
+    pub last_exit_reason: Option<String>,
+    pub has_connected: bool,
+}
+
+fn env_auto_reconnect_default() -> bool {
+    std::env::var("SSHM_AUTO_RECONNECT")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 pub struct SessionManager {
@@ -161,6 +172,11 @@ impl SessionManager {
             sftp_req_tx: None,
             connecting_since: None,
             cancel_handle: None,
+            auto_reconnect: env_auto_reconnect_default(),
+            reconnect_attempts: 0,
+            next_reconnect_at: None,
+            last_exit_reason: None,
+            has_connected: true,
         };
         self.tabs.push(tab);
         let new_idx = self.tabs.len() - 1;
@@ -207,6 +223,11 @@ impl SessionManager {
             sftp_req_tx: None,
             connecting_since: Some(std::time::Instant::now()),
             cancel_handle: Some(cancel_handle),
+            auto_reconnect: env_auto_reconnect_default(),
+            reconnect_attempts: 0,
+            next_reconnect_at: None,
+            last_exit_reason: None,
+            has_connected: false,
         };
         self.tabs.push(tab);
         let new_idx = self.tabs.len() - 1;
@@ -240,6 +261,14 @@ impl SessionManager {
         tab.status = TabStatus::Active;
         tab.connecting_since = None;
         tab.cancel_handle = None;
+        tab.reconnect_attempts = 0;
+        tab.next_reconnect_at = None;
+        tab.last_exit_reason = None;
+        if tab.has_connected {
+            tab.screen
+                .feed_bytes("\r\n\x1b[32m--- 已重新连接 ---\x1b[0m\r\n".as_bytes());
+        }
+        tab.has_connected = true;
         let cols = size.0.max(10);
         let rows = size.1.max(4);
         if tab.screen.size() != (cols, rows) {
@@ -248,14 +277,81 @@ impl SessionManager {
         true
     }
 
+    pub fn begin_reconnect_tab(
+        &mut self,
+        id: usize,
+        cancel_handle: tokio::task::AbortHandle,
+    ) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        if let Some(prev) = tab.cancel_handle.take() {
+            prev.abort();
+        }
+        tab.sftp_req_tx = None;
+        tab.status = TabStatus::Connecting;
+        tab.connecting_since = Some(std::time::Instant::now());
+        tab.next_reconnect_at = None;
+        tab.cancel_handle = Some(cancel_handle);
+        tab.screen
+            .feed_bytes("\r\n\x1b[90m--- 正在重连... ---\x1b[0m\r\n".as_bytes());
+        true
+    }
+
     pub fn mark_tab_error(&mut self, id: usize, message: String) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return false;
         };
+        tab.last_exit_reason = Some(message.clone());
         tab.status = TabStatus::Error(message);
         tab.connecting_since = None;
         tab.cancel_handle = None;
+        tab.sftp_req_tx = None;
+        if tab.auto_reconnect && tab.reconnect_attempts < 5 {
+            let secs = 2u64.pow(tab.reconnect_attempts.min(4));
+            tab.next_reconnect_at =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+        }
         true
+    }
+
+    pub fn cancel_reconnect_schedule(&mut self, id: usize) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            if let Some(prev) = tab.cancel_handle.take() {
+                prev.abort();
+            }
+            tab.next_reconnect_at = None;
+            tab.connecting_since = None;
+            if matches!(tab.status, TabStatus::Connecting) {
+                tab.status = TabStatus::Error("已取消重连".to_string());
+                tab.last_exit_reason = Some("已取消重连".to_string());
+            }
+        }
+    }
+
+    pub fn due_reconnect_tabs(&mut self, now: std::time::Instant) -> Vec<(usize, Node)> {
+        let mut due = Vec::new();
+        for tab in &mut self.tabs {
+            if !matches!(tab.status, TabStatus::Connecting | TabStatus::Active) {
+                if let Some(at) = tab.next_reconnect_at {
+                    if now >= at {
+                        tab.next_reconnect_at = None;
+                        tab.reconnect_attempts = tab.reconnect_attempts.saturating_add(1);
+                        due.push((tab.id, tab.node.clone()));
+                    }
+                }
+            }
+        }
+        due
+    }
+
+    pub fn toggle_focused_auto_reconnect(&mut self) -> Option<(String, bool)> {
+        let tab = self.focused_tab_mut()?;
+        tab.auto_reconnect = !tab.auto_reconnect;
+        if !tab.auto_reconnect {
+            tab.next_reconnect_at = None;
+        }
+        Some((tab.node.name.clone(), tab.auto_reconnect))
     }
 
     pub fn has_connecting_tabs(&self) -> bool {
@@ -355,13 +451,21 @@ impl SessionManager {
                 }
                 SessionEvent::Exited { id, code } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.sftp_req_tx = None;
+                        tab.connecting_since = None;
+                        tab.cancel_handle = None;
+                        tab.last_exit_reason = Some(format!("退出码 {code}"));
                         tab.status = TabStatus::Exited(code);
+                        if tab.auto_reconnect && code != 0 && tab.reconnect_attempts < 5 {
+                            let secs = 2u64.pow(tab.reconnect_attempts.min(4));
+                            tab.next_reconnect_at = Some(
+                                std::time::Instant::now() + std::time::Duration::from_secs(secs),
+                            );
+                        }
                     }
                 }
                 SessionEvent::Error { id, message } => {
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                        tab.status = TabStatus::Error(message);
-                    }
+                    self.mark_tab_error(id, message);
                 }
             }
         }
@@ -552,7 +656,7 @@ pub async fn open_ssh_channel_for_tab(
     rows: u16,
 ) -> Result<(ConnectedChain, Channel<Msg>), AppError> {
     let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    let opts = ConnectOptions::default();
+    let opts = ConnectOptions::for_node(node);
     let russh_cfg = Arc::new(russh_client::Config {
         keepalive_interval: opts.keepalive_interval,
         keepalive_max: opts.keepalive_max,

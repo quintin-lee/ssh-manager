@@ -256,7 +256,7 @@ fn run() -> Result<i32, AppError> {
                         &local,
                         remote,
                         args.recursive,
-                        ConnectOptions::default(),
+                        ConnectOptions::for_node(node),
                         &cancel,
                         is_tty.then_some(&mut progress_cb),
                     ))?;
@@ -322,7 +322,7 @@ fn run() -> Result<i32, AppError> {
                     remote,
                     &local,
                     args.recursive,
-                    ConnectOptions::default(),
+                    ConnectOptions::for_node(node),
                     &cancel,
                     is_tty.then_some(&mut progress_cb),
                 ))?;
@@ -353,7 +353,7 @@ fn run() -> Result<i32, AppError> {
                     &known_hosts,
                     &home,
                     &TtyPrompter,
-                    ConnectOptions::default(),
+                    ConnectOptions::for_node(node),
                 ))?;
                 return rt.block_on(run_sftp_shell(client, &node.name));
             }
@@ -394,7 +394,7 @@ fn run() -> Result<i32, AppError> {
                     &TtyPrompter,
                     &forwards,
                     mode,
-                    ConnectOptions::default(),
+                    ConnectOptions::for_node(node),
                 ));
             }
             _ if !args.command.is_empty() => {

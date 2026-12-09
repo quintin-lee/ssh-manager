@@ -53,6 +53,7 @@ fn mk_node(name: &str, group: &str, host: &str, tags: &str, jump: Option<&str>) 
         tags: tags.to_string(),
         jump: jump.map(str::to_string),
         probe: None,
+        keepalive_secs: None,
     }
 }
 
@@ -3277,4 +3278,60 @@ fn test_tui_footer_and_inspector_shortcut_hints() {
         "missing SFTP in term footer:\n{term_txt}"
     );
     assert!(term_txt.contains("Alt+K"), "missing Alt+K:\n{term_txt}");
+}
+
+#[tokio::test]
+async fn test_session_reconnect_preserves_scrollback_and_auto_backoff() {
+    let mut mgr = SessionManager::new();
+    let node = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let id = mgr.add_tab(node.clone(), 80, 24, tx);
+
+    let ev_tx = mgr.event_sender();
+    ev_tx
+        .send(ssh_manager::tui::session::SessionEvent::Output {
+            id,
+            bytes: b"prior-output-line\r\n".to_vec(),
+        })
+        .unwrap();
+    mgr.poll_events();
+
+    assert!(mgr.tabs[0]
+        .screen
+        .dump_all_text()
+        .contains("prior-output-line"));
+
+    let toggled = mgr.toggle_focused_auto_reconnect().unwrap();
+    assert_eq!(toggled, ("web-1".to_string(), true));
+
+    // Simulate abrupt connection error -> schedules 2s backoff
+    assert!(mgr.mark_tab_error(id, "broken pipe".to_string()));
+    assert!(matches!(mgr.tabs[0].status, TabStatus::Error(_)));
+    let scheduled_at = mgr.tabs[0].next_reconnect_at.expect("backoff scheduled");
+
+    // Not due yet immediately, but due once scheduled_at is reached
+    assert!(mgr
+        .due_reconnect_tabs(scheduled_at - std::time::Duration::from_millis(50))
+        .is_empty());
+    let due = mgr.due_reconnect_tabs(scheduled_at);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].0, id);
+    assert_eq!(mgr.tabs[0].reconnect_attempts, 1);
+
+    // Begin in-place reconnect preserving scrollback
+    let task = tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    });
+    assert!(mgr.begin_reconnect_tab(id, task.abort_handle()));
+    assert_eq!(mgr.tabs[0].status, TabStatus::Connecting);
+    let dump = mgr.tabs[0].screen.dump_all_text();
+    assert!(dump.contains("prior-output-line"));
+    assert!(dump.contains("正在重连"));
+
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    assert!(mgr.attach_established_tab(id, tx2, None, (80, 24)));
+    assert_eq!(mgr.tabs[0].status, TabStatus::Active);
+    assert_eq!(mgr.tabs[0].reconnect_attempts, 0);
+    assert!(mgr.tabs[0].screen.dump_all_text().contains("已重新连接"));
+    task.abort();
 }

@@ -19,6 +19,7 @@ fn mk_node(name: &str, host: &str, jump: Option<&str>) -> Node {
         tags: String::new(),
         jump: jump.map(str::to_string),
         probe: None,
+        keepalive_secs: None,
     }
 }
 

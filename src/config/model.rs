@@ -170,6 +170,8 @@ pub struct Node {
     pub jump: Option<String>,
     #[serde(default)]
     pub probe: Option<ProbeMode>,
+    #[serde(default, alias = "keepalive")]
+    pub keepalive_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

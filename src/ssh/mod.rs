@@ -58,6 +58,27 @@ impl Default for ConnectOptions {
     }
 }
 
+impl ConnectOptions {
+    /// Resolve connection options for `node`, honoring `node.keepalive_secs`
+    /// or `SSHM_KEEPALIVE_SECS` (`0` disables SSH keepalive).
+    pub fn for_node(node: &Node) -> Self {
+        let mut opts = Self::default();
+        let secs = node.keepalive_secs.or_else(|| {
+            std::env::var("SSHM_KEEPALIVE_SECS")
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+        });
+        if let Some(secs) = secs {
+            opts.keepalive_interval = if secs == 0 {
+                None
+            } else {
+                Some(Duration::from_secs(secs))
+            };
+        }
+        opts
+    }
+}
+
 pub fn default_known_hosts_path(home: &Path) -> PathBuf {
     home.join(".ssh").join("known_hosts")
 }
@@ -74,7 +95,7 @@ pub async fn connect_node(
         known_hosts_path,
         prompter,
         SessionIo::Stdio,
-        ConnectOptions::default(),
+        ConnectOptions::for_node(node),
     )
     .await
 }
@@ -225,7 +246,7 @@ pub async fn exec_node_command(
         prompter,
         command,
         ExecIo::Stdio,
-        ConnectOptions::default(),
+        ConnectOptions::for_node(node),
     )
     .await
 }

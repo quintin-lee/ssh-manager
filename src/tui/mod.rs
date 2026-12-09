@@ -39,7 +39,7 @@ use crate::tui::render::{
     SIDEBAR_WIDTH_MIN_PCT,
 };
 use crate::tui::session::{
-    spawn_tab_channel_task, SessionManager, SftpReqTx, SplitMode, SplitPane, TabStatus,
+    spawn_tab_channel_task, SessionCmd, SessionManager, SftpReqTx, SplitMode, SplitPane, TabStatus,
     WorkspaceFocus,
 };
 use crate::tui::sftp::{
@@ -831,6 +831,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             return Ok(0);
         }
         session_mgr.poll_events();
+        for (tab_id, node) in session_mgr.due_reconnect_tabs(std::time::Instant::now()) {
+            let cctx = ConnectCtx {
+                rt: &rt,
+                conn_tx: &conn_tx,
+                auth_tx: &auth_tx,
+                cfg: &cfg,
+                known_hosts_path: &known_hosts_path,
+                home: &home,
+            };
+            reconnect_tab_by_id(&cctx, tab_id, &node, &mut session_mgr, &mut status_message);
+        }
         screen.sync_mouse_capture(list_state.mouse_enabled);
         if list_state.sidebar_width_pct != last_saved_sidebar_pct {
             last_saved_sidebar_pct = list_state.sidebar_width_pct;
@@ -1613,6 +1624,52 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                         None
                     }
+                    PaletteAction::ReconnectTab => {
+                        if let Some(tab) = session_mgr.focused_tab() {
+                            let tab_id = tab.id;
+                            let node = tab.node.clone();
+                            let is_connecting = matches!(tab.status, TabStatus::Connecting);
+                            let is_active = matches!(tab.status, TabStatus::Active);
+                            if is_connecting {
+                                status_message =
+                                    Some(format!("{} 正在连接中 (按 ESC 取消)", node.name));
+                            } else {
+                                if is_active {
+                                    let _ = tab.cmd_tx.send(SessionCmd::Close);
+                                }
+                                let cctx = ConnectCtx {
+                                    rt: &rt,
+                                    conn_tx: &conn_tx,
+                                    auth_tx: &auth_tx,
+                                    cfg: &cfg,
+                                    known_hosts_path: &known_hosts_path,
+                                    home: &home,
+                                };
+                                reconnect_tab_by_id(
+                                    &cctx,
+                                    tab_id,
+                                    &node,
+                                    &mut session_mgr,
+                                    &mut status_message,
+                                );
+                            }
+                        } else {
+                            status_message = Some("当前没有选中的会话标签页".to_string());
+                        }
+                        None
+                    }
+                    PaletteAction::ToggleAutoReconnect => {
+                        if let Some((name, enabled)) = session_mgr.toggle_focused_auto_reconnect() {
+                            status_message = Some(format!(
+                                "已{} {} 的断线自动重连",
+                                if enabled { "开启" } else { "关闭" },
+                                name
+                            ));
+                        } else {
+                            status_message = Some("请先打开至少一个会话标签页".to_string());
+                        }
+                        None
+                    }
                 };
                 if let Some(cmd) = mapped_cmd {
                     pending_cmd = Some(cmd);
@@ -1744,9 +1801,62 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
 
-                    let tab_status = session_mgr.focused_tab().map(|t| t.status.clone());
-                    match tab_status {
-                        Some(TabStatus::Active) => {
+                    if key.modifiers.contains(KeyModifiers::ALT)
+                        && matches!(key.code, KeyCode::Char('r' | 'R'))
+                    {
+                        if let Some(tab) = session_mgr.focused_tab() {
+                            let tab_id = tab.id;
+                            let node = tab.node.clone();
+                            match tab.status {
+                                TabStatus::Connecting => {
+                                    status_message =
+                                        Some(format!("{} 正在连接中 (按 ESC 取消)", node.name));
+                                }
+                                TabStatus::Active => {
+                                    let _ = tab.cmd_tx.send(SessionCmd::Close);
+                                    let cctx = ConnectCtx {
+                                        rt: &rt,
+                                        conn_tx: &conn_tx,
+                                        auth_tx: &auth_tx,
+                                        cfg: &cfg,
+                                        known_hosts_path: &known_hosts_path,
+                                        home: &home,
+                                    };
+                                    reconnect_tab_by_id(
+                                        &cctx,
+                                        tab_id,
+                                        &node,
+                                        &mut session_mgr,
+                                        &mut status_message,
+                                    );
+                                }
+                                TabStatus::Exited(_) | TabStatus::Error(_) => {
+                                    let cctx = ConnectCtx {
+                                        rt: &rt,
+                                        conn_tx: &conn_tx,
+                                        auth_tx: &auth_tx,
+                                        cfg: &cfg,
+                                        known_hosts_path: &known_hosts_path,
+                                        home: &home,
+                                    };
+                                    reconnect_tab_by_id(
+                                        &cctx,
+                                        tab_id,
+                                        &node,
+                                        &mut session_mgr,
+                                        &mut status_message,
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let tab_info = session_mgr
+                        .focused_tab()
+                        .map(|t| (t.id, t.node.clone(), t.status.clone(), t.has_connected));
+                    match tab_info {
+                        Some((_, _, TabStatus::Active, _)) => {
                             if let Some(tab) = session_mgr.focused_tab_mut() {
                                 tab.screen.reset_view_scroll();
                             }
@@ -1756,19 +1866,19 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             let bytes = encode_key_event(key, app_cursor);
                             session_mgr.send_bytes_to_focused(&bytes);
                         }
-                        Some(TabStatus::Connecting) => {
+                        Some((tab_id, node, TabStatus::Connecting, has_connected)) => {
                             if key.code == KeyCode::Esc {
-                                if let Some(closed) = session_mgr.close_focused_tab() {
+                                if has_connected {
+                                    session_mgr.cancel_reconnect_schedule(tab_id);
+                                    status_message = Some(format!("已取消重连: {}", node.name));
+                                } else if let Some(closed) = session_mgr.close_focused_tab() {
                                     status_message = Some(format!("已取消连接: {closed}"));
                                 }
                             }
                         }
-                        Some(TabStatus::Exited(_) | TabStatus::Error(_)) => match key.code {
-                            KeyCode::Enter => {
-                                if let Some(node) =
-                                    session_mgr.focused_tab().map(|t| t.node.clone())
-                                {
-                                    session_mgr.close_focused_tab();
+                        Some((tab_id, node, TabStatus::Exited(_) | TabStatus::Error(_), _)) => {
+                            match key.code {
+                                KeyCode::Enter | KeyCode::Char('r' | 'R') => {
                                     let cctx = ConnectCtx {
                                         rt: &rt,
                                         conn_tx: &conn_tx,
@@ -1777,24 +1887,22 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                         known_hosts_path: &known_hosts_path,
                                         home: &home,
                                     };
-                                    start_ssh_connect(
+                                    reconnect_tab_by_id(
                                         &cctx,
+                                        tab_id,
                                         &node,
-                                        term_area,
-                                        false,
-                                        &mut list_state,
                                         &mut session_mgr,
                                         &mut status_message,
                                     );
                                 }
-                            }
-                            KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
-                                if let Some(closed) = session_mgr.close_focused_tab() {
-                                    status_message = Some(format!("已关闭标签页: {closed}"));
+                                KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+                                    if let Some(closed) = session_mgr.close_focused_tab() {
+                                        status_message = Some(format!("已关闭标签页: {closed}"));
+                                    }
                                 }
+                                _ => {}
                             }
-                            _ => {}
-                        },
+                        }
                         None => {
                             session_mgr.focus = WorkspaceFocus::Sidebar;
                         }
@@ -2421,6 +2529,7 @@ fn start_ssh_connect(
         tx: cctx.auth_tx.clone(),
     };
 
+    let opts = crate::ssh::ConnectOptions::for_node(&node_clone);
     let join = cctx.rt.spawn(async move {
         let result = crate::ssh::establish_connection(
             &cfg_clone,
@@ -2428,7 +2537,7 @@ fn start_ssh_connect(
             &known_hosts,
             &home_clone,
             &prompter,
-            crate::ssh::ConnectOptions::default(),
+            opts,
         )
         .await;
         let _ = tx.send(ConnectResultMsg {
@@ -2462,6 +2571,50 @@ fn start_ssh_connect(
         });
         *status_message = Some(format!(
             "正在连接: {} ({}:{})…",
+            node.name, node.host, node.port
+        ));
+    }
+}
+
+/// Reconnect an existing `SessionTab` in-place while preserving terminal scrollback.
+fn reconnect_tab_by_id(
+    cctx: &ConnectCtx<'_>,
+    tab_id: usize,
+    node: &Node,
+    session_mgr: &mut SessionManager,
+    status_message: &mut Option<String>,
+) {
+    let node_clone = node.clone();
+    let cfg_clone = cctx.cfg.clone();
+    let known_hosts = cctx.known_hosts_path.to_path_buf();
+    let home_clone = cctx.home.to_path_buf();
+    let tx = cctx.conn_tx.clone();
+    let prompter = TuiPrompter {
+        tx: cctx.auth_tx.clone(),
+    };
+    let opts = crate::ssh::ConnectOptions::for_node(&node_clone);
+
+    let join = cctx.rt.spawn(async move {
+        let result = crate::ssh::establish_connection(
+            &cfg_clone,
+            &node_clone,
+            &known_hosts,
+            &home_clone,
+            &prompter,
+            opts,
+        )
+        .await;
+        let _ = tx.send(ConnectResultMsg {
+            tab_id: Some(tab_id),
+            node: node_clone,
+            native_pty: false,
+            result,
+        });
+    });
+    let abort_handle = join.abort_handle();
+    if session_mgr.begin_reconnect_tab(tab_id, abort_handle) {
+        *status_message = Some(format!(
+            "正在重连 {} ({}:{})… (保留历史输出，按 ESC 取消)",
             node.name, node.host, node.port
         ));
     }
