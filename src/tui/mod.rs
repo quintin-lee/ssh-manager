@@ -26,17 +26,15 @@ use crate::import_export::{
 };
 use crate::probe::{resolve_probe_target, ProbeManager, ProbeStatus};
 use crate::ssh::jump::ConnectedChain;
-use crate::ssh::{default_known_hosts_path, TtyPrompter};
+use crate::ssh::{default_known_hosts_path, InteractionPrompt};
 use crate::tui::filter::{build_visible_nodes_in_group, cycle_group_filter, SortMode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
 use crate::tui::render::{
-    compute_terminal_pane_sizes, render_app, AppView, CommandSnippet, IoInputMode, IoPromptState,
-    RenderContext, SnippetAddDraft, SnippetsState,
+    compute_terminal_pane_sizes, render_app, AppView, AuthPromptKind, AuthPromptModalState,
+    CommandSnippet, IoInputMode, IoPromptState, RenderContext, SnippetAddDraft, SnippetsState,
 };
-use crate::tui::session::{
-    open_ssh_channel_for_tab, spawn_tab_channel_task, SessionManager, TabStatus, WorkspaceFocus,
-};
+use crate::tui::session::{spawn_tab_channel_task, SessionManager, TabStatus, WorkspaceFocus};
 use crate::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen};
 use crate::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use crate::tui::tree::{
@@ -62,10 +60,113 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// 正在连接的节点信息，用于在 TUI 中显示"连接中..."状态。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 正在连接的节点信息，用于在全屏模式 / 原生 PTY 下显示"连接中..."状态。
+#[derive(Debug, Clone)]
 pub struct ConnectingInfo {
     pub node: crate::config::model::Node,
+    pub started_at: std::time::Instant,
+    pub native_pty: bool,
+    pub abort_handle: Option<tokio::task::AbortHandle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthPromptReply {
+    Text(String),
+    Bool(bool),
+}
+
+pub struct AuthPromptRequest {
+    pub kind: AuthPromptKind,
+    pub reply: std::sync::mpsc::SyncSender<Result<AuthPromptReply, AppError>>,
+}
+
+pub struct ActiveAuthPrompt {
+    pub modal: AuthPromptModalState,
+    pub reply: std::sync::mpsc::SyncSender<Result<AuthPromptReply, AppError>>,
+}
+
+/// Interactive `InteractionPrompt` bridging background SSH tasks to TUI modal dialogs.
+pub struct TuiPrompter {
+    pub tx: std::sync::mpsc::Sender<AuthPromptRequest>,
+}
+
+impl TuiPrompter {
+    fn request(&self, kind: AuthPromptKind) -> Result<AuthPromptReply, AppError> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        self.tx
+            .send(AuthPromptRequest {
+                kind,
+                reply: reply_tx,
+            })
+            .map_err(|_| AppError::Message("TUI 认证窗口已关闭".to_string()))?;
+
+        let recv_res = if tokio::runtime::Handle::try_current().is_ok_and(|h| {
+            matches!(
+                h.runtime_flavor(),
+                tokio::runtime::RuntimeFlavor::MultiThread
+            )
+        }) {
+            tokio::task::block_in_place(|| reply_rx.recv())
+        } else {
+            reply_rx.recv()
+        };
+
+        recv_res.map_err(|_| AppError::Message("认证输入已取消".to_string()))?
+    }
+}
+
+impl InteractionPrompt for TuiPrompter {
+    fn prompt_secret(&self, prompt: &str) -> Result<String, AppError> {
+        match self.request(AuthPromptKind::Secret {
+            prompt: prompt.to_string(),
+        })? {
+            AuthPromptReply::Text(s) => Ok(s),
+            AuthPromptReply::Bool(_) => Err(AppError::Message("无效的凭据响应".to_string())),
+        }
+    }
+
+    fn prompt_text(&self, prompt: &str) -> Result<String, AppError> {
+        match self.request(AuthPromptKind::Text {
+            prompt: prompt.to_string(),
+        })? {
+            AuthPromptReply::Text(s) => Ok(s),
+            AuthPromptReply::Bool(_) => Err(AppError::Message("无效的交互响应".to_string())),
+        }
+    }
+
+    fn confirm_host_key(
+        &self,
+        host: &str,
+        port: u16,
+        key_type: &str,
+        fingerprint: &str,
+    ) -> Result<bool, AppError> {
+        match self.request(AuthPromptKind::ConfirmHostKey {
+            host: host.to_string(),
+            port,
+            key_type: key_type.to_string(),
+            fingerprint: fingerprint.to_string(),
+        })? {
+            AuthPromptReply::Bool(accept) => Ok(accept),
+            AuthPromptReply::Text(_) => Ok(false),
+        }
+    }
+}
+
+struct ConnectResultMsg {
+    tab_id: Option<usize>,
+    node: Node,
+    native_pty: bool,
+    result: Result<ConnectedChain, AppError>,
+}
+
+struct ConnectCtx<'a> {
+    rt: &'a tokio::runtime::Runtime,
+    conn_tx: &'a std::sync::mpsc::Sender<ConnectResultMsg>,
+    auth_tx: &'a std::sync::mpsc::Sender<AuthPromptRequest>,
+    cfg: &'a ConfigFile,
+    known_hosts_path: &'a std::path::Path,
+    home: &'a std::path::Path,
 }
 
 #[derive(Debug, Default)]
@@ -95,7 +196,7 @@ pub fn sanitize_base64_paste(raw: &str) -> String {
     raw.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ListUiState {
     pub filter: TextInput,
     pub group_filter: Option<String>,
@@ -108,9 +209,28 @@ pub struct ListUiState {
     pub pending_select_group: Option<String>,
     pub delete_mode: bool,
     pub sort_mode: SortMode,
-    /// 正在连接的节点，Some 时在 TUI 中显示"连接中..."覆盖层
+    /// 正在连接的节点，Some 时在全屏模式下显示"连接中..."覆盖层
     pub connecting: Option<ConnectingInfo>,
 }
+
+impl PartialEq for ListUiState {
+    fn eq(&self, other: &Self) -> bool {
+        self.filter == other.filter
+            && self.group_filter == other.group_filter
+            && self.collapsed_groups == other.collapsed_groups
+            && self.sidebar_visible == other.sidebar_visible
+            && self.searching == other.searching
+            && self.selected_idx == other.selected_idx
+            && self.scroll_offset == other.scroll_offset
+            && self.pending_select_id == other.pending_select_id
+            && self.pending_select_group == other.pending_select_group
+            && self.delete_mode == other.delete_mode
+            && self.sort_mode == other.sort_mode
+            && self.connecting.as_ref().map(|c| &c.node)
+                == other.connecting.as_ref().map(|c| &c.node)
+    }
+}
+impl Eq for ListUiState {}
 
 impl Default for ListUiState {
     fn default() -> Self {
@@ -524,8 +644,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let history_path = default_history_path(&home);
     let known_hosts_path = default_known_hosts_path(&home);
 
-    // 用于接收后台 SSH 连接任务的结果
-    let (conn_tx, conn_rx) = std::sync::mpsc::channel::<Result<ConnectedChain, AppError>>();
+    // 用于接收后台 SSH 连接任务及认证提示的结果
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel::<ConnectResultMsg>();
+    let (auth_tx, auth_rx) = std::sync::mpsc::channel::<AuthPromptRequest>();
 
     let mut raw_yaml = fs::read_to_string(&resolved.path)?;
     let mut cfg: ConfigFile = parse_config_str(&raw_yaml)?;
@@ -543,6 +664,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let mut form: Option<NodeFormState> = None;
     let mut io_prompt: Option<IoPromptState> = None;
     let mut snippets: Option<SnippetsState> = None;
+    let mut active_auth: Option<ActiveAuthPrompt> = None;
     let mut history = load_recent_connections(&history_path, 10);
     let mut history_cursor: usize = 0;
     let mut status_message: Option<String> =
@@ -636,8 +758,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         let now_ts = current_unix_ts();
         let cfg_display = resolved.path.display().to_string();
 
-        // 连接中时切换到 Connecting 视图，显示全屏覆盖层
-        let render_view = if list_state.connecting.is_some() {
+        // 连接中时切换到 Connecting 视图，显示全屏覆盖层（窄屏或原生 PTY）
+        let render_view = if active_auth.is_some() {
+            AppView::AuthPrompt
+        } else if list_state.connecting.is_some() {
             AppView::Connecting
         } else {
             view
@@ -671,57 +795,123 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 config_path: &cfg_display,
                 cfg: &cfg,
                 connecting: list_state.connecting.as_ref(),
+                auth_prompt: active_auth.as_ref().map(|a| &a.modal),
                 snippets: snippets.as_ref(),
                 latencies: Some(&latencies),
             };
             render_app(f, &ctx);
         })?;
 
-        // 检查后台 SSH 连接任务结果，连接成功后打开会话，失败后显示错误
-        while let Ok(result) = conn_rx.try_recv() {
-            let connecting_info = list_state.connecting.take();
-            match result {
-                Ok(chain) => {
-                    if let Some(info) = connecting_info {
-                        let node = info.node;
-                        let is_wide = term_area.width >= 90;
-                        if is_wide {
-                            let _ = open_tab_from_established(
+        if active_auth.is_none() {
+            if let Ok(req) = auth_rx.try_recv() {
+                active_auth = Some(ActiveAuthPrompt {
+                    modal: AuthPromptModalState {
+                        kind: req.kind,
+                        input: TextInput::default(),
+                        reveal_secret: false,
+                    },
+                    reply: req.reply,
+                });
+                view = AppView::AuthPrompt;
+                continue;
+            }
+        }
+
+        // 检查后台 SSH 连接任务结果，连接成功后无闪烁附加标签页或启动全屏会话
+        while let Ok(msg) = conn_rx.try_recv() {
+            if let Some(tab_id) = msg.tab_id {
+                match msg.result {
+                    Ok(chain) => {
+                        let still_waiting = session_mgr
+                            .tabs
+                            .iter()
+                            .any(|t| t.id == tab_id && matches!(t.status, TabStatus::Connecting));
+                        if still_waiting {
+                            let target_size =
+                                session_mgr.tab_size_for_id(tab_id).unwrap_or((80, 24));
+                            attach_tab_from_established(
                                 &rt,
-                                &mut screen,
-                                &mut terminal,
+                                tab_id,
                                 chain,
-                                &node,
-                                &known_hosts_path,
+                                &msg.node,
+                                target_size,
                                 &history_path,
                                 &mut history,
                                 &mut probe_mgr,
                                 &mut session_mgr,
-                                term_area,
-                                list_state.sidebar_visible,
                                 &mut status_message,
                             );
-                        } else {
+                        }
+                    }
+                    Err(err) => {
+                        if session_mgr.mark_tab_error(tab_id, err.to_string()) {
+                            status_message = Some(format!("连接失败 ({}): {err}", msg.node.name));
+                        }
+                    }
+                }
+            } else {
+                list_state.connecting = None;
+                match msg.result {
+                    Ok(chain) => {
+                        let ts = current_unix_ts();
+                        let _ =
+                            record_connection(&history_path, &msg.node.name, &msg.node.host, ts);
+                        history = load_recent_connections(&history_path, 10);
+                        let probe_key = resolve_probe_target(&cfg, &msg.node).key;
+                        probe_mgr.invalidate(&probe_key);
+
+                        if msg.native_pty || term_area.width < 90 {
                             let _ = launch_ssh_from_established(
                                 &rt,
                                 &mut screen,
                                 &mut terminal,
                                 chain,
-                                &node,
+                                &msg.node,
+                                &mut status_message,
+                            );
+                        } else {
+                            let tab_id = session_mgr.allocate_id();
+                            let ((cols, rows), _) = compute_terminal_pane_sizes(
+                                term_area,
+                                list_state.sidebar_visible,
+                                session_mgr.split_mode,
+                                session_mgr.tabs.len() + 1,
+                            );
+                            session_mgr.add_connecting_tab(
+                                tab_id,
+                                msg.node.clone(),
+                                cols,
+                                rows,
+                                rt.spawn(async {}).abort_handle(),
+                            );
+                            attach_tab_from_established(
+                                &rt,
+                                tab_id,
+                                chain,
+                                &msg.node,
+                                (cols, rows),
+                                &history_path,
+                                &mut history,
+                                &mut probe_mgr,
+                                &mut session_mgr,
                                 &mut status_message,
                             );
                         }
                     }
-                }
-                Err(err) => {
-                    status_message = Some(format!("连接失败: {err}"));
+                    Err(err) => {
+                        status_message = Some(format!("连接失败: {err}"));
+                    }
                 }
             }
-            // 连接处理完成，重新进入主循环以刷新界面
             continue;
         }
 
-        let poll_timeout = if session_mgr.has_tabs() {
+        let poll_timeout = if active_auth.is_some()
+            || list_state.connecting.is_some()
+            || session_mgr.has_connecting_tabs()
+        {
+            Duration::from_millis(50)
+        } else if session_mgr.has_tabs() {
             Duration::from_millis(30)
         } else if probe_mgr.has_pending() {
             Duration::from_millis(200)
@@ -736,6 +926,16 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             status_message = None;
             let cleaned = pasted.trim_matches(&['\r', '\n'][..]);
             match view {
+                AppView::AuthPrompt => {
+                    if let Some(auth) = active_auth.as_mut() {
+                        if matches!(
+                            auth.modal.kind,
+                            AuthPromptKind::Secret { .. } | AuthPromptKind::Text { .. }
+                        ) {
+                            auth.modal.input.insert_str(cleaned);
+                        }
+                    }
+                }
                 AppView::ImportMenu | AppView::ExportMenu => {
                     if let Some(io_state) = io_prompt.as_mut() {
                         match io_state.mode {
@@ -803,9 +1003,34 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
 
         status_message = None;
 
-        match view {
+        let effective_view = if active_auth.is_some() {
+            AppView::AuthPrompt
+        } else if list_state.connecting.is_some() {
+            AppView::Connecting
+        } else {
+            view
+        };
+
+        match effective_view {
+            AppView::AuthPrompt => {
+                handle_auth_prompt_key(key, &mut active_auth, &mut view);
+                if active_auth.is_none() {
+                    status_message = Some("已提交 SSH 认证响应".to_string());
+                }
+            }
             AppView::Connecting => {
-                // 连接期间不处理任何按键，结果由主循环的 conn_rx 检查处理
+                if key.code == KeyCode::Esc
+                    || (key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('c' | 'C')))
+                {
+                    if let Some(mut info) = list_state.connecting.take() {
+                        if let Some(handle) = info.abort_handle.take() {
+                            handle.abort();
+                        }
+                    }
+                    status_message = Some("已取消连接".to_string());
+                    view = AppView::List;
+                }
             }
             AppView::Help => {
                 view = AppView::List;
@@ -815,14 +1040,21 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 KeyCode::Enter => {
                     if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
                         view = AppView::List;
+                        let cctx = ConnectCtx {
+                            rt: &rt,
+                            conn_tx: &conn_tx,
+                            auth_tx: &auth_tx,
+                            cfg: &cfg,
+                            known_hosts_path: &known_hosts_path,
+                            home: &home,
+                        };
                         start_ssh_connect(
-                            &rt,
-                            &conn_tx,
-                            &cfg,
+                            &cctx,
                             &v.node,
-                            &known_hosts_path,
-                            &home,
+                            term_area,
+                            false,
                             &mut list_state,
+                            &mut session_mgr,
                             &mut status_message,
                         );
                     } else {
@@ -869,14 +1101,21 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if let Some(entry) = history.get(history_cursor).cloned() {
                         if let Some(target_node) = resolve_history_node(&cfg, &entry).cloned() {
                             view = AppView::List;
+                            let cctx = ConnectCtx {
+                                rt: &rt,
+                                conn_tx: &conn_tx,
+                                auth_tx: &auth_tx,
+                                cfg: &cfg,
+                                known_hosts_path: &known_hosts_path,
+                                home: &home,
+                            };
                             start_ssh_connect(
-                                &rt,
-                                &conn_tx,
-                                &cfg,
+                                &cctx,
                                 &target_node,
-                                &known_hosts_path,
-                                &home,
+                                term_area,
+                                false,
                                 &mut list_state,
+                                &mut session_mgr,
                                 &mut status_message,
                             );
                         } else {
@@ -1066,27 +1305,36 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             let bytes = encode_key_event(key, app_cursor);
                             session_mgr.send_bytes_to_focused(&bytes);
                         }
+                        Some(TabStatus::Connecting) => {
+                            if key.code == KeyCode::Esc {
+                                if let Some(closed) = session_mgr.close_focused_tab() {
+                                    status_message = Some(format!("已取消连接: {closed}"));
+                                }
+                            }
+                        }
                         Some(TabStatus::Exited(_) | TabStatus::Error(_)) => match key.code {
                             KeyCode::Enter => {
                                 if let Some(node) =
                                     session_mgr.focused_tab().map(|t| t.node.clone())
                                 {
                                     session_mgr.close_focused_tab();
-                                    open_tab_from_tui(
-                                        &rt,
-                                        &mut screen,
-                                        &mut terminal,
-                                        &cfg,
+                                    let cctx = ConnectCtx {
+                                        rt: &rt,
+                                        conn_tx: &conn_tx,
+                                        auth_tx: &auth_tx,
+                                        cfg: &cfg,
+                                        known_hosts_path: &known_hosts_path,
+                                        home: &home,
+                                    };
+                                    start_ssh_connect(
+                                        &cctx,
                                         &node,
-                                        &known_hosts_path,
-                                        &history_path,
-                                        &mut history,
-                                        &mut probe_mgr,
-                                        &mut session_mgr,
                                         term_area,
-                                        list_state.sidebar_visible,
+                                        false,
+                                        &mut list_state,
+                                        &mut session_mgr,
                                         &mut status_message,
-                                    )?;
+                                    );
                                 }
                             }
                             KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
@@ -1129,42 +1377,63 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     ListCommand::ConnectSelected => {
                         if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
+                            let cctx = ConnectCtx {
+                                rt: &rt,
+                                conn_tx: &conn_tx,
+                                auth_tx: &auth_tx,
+                                cfg: &cfg,
+                                known_hosts_path: &known_hosts_path,
+                                home: &home,
+                            };
                             start_ssh_connect(
-                                &rt,
-                                &conn_tx,
-                                &cfg,
+                                &cctx,
                                 &v.node,
-                                &known_hosts_path,
-                                &home,
+                                term_area,
+                                false,
                                 &mut list_state,
+                                &mut session_mgr,
                                 &mut status_message,
                             );
                         }
                     }
                     ListCommand::ConnectNativeSelected => {
                         if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
+                            let cctx = ConnectCtx {
+                                rt: &rt,
+                                conn_tx: &conn_tx,
+                                auth_tx: &auth_tx,
+                                cfg: &cfg,
+                                known_hosts_path: &known_hosts_path,
+                                home: &home,
+                            };
                             start_ssh_connect(
-                                &rt,
-                                &conn_tx,
-                                &cfg,
+                                &cctx,
                                 &v.node,
-                                &known_hosts_path,
-                                &home,
+                                term_area,
+                                true,
                                 &mut list_state,
+                                &mut session_mgr,
                                 &mut status_message,
                             );
                         }
                     }
                     ListCommand::ConnectIndex(idx) => {
                         if let Some(v) = nth_shortcut_node(&tree_rows, idx) {
+                            let cctx = ConnectCtx {
+                                rt: &rt,
+                                conn_tx: &conn_tx,
+                                auth_tx: &auth_tx,
+                                cfg: &cfg,
+                                known_hosts_path: &known_hosts_path,
+                                home: &home,
+                            };
                             start_ssh_connect(
-                                &rt,
-                                &conn_tx,
-                                &cfg,
+                                &cctx,
                                 &v.node,
-                                &known_hosts_path,
-                                &home,
+                                term_area,
+                                false,
                                 &mut list_state,
+                                &mut session_mgr,
                                 &mut status_message,
                             );
                         }
@@ -1288,54 +1557,166 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn open_tab_from_tui(
-    rt: &tokio::runtime::Runtime,
-    screen: &mut TuiScreenGuard,
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    cfg: &ConfigFile,
+/// Handle key events for the in-TUI interactive authentication / TOFU prompt modal.
+pub fn handle_auth_prompt_key(
+    key: KeyEvent,
+    active_opt: &mut Option<ActiveAuthPrompt>,
+    view: &mut AppView,
+) {
+    let Some(active) = active_opt.as_mut() else {
+        *view = AppView::List;
+        return;
+    };
+
+    match &active.modal.kind {
+        AuthPromptKind::ConfirmHostKey { .. } => match key.code {
+            KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                if let Some(taken) = active_opt.take() {
+                    let _ = taken.reply.send(Ok(AuthPromptReply::Bool(true)));
+                }
+                *view = AppView::List;
+            }
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                if let Some(taken) = active_opt.take() {
+                    let _ = taken.reply.send(Ok(AuthPromptReply::Bool(false)));
+                }
+                *view = AppView::List;
+            }
+            _ => {}
+        },
+        AuthPromptKind::Secret { .. } | AuthPromptKind::Text { .. } => {
+            let is_secret = matches!(active.modal.kind, AuthPromptKind::Secret { .. });
+            if is_secret
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key.code, KeyCode::Char('t' | 'T'))
+            {
+                active.modal.reveal_secret = !active.modal.reveal_secret;
+                return;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some(taken) = active_opt.take() {
+                        let val = taken.modal.input.as_str().to_string();
+                        let _ = taken.reply.send(Ok(AuthPromptReply::Text(val)));
+                    }
+                    *view = AppView::List;
+                }
+                KeyCode::Esc => {
+                    if let Some(taken) = active_opt.take() {
+                        let _ = taken
+                            .reply
+                            .send(Err(AppError::Message("用户取消了认证输入".to_string())));
+                    }
+                    *view = AppView::List;
+                }
+                _ => {
+                    active.modal.input.handle_edit_key(key);
+                }
+            }
+        }
+    }
+}
+
+/// 启动后台 SSH 连接任务：宽屏非原生模式创建非阻塞连接中标签页，其余模式显示可取消全屏覆盖层。
+fn start_ssh_connect(
+    cctx: &ConnectCtx<'_>,
     node: &Node,
-    known_hosts_path: &std::path::Path,
+    term_area: Rect,
+    native_pty: bool,
+    list_state: &mut ListUiState,
+    session_mgr: &mut SessionManager,
+    status_message: &mut Option<String>,
+) {
+    let want_tab = term_area.width >= 90 && !native_pty;
+    let tab_id = want_tab.then(|| session_mgr.allocate_id());
+
+    let node_clone = node.clone();
+    let cfg_clone = cctx.cfg.clone();
+    let known_hosts = cctx.known_hosts_path.to_path_buf();
+    let home_clone = cctx.home.to_path_buf();
+    let tx = cctx.conn_tx.clone();
+    let prompter = TuiPrompter {
+        tx: cctx.auth_tx.clone(),
+    };
+
+    let join = cctx.rt.spawn(async move {
+        let result = crate::ssh::establish_connection(
+            &cfg_clone,
+            &node_clone,
+            &known_hosts,
+            &home_clone,
+            &prompter,
+            crate::ssh::ConnectOptions::default(),
+        )
+        .await;
+        let _ = tx.send(ConnectResultMsg {
+            tab_id,
+            node: node_clone,
+            native_pty,
+            result,
+        });
+    });
+    let abort_handle = join.abort_handle();
+
+    if let Some(id) = tab_id {
+        let ((cols, rows), _) = compute_terminal_pane_sizes(
+            term_area,
+            list_state.sidebar_visible,
+            session_mgr.split_mode,
+            session_mgr.tabs.len() + 1,
+        );
+        session_mgr.add_connecting_tab(id, node.clone(), cols, rows, abort_handle);
+        *status_message = Some(format!(
+            "正在后台连接 {} ({}:{})… 可切换其他标签页或按 ESC 取消",
+            node.name, node.host, node.port
+        ));
+    } else {
+        list_state.connecting = Some(ConnectingInfo {
+            node: node.clone(),
+            started_at: std::time::Instant::now(),
+            native_pty,
+            abort_handle: Some(abort_handle),
+        });
+        *status_message = Some(format!(
+            "正在连接: {} ({}:{})…",
+            node.name, node.host, node.port
+        ));
+    }
+}
+
+/// 在已建立连接的基础上无闪烁附加到已创建的标签页。
+#[allow(clippy::too_many_arguments)]
+fn attach_tab_from_established(
+    rt: &tokio::runtime::Runtime,
+    tab_id: usize,
+    chain: ConnectedChain,
+    node: &Node,
+    size: (u16, u16),
     history_path: &std::path::Path,
     history: &mut Vec<HistoryEntry>,
     probe_mgr: &mut ProbeManager,
     session_mgr: &mut SessionManager,
-    term_area: Rect,
-    sidebar_visible: bool,
     status_message: &mut Option<String>,
-) -> Result<(), AppError> {
-    let ((cols, rows), _) = compute_terminal_pane_sizes(
-        term_area,
-        sidebar_visible,
-        session_mgr.split_mode,
-        session_mgr.tabs.len() + 1,
-    );
-
-    screen.suspend();
-    println!(">>> 建立标签页会话: {} ({})...", node.name, node.host);
-
+) {
+    let (cols, rows) = (size.0.max(10), size.1.max(4));
     let ts = current_unix_ts();
     let _ = record_connection(history_path, &node.name, &node.host, ts);
     *history = load_recent_connections(history_path, 10);
 
-    let res = rt.block_on(open_ssh_channel_for_tab(
-        cfg,
-        node,
-        known_hosts_path,
-        &TtyPrompter,
-        cols,
-        rows,
-    ));
+    let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
+    let channel_res: Result<_, AppError> = rt.block_on(async {
+        let ch = chain.target_handle.channel_open_session().await?;
+        ch.request_pty(false, &term, cols as u32, rows as u32, 0, 0, &[])
+            .await?;
+        ch.request_shell(true).await?;
+        Ok(ch)
+    });
 
-    let probe_key = resolve_probe_target(cfg, node).key;
+    let probe_key = (node.host.clone(), node.port);
     probe_mgr.invalidate(&probe_key);
 
-    screen.resume()?;
-    terminal.clear()?;
-
-    match res {
-        Ok((chain, channel)) => {
-            let tab_id = session_mgr.allocate_id();
+    match channel_res {
+        Ok(channel) => {
             let cmd_tx = spawn_tab_channel_task(
                 rt.handle(),
                 tab_id,
@@ -1343,17 +1724,18 @@ fn open_tab_from_tui(
                 channel,
                 session_mgr.event_sender(),
             );
-            session_mgr.add_tab_with_id(tab_id, node.clone(), cols, rows, cmd_tx);
-            *status_message = Some(format!(
-                "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
-                node.name
-            ));
+            if session_mgr.attach_established_tab(tab_id, cmd_tx, (cols, rows)) {
+                *status_message = Some(format!(
+                    "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
+                    node.name
+                ));
+            }
         }
         Err(err) => {
-            *status_message = Some(format!("连接失败 (退出码 {}): {err}", err.exit_code()));
+            session_mgr.mark_tab_error(tab_id, err.to_string());
+            *status_message = Some(format!("打开会话通道失败: {err}"));
         }
     }
-    Ok(())
 }
 
 pub fn handle_workspace_global_key(
@@ -1460,103 +1842,6 @@ pub fn handle_workspace_global_key(
     }
 
     false
-}
-
-/// 启动后台 SSH 连接任务，不切回原始终端，TUI 中显示"连接中..."。
-#[allow(clippy::too_many_arguments)]
-fn start_ssh_connect(
-    rt: &tokio::runtime::Runtime,
-    conn_tx: &std::sync::mpsc::Sender<Result<ConnectedChain, AppError>>,
-    cfg: &crate::config::model::ConfigFile,
-    node: &crate::config::model::Node,
-    known_hosts_path: &std::path::Path,
-    home: &std::path::Path,
-    list_state: &mut ListUiState,
-    status_message: &mut Option<String>,
-) {
-    let node_clone = node.clone();
-    let cfg_clone = cfg.clone();
-    let known_hosts = known_hosts_path.to_path_buf();
-    let home_clone = home.to_path_buf();
-    let tx = conn_tx.clone();
-
-    rt.spawn(async move {
-        let result = crate::ssh::establish_connection(
-            &cfg_clone,
-            &node_clone,
-            &known_hosts,
-            &home_clone,
-            &crate::ssh::TtyPrompter,
-            crate::ssh::ConnectOptions::default(),
-        )
-        .await;
-        let _ = tx.send(result);
-    });
-
-    list_state.connecting = Some(ConnectingInfo { node: node.clone() });
-    *status_message = Some(format!(
-        "正在连接: {} ({}:{})…",
-        node.name, node.host, node.port
-    ));
-}
-
-/// 在已建立连接的基础上打开标签页会话（宽屏）。
-#[allow(clippy::too_many_arguments)]
-fn open_tab_from_established(
-    rt: &tokio::runtime::Runtime,
-    screen: &mut TuiScreenGuard,
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    chain: ConnectedChain,
-    node: &crate::config::model::Node,
-    _known_hosts_path: &std::path::Path,
-    history_path: &std::path::Path,
-    history: &mut Vec<HistoryEntry>,
-    probe_mgr: &mut ProbeManager,
-    session_mgr: &mut SessionManager,
-    term_area: Rect,
-    sidebar_visible: bool,
-    status_message: &mut Option<String>,
-) -> Result<(), AppError> {
-    let ((cols, rows), _) = compute_terminal_pane_sizes(
-        term_area,
-        sidebar_visible,
-        session_mgr.split_mode,
-        session_mgr.tabs.len() + 1,
-    );
-
-    let ts = current_unix_ts();
-    let _ = record_connection(history_path, &node.name, &node.host, ts);
-    *history = load_recent_connections(history_path, 10);
-
-    let channel = rt.block_on(chain.target_handle.channel_open_session())?;
-    let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
-    rt.block_on(channel.request_pty(false, &term, cols as u32, rows as u32, 0, 0, &[]))?;
-    rt.block_on(channel.request_shell(true))?;
-
-    let probe_key = (node.host.clone(), node.port);
-    probe_mgr.invalidate(&probe_key);
-
-    screen.suspend();
-
-    let tab_id = session_mgr.allocate_id();
-    let cmd_tx = spawn_tab_channel_task(
-        rt.handle(),
-        tab_id,
-        chain,
-        channel,
-        session_mgr.event_sender(),
-    );
-    session_mgr.add_tab_with_id(tab_id, node.clone(), cols, rows, cmd_tx);
-
-    screen.resume()?;
-    terminal.clear()?;
-
-    *status_message = Some(format!(
-        "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
-        node.name
-    ));
-
-    Ok(())
 }
 
 /// 在已建立连接的基础上全屏运行交互式会话（窄屏）。

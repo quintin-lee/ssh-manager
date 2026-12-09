@@ -6,7 +6,7 @@ use crate::probe::{resolve_probe_target, ProbeStatus};
 use crate::ssh::jump::resolve_jump_chain;
 use crate::tui::filter::{collect_group_counts, highlight_byte_ranges, SortMode, VisibleNode};
 use crate::tui::form::{FormField, NodeFormState};
-use crate::tui::input::clamp_char_boundary;
+use crate::tui::input::{clamp_char_boundary, TextInput};
 use crate::tui::session::{SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus};
 use crate::tui::terminal::render_term_screen;
 use crate::tui::theme::{ThemePalette, THEME_NAMES};
@@ -26,6 +26,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub enum AppView {
     List,
     Connecting,
+    AuthPrompt,
     Preview,
     Help,
     History,
@@ -34,6 +35,29 @@ pub enum AppView {
     ExportMenu,
     ImportMenu,
     Snippets,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthPromptKind {
+    Secret {
+        prompt: String,
+    },
+    Text {
+        prompt: String,
+    },
+    ConfirmHostKey {
+        host: String,
+        port: u16,
+        key_type: String,
+        fingerprint: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthPromptModalState {
+    pub kind: AuthPromptKind,
+    pub input: TextInput,
+    pub reveal_secret: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -109,6 +133,7 @@ pub struct RenderContext<'a> {
     pub cfg: &'a ConfigFile,
     /// 正在连接的节点信息，Some 时在 TUI 中显示"连接中..."覆盖层
     pub connecting: Option<&'a super::ConnectingInfo>,
+    pub auth_prompt: Option<&'a AuthPromptModalState>,
     pub snippets: Option<&'a SnippetsState>,
     pub latencies: Option<&'a HashMap<usize, u32>>,
 }
@@ -419,6 +444,7 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
     match ctx.view {
         AppView::List => {}
         AppView::Connecting => render_connecting_modal(frame, area, ctx, &theme),
+        AppView::AuthPrompt => render_auth_prompt_modal(frame, area, ctx, &theme),
         AppView::Preview => render_preview_modal(frame, area, ctx, &theme),
         AppView::Help => render_help_modal(frame, area, &theme),
         AppView::History => render_history_modal(frame, area, ctx, &theme),
@@ -568,6 +594,127 @@ fn render_snippets_modal(
     }
 }
 
+const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn spinner_for(started_at: std::time::Instant) -> &'static str {
+    let idx = ((started_at.elapsed().as_millis() / 100) as usize) % SPINNER_FRAMES.len();
+    SPINNER_FRAMES[idx]
+}
+
+fn render_auth_prompt_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let Some(prompt_state) = ctx.auth_prompt else {
+        return;
+    };
+    let popup = centered_rect_bounded(72, 48, 52, 86, 11, 16, area);
+    frame.render_widget(Clear, popup);
+
+    let (title, lines) = match &prompt_state.kind {
+        AuthPromptKind::ConfirmHostKey {
+            host,
+            port,
+            key_type,
+            fingerprint,
+        } => {
+            let mut hints = keycap_spans("y/Enter", "信任并保存", theme);
+            hints.extend(keycap_spans("n/ESC", "拒绝断开", theme));
+            (
+                "主机密钥确认 (TOFU)",
+                vec![
+                    Line::from(Span::styled(
+                        format!("首次连接到 {host}:{port}，无法自动验证服务器真实性。"),
+                        Style::default()
+                            .fg(theme.yellow)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(""),
+                    kv_line("密钥类型", key_type, theme.cyan, theme),
+                    kv_line("SHA256 指纹", fingerprint, theme.bold, theme),
+                    Line::from(""),
+                    Line::from(hints),
+                ],
+            )
+        }
+        AuthPromptKind::Secret { prompt } | AuthPromptKind::Text { prompt } => {
+            let is_secret = matches!(prompt_state.kind, AuthPromptKind::Secret { .. });
+            let input_style = Style::default()
+                .fg(theme.bold)
+                .bg(theme.badge_bg)
+                .add_modifier(Modifier::BOLD);
+            let shown_text = if is_secret && !prompt_state.reveal_secret {
+                "•".repeat(prompt_state.input.as_str().chars().count())
+            } else {
+                prompt_state.input.as_str().to_string()
+            };
+            let cursor = if is_secret && !prompt_state.reveal_secret {
+                shown_text.len()
+            } else {
+                prompt_state.input.clamped_cursor()
+            };
+
+            let mut input_spans = vec![Span::styled(
+                " ❯ ",
+                Style::default().fg(theme.accent).bg(theme.badge_bg),
+            )];
+            input_spans.extend(text_with_cursor_spans(
+                &shown_text,
+                cursor,
+                input_style,
+                theme.accent,
+                theme.bg,
+            ));
+            input_spans.push(Span::styled(" ", Style::default().bg(theme.badge_bg)));
+
+            let mut hints = keycap_spans("Enter", "提交", theme);
+            if is_secret {
+                hints.extend(keycap_spans(
+                    "Ctrl+T",
+                    if prompt_state.reveal_secret {
+                        "隐藏"
+                    } else {
+                        "显示"
+                    },
+                    theme,
+                ));
+            }
+            hints.extend(keycap_spans("Ctrl+U", "清空", theme));
+            hints.extend(keycap_spans("ESC", "取消", theme));
+
+            (
+                if is_secret {
+                    "SSH 凭据输入"
+                } else {
+                    "SSH 交互认证"
+                },
+                vec![
+                    Line::from(Span::styled(
+                        prompt.clone(),
+                        Style::default()
+                            .fg(theme.yellow)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(""),
+                    Line::from(input_spans),
+                    Line::from(""),
+                    Line::from(hints),
+                ],
+            )
+        }
+    };
+
+    let block = modal_block(title, theme);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        popup,
+    );
+}
+
 /// 全屏"连接中..."覆盖层，连接期间保持 TUI 可见，不切回原始终端。
 fn render_connecting_modal(
     frame: &mut Frame<'_>,
@@ -575,30 +722,30 @@ fn render_connecting_modal(
     ctx: &RenderContext<'_>,
     theme: &ThemePalette,
 ) {
-    let info = ctx
-        .connecting
-        .map(|c| format!("{} ({}:{})", c.node.name, c.node.host, c.node.port));
-    let title = match &info {
-        Some(s) => format!("正在连接: {s}"),
-        None => "正在连接...".to_string(),
+    let (title, spin, elapsed_secs) = match ctx.connecting {
+        Some(c) => (
+            format!(
+                "正在连接: {} ({}:{})",
+                c.node.name, c.node.host, c.node.port
+            ),
+            spinner_for(c.started_at),
+            c.started_at.elapsed().as_secs(),
+        ),
+        None => ("正在连接...".to_string(), SPINNER_FRAMES[0], 0),
     };
     let text = vec![
         ratatui::text::Line::from(""),
-        ratatui::text::Line::from(""),
         ratatui::text::Line::from(Span::styled(
-            title,
+            format!("{spin}  {title}"),
             Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
         )),
         ratatui::text::Line::from(""),
         ratatui::text::Line::from(Span::styled(
-            "正在建立 SSH 连接并完成认证，请稍候……",
+            format!("正在建立 SSH 连接并完成认证 ({elapsed_secs}s)…"),
             Style::default().fg(theme.muted),
         )),
         ratatui::text::Line::from(""),
-        ratatui::text::Line::from(Span::styled(
-            "连接完成后将自动打开会话标签页",
-            Style::default().fg(theme.muted),
-        )),
+        ratatui::text::Line::from(keycap_spans("ESC", "取消连接", theme)),
     ];
     let block = Block::default()
         .title(Span::styled("SSH 连接", Style::default().fg(theme.bold)))
@@ -609,7 +756,7 @@ fn render_connecting_modal(
         .block(block)
         .alignment(ratatui::layout::Alignment::Center)
         .wrap(Wrap { trim: true });
-    let popup_area = centered_rect(area, 50, 30);
+    let popup_area = centered_rect(area, 54, 32);
     frame.render_widget(Clear, popup_area);
     frame.render_widget(paragraph, popup_area);
 }
@@ -1210,6 +1357,12 @@ fn render_tab_bar(
         let is_visible =
             !sessions.show_inspector && (sessions.active_tab == idx || sec_idx == Some(idx));
         let (status_dot, dot_color) = match &tab.status {
+            TabStatus::Connecting => (
+                tab.connecting_since
+                    .map(spinner_for)
+                    .unwrap_or(SPINNER_FRAMES[0]),
+                theme.yellow,
+            ),
             TabStatus::Active => ("●", theme.green),
             TabStatus::Exited(0) => ("○", theme.muted),
             TabStatus::Exited(_) | TabStatus::Error(_) => ("●", theme.red),
@@ -1273,6 +1426,13 @@ fn render_terminal_pane(
 ) {
     let border_color = if focused { theme.accent } else { theme.border };
     let status_note = match &tab.status {
+        TabStatus::Connecting => {
+            let secs = tab
+                .connecting_since
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0);
+            format!("连接中 {secs}s · ESC/Ctrl+W 取消")
+        }
         TabStatus::Active => "在线".to_string(),
         TabStatus::Exited(code) => format!("已退出({code}) · Enter重连 · Ctrl+W关闭"),
         TabStatus::Error(err) => format!("错误: {err}"),
@@ -1340,15 +1500,47 @@ fn render_terminal_pane(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    render_term_screen(
-        frame,
-        inner,
-        &tab.screen,
-        focused,
-        theme.white,
-        theme.bg,
-        theme.accent,
-    );
+    if matches!(tab.status, TabStatus::Connecting) {
+        let spin = tab
+            .connecting_since
+            .map(spinner_for)
+            .unwrap_or(SPINNER_FRAMES[0]);
+        let secs = tab
+            .connecting_since
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
+        let msg = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                format!(
+                    "{spin}  正在连接 {} ({}:{})",
+                    tab.node.name, tab.node.host, tab.node.port
+                ),
+                Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                format!("正在建立 SSH 会话与认证 ({secs}s)…  按 ESC 或 Ctrl+W 取消"),
+                Style::default().fg(theme.muted),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(msg)
+                .alignment(ratatui::layout::Alignment::Center)
+                .style(Style::default().bg(theme.bg)),
+            inner,
+        );
+    } else {
+        render_term_screen(
+            frame,
+            inner,
+            &tab.screen,
+            focused,
+            theme.white,
+            theme.bg,
+            theme.accent,
+        );
+    }
 }
 
 fn render_inspector(
@@ -1699,6 +1891,12 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
     let (selected_dot, dot_color, selected_info) = if is_terminal_focus {
         if let Some(tab) = ctx.sessions.and_then(|s| s.focused_tab()) {
             let (dot, color) = match &tab.status {
+                TabStatus::Connecting => (
+                    tab.connecting_since
+                        .map(spinner_for)
+                        .unwrap_or(SPINNER_FRAMES[0]),
+                    theme.yellow,
+                ),
                 TabStatus::Active => ("●", theme.green),
                 TabStatus::Exited(_) | TabStatus::Error(_) => ("●", theme.red),
             };

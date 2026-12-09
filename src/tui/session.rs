@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabStatus {
+    Connecting,
     Active,
     Exited(i32),
     Error(String),
@@ -78,6 +79,8 @@ pub struct SessionTab {
     pub status: TabStatus,
     pub unread: bool,
     pub cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+    pub connecting_since: Option<std::time::Instant>,
+    pub cancel_handle: Option<tokio::task::AbortHandle>,
 }
 
 pub struct SessionManager {
@@ -151,6 +154,8 @@ impl SessionManager {
             status: TabStatus::Active,
             unread: false,
             cmd_tx,
+            connecting_since: None,
+            cancel_handle: None,
         };
         self.tabs.push(tab);
         let new_idx = self.tabs.len() - 1;
@@ -176,6 +181,86 @@ impl SessionManager {
         let id = self.allocate_id();
         self.add_tab_with_id(id, node, cols, rows, cmd_tx);
         id
+    }
+
+    pub fn add_connecting_tab(
+        &mut self,
+        id: usize,
+        node: Node,
+        cols: u16,
+        rows: u16,
+        cancel_handle: tokio::task::AbortHandle,
+    ) {
+        let (dummy_tx, _dummy_rx) = mpsc::unbounded_channel();
+        let tab = SessionTab {
+            id,
+            node,
+            screen: TermScreen::new(cols, rows),
+            status: TabStatus::Connecting,
+            unread: false,
+            cmd_tx: dummy_tx,
+            connecting_since: Some(std::time::Instant::now()),
+            cancel_handle: Some(cancel_handle),
+        };
+        self.tabs.push(tab);
+        let new_idx = self.tabs.len() - 1;
+        match (self.split_mode, self.active_pane) {
+            (SplitMode::Single, _) | (_, SplitPane::Primary) => {
+                self.active_tab = new_idx;
+            }
+            (_, SplitPane::Secondary) => {
+                self.secondary_tab = new_idx;
+            }
+        }
+        self.show_inspector = false;
+        self.focus = WorkspaceFocus::Terminal;
+    }
+
+    pub fn attach_established_tab(
+        &mut self,
+        id: usize,
+        cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+        size: (u16, u16),
+    ) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        if !matches!(tab.status, TabStatus::Connecting) {
+            return false;
+        }
+        tab.cmd_tx = cmd_tx;
+        tab.status = TabStatus::Active;
+        tab.connecting_since = None;
+        tab.cancel_handle = None;
+        let cols = size.0.max(10);
+        let rows = size.1.max(4);
+        if tab.screen.size() != (cols, rows) {
+            tab.screen.resize(cols, rows);
+        }
+        true
+    }
+
+    pub fn mark_tab_error(&mut self, id: usize, message: String) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        tab.status = TabStatus::Error(message);
+        tab.connecting_since = None;
+        tab.cancel_handle = None;
+        true
+    }
+
+    pub fn has_connecting_tabs(&self) -> bool {
+        self.tabs
+            .iter()
+            .any(|t| matches!(t.status, TabStatus::Connecting))
+    }
+
+    pub fn tab_size_for_id(&self, id: usize) -> Option<(u16, u16)> {
+        self.tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.screen.size())
     }
 
     pub fn focused_tab_index(&self) -> Option<usize> {
@@ -338,7 +423,17 @@ impl SessionManager {
 
     pub fn close_focused_tab(&mut self) -> Option<String> {
         let idx = self.focused_tab_index()?;
-        let removed = self.tabs.remove(idx);
+        self.close_tab_at(idx)
+    }
+
+    pub fn close_tab_at(&mut self, idx: usize) -> Option<String> {
+        if idx >= self.tabs.len() {
+            return None;
+        }
+        let mut removed = self.tabs.remove(idx);
+        if let Some(cancel) = removed.cancel_handle.take() {
+            cancel.abort();
+        }
         let _ = removed.cmd_tx.send(SessionCmd::Close);
 
         if self.tabs.is_empty() {

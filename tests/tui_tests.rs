@@ -5,6 +5,7 @@ use ssh_manager::config::model::{AuthType, ConfigFile, Node, ProbeMode};
 use ssh_manager::history::HistoryEntry;
 use ssh_manager::import_export::decode_config_base64;
 use ssh_manager::probe::ProbeStatus;
+use ssh_manager::ssh::InteractionPrompt;
 use ssh_manager::tui::filter::{
     build_visible_nodes, build_visible_nodes_in_group, collect_group_counts, cycle_group_filter,
     highlight_byte_ranges, SortMode,
@@ -13,7 +14,7 @@ use ssh_manager::tui::form::{FormField, NodeFormState};
 use ssh_manager::tui::input::TextInput;
 use ssh_manager::tui::render::{
     format_relative_time, pad_to_display_width, render_app, truncate_display_width, AppView,
-    RenderContext,
+    AuthPromptKind, AuthPromptModalState, RenderContext,
 };
 use ssh_manager::tui::session::{
     SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
@@ -22,10 +23,11 @@ use ssh_manager::tui::terminal::{encode_key_event, encode_osc52_copy, TermScreen
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
-    handle_export_io_key, handle_import_io_key, handle_list_key_event, handle_snippets_key,
-    handle_terminal_copy_or_scroll_key, handle_workspace_global_key, load_snippets_for_config,
-    open_export_prompt, open_import_prompt, resolve_history_node, save_terminal_log_in_dir,
-    ListCommand, ListUiState, TerminalCopyAction,
+    handle_auth_prompt_key, handle_export_io_key, handle_import_io_key, handle_list_key_event,
+    handle_snippets_key, handle_terminal_copy_or_scroll_key, handle_workspace_global_key,
+    load_snippets_for_config, open_export_prompt, open_import_prompt, resolve_history_node,
+    save_terminal_log_in_dir, ActiveAuthPrompt, ListCommand, ListUiState, TerminalCopyAction,
+    TuiPrompter,
 };
 use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
@@ -249,6 +251,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
                 nodes: nodes.clone(),
             },
             connecting: None,
+            auth_prompt: None,
             snippets: None,
             latencies: None,
         };
@@ -318,6 +321,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
             nodes: nodes.clone(),
         },
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -511,6 +515,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -652,6 +657,7 @@ fn test_search_mode_rendering_header_and_footer() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -764,6 +770,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -865,6 +872,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -1080,6 +1088,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -1154,6 +1163,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -1222,6 +1232,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -1445,6 +1456,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: None,
     };
@@ -1570,6 +1582,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: Some(&snippets),
         latencies: None,
     };
@@ -1775,10 +1788,210 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         config_path: "~/.config/ssh-manager/config.yaml",
         cfg: &cfg,
         connecting: None,
+        auth_prompt: None,
         snippets: None,
         latencies: Some(&latencies),
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let inspector_txt = buffer_text(terminal.backend().buffer());
     assert!(inspector_txt.contains("17ms"));
+}
+
+#[test]
+fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let prompter = TuiPrompter { tx };
+
+    // 1. Secret prompt with Ctrl+T reveal toggle + Enter submit
+    let worker_secret = std::thread::spawn(move || prompter.prompt_secret("Password: "));
+    let req = rx.recv().unwrap();
+    let mut active = Some(ActiveAuthPrompt {
+        modal: AuthPromptModalState {
+            kind: req.kind,
+            input: TextInput::default(),
+            reveal_secret: false,
+        },
+        reply: req.reply,
+    });
+    let mut view = AppView::AuthPrompt;
+    for ch in "s3cr3t".chars() {
+        handle_auth_prompt_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut active,
+            &mut view,
+        );
+    }
+    handle_auth_prompt_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        &mut active,
+        &mut view,
+    );
+    assert!(active.as_ref().unwrap().modal.reveal_secret);
+
+    let cfg = ConfigFile { nodes: Vec::new() };
+    let statuses = HashMap::new();
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let backend = TestBackend::new(90, 22);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view,
+        visible: &[],
+        tree_rows: &[],
+        selected_idx: 0,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        total_nodes: 0,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: active.as_ref().map(|a| &a.modal),
+        snippets: None,
+        latencies: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let txt = buffer_text(terminal.backend().buffer());
+    assert!(txt.contains("SSH 凭据输入"));
+    assert!(txt.contains("s3cr3t"));
+
+    handle_auth_prompt_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut active,
+        &mut view,
+    );
+    assert_eq!(view, AppView::List);
+    assert!(active.is_none());
+    assert_eq!(worker_secret.join().unwrap().unwrap(), "s3cr3t");
+
+    // 2. TOFU ConfirmHostKey accept & reject
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let p2 = TuiPrompter { tx: tx2 };
+    let worker_tofu = std::thread::spawn(move || {
+        let ok = p2
+            .confirm_host_key("10.0.0.5", 22, "ssh-ed25519", "SHA256:abcdef")
+            .unwrap();
+        let cancel = p2.prompt_text("OTP: ");
+        (ok, cancel)
+    });
+
+    let r_tofu = rx2.recv().unwrap();
+    let mut active_tofu = Some(ActiveAuthPrompt {
+        modal: AuthPromptModalState {
+            kind: r_tofu.kind,
+            input: TextInput::default(),
+            reveal_secret: false,
+        },
+        reply: r_tofu.reply,
+    });
+    assert!(matches!(
+        active_tofu.as_ref().unwrap().modal.kind,
+        AuthPromptKind::ConfirmHostKey { .. }
+    ));
+    handle_auth_prompt_key(
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        &mut active_tofu,
+        &mut view,
+    );
+
+    let r_otp = rx2.recv().unwrap();
+    let mut active_otp = Some(ActiveAuthPrompt {
+        modal: AuthPromptModalState {
+            kind: r_otp.kind,
+            input: TextInput::default(),
+            reveal_secret: false,
+        },
+        reply: r_otp.reply,
+    });
+    handle_auth_prompt_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut active_otp,
+        &mut view,
+    );
+
+    let (ok, cancel_res) = worker_tofu.join().unwrap();
+    assert!(ok);
+    assert!(cancel_res.is_err());
+}
+
+#[tokio::test]
+async fn test_connecting_tab_render_and_cancel_abort() {
+    let mut mgr = SessionManager::new();
+    let n1 = mk_node("bastion-1", "Infra", "10.0.0.10", "", None);
+    let task = tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    });
+    let abort = task.abort_handle();
+    let id = mgr.allocate_id();
+    mgr.add_connecting_tab(id, n1.clone(), 60, 12, abort);
+    assert!(mgr.has_connecting_tabs());
+    assert_eq!(mgr.tabs[0].status, TabStatus::Connecting);
+
+    let cfg = ConfigFile { nodes: vec![n1] };
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(110, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: Some(&mgr),
+        status_message: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        latencies: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let screen_txt = buffer_text(terminal.backend().buffer());
+    assert!(screen_txt.contains("正在连接 bastion-1"));
+
+    // Closing tab while Connecting aborts the background connection task
+    assert_eq!(mgr.close_focused_tab().as_deref(), Some("bastion-1"));
+    assert!(!mgr.has_connecting_tabs());
+    let joined = task.await.unwrap_err();
+    assert!(joined.is_cancelled());
 }
