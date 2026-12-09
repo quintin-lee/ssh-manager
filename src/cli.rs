@@ -58,6 +58,9 @@ pub struct CliArgs {
     #[arg(long = "get", num_args = 2, value_names = ["REMOTE", "LOCAL"], conflicts_with = "put")]
     pub get: Option<Vec<String>>,
 
+    #[arg(short = 'r', long = "recursive")]
+    pub recursive: bool,
+
     #[arg(value_name = "KEYWORD")]
     pub keyword: Option<String>,
 
@@ -93,8 +96,9 @@ Options:
   -L [bind:]lp:host:hp  Forward local port over SSH tunnel
   -D [bind:]port        Start local SOCKS5 dynamic proxy over SSH
   -N                    Do not start remote shell/command (for tunnels)
-  --put <local> <rem>   Upload local file to remote host over SSH
-  --get <rem> <local>   Download remote file from host over SSH
+  --put <local> <rem>   Upload file/dir via SFTP (supports #tag/@group parallel & -r)
+  --get <rem> <local>   Download file/dir via SFTP (add -r for recursive dir)
+  -r, --recursive       Recursively transfer directories for --put / --get
 
 Interactive keys:
   ↑↓ / jk / Home End    Navigate     Enter / Shift+↵ Focus or New Tab

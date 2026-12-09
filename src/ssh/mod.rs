@@ -3,6 +3,7 @@ pub mod client;
 pub mod forward;
 pub mod jump;
 pub mod pty;
+pub mod sftp;
 pub mod transfer;
 
 use crate::config::model::{ConfigFile, Node};
@@ -26,7 +27,15 @@ pub use forward::{
     LocalForwardSpec, TunnelHandle,
 };
 pub use pty::{ExecIo, SessionIo};
-pub use transfer::{download_file_from_node, shell_single_quote, upload_file_to_node};
+pub use sftp::{
+    format_byte_size, format_permissions, remote_basename, remote_join, remote_parent,
+    sanitize_relative_component, NodeTransferOutcome, SftpClient, SftpEntry, TransferProgress,
+    TransferSummary,
+};
+pub use transfer::{
+    download_file_from_node, download_path_from_node, shell_single_quote, upload_file_to_node,
+    upload_path_to_node, upload_path_to_nodes_parallel,
+};
 
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
@@ -274,9 +283,9 @@ impl AsyncWrite for SharedBufferWriter {
     }
 }
 
-struct SerializedPrompter {
-    inner: Arc<dyn InteractionPrompt>,
-    lock: Mutex<()>,
+pub(crate) struct SerializedPrompter {
+    pub(crate) inner: Arc<dyn InteractionPrompt>,
+    pub(crate) lock: Mutex<()>,
 }
 
 impl InteractionPrompt for SerializedPrompter {

@@ -1,20 +1,27 @@
 use async_trait::async_trait;
 use russh::server::{self, Auth, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
+use russh_sftp::protocol::{
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode, Version,
+};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{PrivateKey, PublicKey};
 use ssh_manager::config::model::{AuthType, ConfigFile, Node};
 use ssh_manager::error::AppError;
 use ssh_manager::ssh::{
-    connect_node_with_options, download_file_from_node, establish_connection,
-    exec_node_command_with_options, exec_nodes_parallel, parse_dynamic_forward,
-    parse_local_forward, shell_single_quote, start_forwards, upload_file_to_node, ConnectOptions,
-    ExecIo, InteractionPrompt, SessionIo,
+    connect_node_with_options, download_file_from_node, download_path_from_node,
+    establish_connection, exec_node_command_with_options, exec_nodes_parallel,
+    parse_dynamic_forward, parse_local_forward, sanitize_relative_component, shell_single_quote,
+    start_forwards, upload_file_to_node, upload_path_to_node, upload_path_to_nodes_parallel,
+    ConnectOptions, ExecIo, InteractionPrompt, SessionIo, SftpClient,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -35,16 +42,22 @@ enum MockAuthMode {
 struct MockSshServer {
     auth_mode: MockAuthMode,
     allow_direct_tcpip: bool,
+    sftp_root: Option<PathBuf>,
     kbi_stage: Arc<Mutex<HashMap<usize, u8>>>,
     next_id: Arc<Mutex<usize>>,
     uploaded_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 impl MockSshServer {
-    fn new(auth_mode: MockAuthMode, allow_direct_tcpip: bool) -> Self {
+    fn with_sftp(
+        auth_mode: MockAuthMode,
+        allow_direct_tcpip: bool,
+        sftp_root: Option<PathBuf>,
+    ) -> Self {
         Self {
             auth_mode,
             allow_direct_tcpip,
+            sftp_root,
             kbi_stage: Arc::new(Mutex::new(HashMap::new())),
             next_id: Arc::new(Mutex::new(1)),
             uploaded_files: Arc::new(Mutex::new(HashMap::new())),
@@ -59,6 +72,8 @@ struct MockServerHandler {
     id: usize,
     auth_mode: MockAuthMode,
     allow_direct_tcpip: bool,
+    sftp_root: Option<PathBuf>,
+    sftp_channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
     kbi_stage: Arc<Mutex<HashMap<usize, u8>>>,
     session_channels: Arc<Mutex<std::collections::HashSet<ChannelId>>>,
     uploaded_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
@@ -76,6 +91,8 @@ impl server::Server for MockSshServer {
             id,
             auth_mode: self.auth_mode.clone(),
             allow_direct_tcpip: self.allow_direct_tcpip,
+            sftp_root: self.sftp_root.clone(),
+            sftp_channels: Arc::new(Mutex::new(HashMap::new())),
             kbi_stage: Arc::clone(&self.kbi_stage),
             session_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             uploaded_files: Arc::clone(&self.uploaded_files),
@@ -172,7 +189,36 @@ impl server::Handler for MockServerHandler {
         _session: &mut Session,
     ) -> Result<bool, Self::Error> {
         self.session_channels.lock().unwrap().insert(channel.id());
+        if self.sftp_root.is_some() {
+            self.sftp_channels
+                .lock()
+                .unwrap()
+                .insert(channel.id(), channel);
+        }
         Ok(true)
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if name == "sftp" {
+            if let (Some(root), Some(ch)) = (
+                self.sftp_root.clone(),
+                self.sftp_channels.lock().unwrap().remove(&channel),
+            ) {
+                self.session_channels.lock().unwrap().remove(&channel);
+                session.channel_success(channel)?;
+                tokio::spawn(async move {
+                    russh_sftp::server::run(ch.into_stream(), MockSftpHandler::new(root)).await;
+                });
+                return Ok(());
+            }
+        }
+        session.channel_failure(channel)?;
+        Ok(())
     }
 
     async fn pty_request(
@@ -314,6 +360,15 @@ impl server::Handler for MockServerHandler {
 }
 
 async fn spawn_mock_server(seed: u8, mode: MockAuthMode, allow_tcpip: bool) -> SocketAddr {
+    spawn_mock_server_with_sftp(seed, mode, allow_tcpip, None).await
+}
+
+async fn spawn_mock_server_with_sftp(
+    seed: u8,
+    mode: MockAuthMode,
+    allow_tcpip: bool,
+    sftp_root: Option<PathBuf>,
+) -> SocketAddr {
     let key = PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
     let cfg = Arc::new(server::Config {
         inactivity_timeout: Some(Duration::from_secs(10)),
@@ -325,11 +380,317 @@ async fn spawn_mock_server(seed: u8, mode: MockAuthMode, allow_tcpip: bool) -> S
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut srv = MockSshServer::new(mode, allow_tcpip);
+    let mut srv = MockSshServer::with_sftp(mode, allow_tcpip, sftp_root);
     tokio::spawn(async move {
         let _ = srv.run_on_socket(cfg, &listener).await;
     });
     addr
+}
+
+enum OpenSftpHandle {
+    File { file: fs::File, path: PathBuf },
+    Dir { path: PathBuf, done: bool },
+}
+
+struct MockSftpHandler {
+    root: PathBuf,
+    next_handle: u64,
+    handles: HashMap<String, OpenSftpHandle>,
+}
+
+impl MockSftpHandler {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            next_handle: 1,
+            handles: HashMap::new(),
+        }
+    }
+
+    fn resolve_path(&self, raw: &str) -> Result<PathBuf, StatusCode> {
+        if raw.is_empty() || raw == "." || raw == "/" || raw == "~" {
+            return Ok(self.root.clone());
+        }
+        let trimmed = raw.trim_start_matches('/');
+        let mut rel = PathBuf::new();
+        for comp in trimmed.split('/').filter(|c| !c.is_empty() && *c != ".") {
+            if comp == ".." {
+                rel.pop();
+            } else {
+                rel.push(comp);
+            }
+        }
+        Ok(self.root.join(rel))
+    }
+
+    fn to_virtual_path(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.root) {
+            Ok(rel) if rel.as_os_str().is_empty() => "/".to_string(),
+            Ok(rel) => format!("/{}", rel.to_string_lossy().replace('\\', "/")),
+            Err(_) => "/".to_string(),
+        }
+    }
+
+    fn attrs_from_meta(meta: &fs::Metadata) -> FileAttributes {
+        FileAttributes::from(meta)
+    }
+
+    fn alloc_handle(&mut self) -> String {
+        let h = format!("h-{}", self.next_handle);
+        self.next_handle += 1;
+        h
+    }
+}
+
+fn io_err_to_status(err: std::io::Error) -> StatusCode {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => StatusCode::NoSuchFile,
+        std::io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
+        _ => StatusCode::Failure,
+    }
+}
+
+impl russh_sftp::server::Handler for MockSftpHandler {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> Self::Error {
+        StatusCode::OpUnsupported
+    }
+
+    async fn init(
+        &mut self,
+        _version: u32,
+        _extensions: HashMap<String, String>,
+    ) -> Result<Version, Self::Error> {
+        Ok(Version::new())
+    }
+
+    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        let resolved = self.resolve_path(&path)?;
+        let vpath = self.to_virtual_path(&resolved);
+        Ok(Name {
+            id,
+            files: vec![File::new(vpath, FileAttributes::dummy())],
+        })
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let resolved = self.resolve_path(&path)?;
+        let meta = fs::metadata(resolved).map_err(io_err_to_status)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs_from_meta(&meta),
+        })
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let resolved = self.resolve_path(&path)?;
+        let meta = fs::symlink_metadata(resolved).map_err(io_err_to_status)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs_from_meta(&meta),
+        })
+    }
+
+    async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, Self::Error> {
+        let entry = self.handles.get(&handle).ok_or(StatusCode::BadMessage)?;
+        let path = match entry {
+            OpenSftpHandle::File { path, .. } | OpenSftpHandle::Dir { path, .. } => path,
+        };
+        let meta = fs::metadata(path).map_err(io_err_to_status)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs_from_meta(&meta),
+        })
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: String,
+        attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        let resolved = self.resolve_path(&path)?;
+        #[cfg(unix)]
+        if let Some(perms) = attrs.permissions {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&resolved, fs::Permissions::from_mode(perms & 0o777));
+        }
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+        let resolved = self.resolve_path(&path)?;
+        if !resolved.is_dir() {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let handle = self.alloc_handle();
+        self.handles.insert(
+            handle.clone(),
+            OpenSftpHandle::Dir {
+                path: resolved,
+                done: false,
+            },
+        );
+        Ok(Handle { id, handle })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+        let Some(OpenSftpHandle::Dir { path, done }) = self.handles.get_mut(&handle) else {
+            return Err(StatusCode::BadMessage);
+        };
+        if *done {
+            return Err(StatusCode::Eof);
+        }
+        *done = true;
+        let mut files = Vec::new();
+        for item in fs::read_dir(&*path).map_err(io_err_to_status)? {
+            let entry = item.map_err(io_err_to_status)?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            let meta = entry.metadata().map_err(io_err_to_status)?;
+            files.push(File::new(name, Self::attrs_from_meta(&meta)));
+        }
+        Ok(Name { id, files })
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        pflags: OpenFlags,
+        _attrs: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        let resolved = self.resolve_path(&filename)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.read(pflags.contains(OpenFlags::READ) || !pflags.contains(OpenFlags::WRITE))
+            .write(pflags.contains(OpenFlags::WRITE))
+            .create(pflags.contains(OpenFlags::CREATE))
+            .truncate(pflags.contains(OpenFlags::TRUNCATE))
+            .append(pflags.contains(OpenFlags::APPEND));
+        let file = opts.open(&resolved).map_err(io_err_to_status)?;
+        let handle = self.alloc_handle();
+        self.handles.insert(
+            handle.clone(),
+            OpenSftpHandle::File {
+                file,
+                path: resolved,
+            },
+        );
+        Ok(Handle { id, handle })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, Self::Error> {
+        let Some(OpenSftpHandle::File { file, .. }) = self.handles.get_mut(&handle) else {
+            return Err(StatusCode::BadMessage);
+        };
+        file.seek(SeekFrom::Start(offset))
+            .map_err(io_err_to_status)?;
+        let mut buf = vec![0u8; (len as usize).min(256 * 1024)];
+        let n = file.read(&mut buf).map_err(io_err_to_status)?;
+        if n == 0 {
+            return Err(StatusCode::Eof);
+        }
+        buf.truncate(n);
+        Ok(Data { id, data: buf })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        let Some(OpenSftpHandle::File { file, .. }) = self.handles.get_mut(&handle) else {
+            return Err(StatusCode::BadMessage);
+        };
+        file.seek(SeekFrom::Start(offset))
+            .map_err(io_err_to_status)?;
+        file.write_all(&data).map_err(io_err_to_status)?;
+        file.flush().map_err(io_err_to_status)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
+
+    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+        self.handles.remove(&handle);
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
+
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: String,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        let resolved = self.resolve_path(&path)?;
+        fs::create_dir(resolved).map_err(io_err_to_status)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        let resolved = self.resolve_path(&filename)?;
+        fs::remove_file(resolved).map_err(io_err_to_status)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
+
+    async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
+        let resolved = self.resolve_path(&path)?;
+        fs::remove_dir(resolved).map_err(io_err_to_status)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: String,
+        newpath: String,
+    ) -> Result<Status, Self::Error> {
+        let old_res = self.resolve_path(&oldpath)?;
+        let new_res = self.resolve_path(&newpath)?;
+        fs::rename(old_res, new_res).map_err(io_err_to_status)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
 }
 
 struct ScriptedPrompter {
@@ -1112,4 +1473,238 @@ async fn test_upload_and_download_file_via_mock_ssh() {
     .unwrap_err();
     assert!(err.to_string().contains("No such remote file"));
     assert!(!missing_dst.exists());
+}
+
+#[tokio::test]
+async fn test_sftp_upload_download_list_mkdir_rename_chmod_and_remove_via_mock_ssh() {
+    let tmp = TempDir::new().unwrap();
+    let sftp_root = tmp.path().join("remote_root");
+    fs::create_dir_all(&sftp_root).unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let addr = spawn_mock_server_with_sftp(
+        21,
+        MockAuthMode::Password("sftp-pw".to_string()),
+        false,
+        Some(sftp_root.clone()),
+    )
+    .await;
+    let node = make_node("sftp-srv", addr, AuthType::Pass, "sftp-pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("");
+
+    let client = SftpClient::connect_node(
+        &cfg,
+        &node,
+        &known,
+        tmp.path(),
+        &prompter,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(client.canonicalize(".").await.unwrap(), "/");
+    client.mkdir("/work").await.unwrap();
+
+    let payload: Vec<u8> = (0..=255u8).cycle().take(128 * 1024 + 7).collect();
+    let local_src = tmp.path().join("big.bin");
+    fs::write(&local_src, &payload).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let mut seen_bytes = 0u64;
+    let uploaded = client
+        .upload_file_with_progress(&local_src, "/work/big.bin", &cancel, &mut |done, total| {
+            assert_eq!(total, payload.len() as u64);
+            seen_bytes = done;
+        })
+        .await
+        .unwrap();
+    assert_eq!(uploaded, payload.len() as u64);
+    assert_eq!(seen_bytes, payload.len() as u64);
+
+    let entries = client.list_dir("/work").await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "big.bin");
+    assert_eq!(entries[0].size, payload.len() as u64);
+
+    client.chmod("/work/big.bin", 0o750).await.unwrap();
+    client
+        .rename("/work/big.bin", "/work/renamed.bin")
+        .await
+        .unwrap();
+
+    let downloaded_path = tmp.path().join("dl/out.bin");
+    let got = client
+        .download_file_with_progress(
+            "/work/renamed.bin",
+            &downloaded_path,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(got, payload.len() as u64);
+    assert_eq!(fs::read(&downloaded_path).unwrap(), payload);
+
+    client.remove_recursive("/work").await.unwrap();
+    assert!(!sftp_root.join("work").exists());
+    let _ = client.close().await;
+}
+
+#[tokio::test]
+async fn test_sftp_recursive_directory_upload_download_and_parallel_put() {
+    let tmp = TempDir::new().unwrap();
+    let root1 = tmp.path().join("r1");
+    let root2 = tmp.path().join("r2");
+    fs::create_dir_all(&root1).unwrap();
+    fs::create_dir_all(&root2).unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let addr1 = spawn_mock_server_with_sftp(
+        22,
+        MockAuthMode::Password("pw".to_string()),
+        false,
+        Some(root1.clone()),
+    )
+    .await;
+    let addr2 = spawn_mock_server_with_sftp(
+        23,
+        MockAuthMode::Password("pw".to_string()),
+        false,
+        Some(root2.clone()),
+    )
+    .await;
+
+    let n1 = make_node("web-1", addr1, AuthType::Pass, "pw");
+    let n2 = make_node("web-2", addr2, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![n1.clone(), n2.clone()],
+    };
+    let prompter = Arc::new(ScriptedPrompter::new(""));
+
+    let local_dir = tmp.path().join("bundle");
+    fs::create_dir_all(local_dir.join("sub")).unwrap();
+    fs::write(local_dir.join("a.txt"), b"alpha").unwrap();
+    fs::write(local_dir.join("sub/b.txt"), b"beta-nested").unwrap();
+
+    let outcomes = upload_path_to_nodes_parallel(
+        &cfg,
+        &[n1.clone(), n2.clone()],
+        &known,
+        prompter.clone(),
+        &local_dir,
+        "/deploy/",
+        true,
+        2,
+        ConnectOptions::default(),
+    )
+    .await;
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.iter().all(|o| o.ok && o.files == 2));
+    assert_eq!(
+        fs::read(root1.join("deploy/bundle/a.txt")).unwrap(),
+        b"alpha"
+    );
+    assert_eq!(
+        fs::read(root2.join("deploy/bundle/sub/b.txt")).unwrap(),
+        b"beta-nested"
+    );
+
+    // Verify single-node download_path_from_node recursively
+    let cancel = AtomicBool::new(false);
+    let dl_dest = tmp.path().join("restored");
+    let summary = download_path_from_node(
+        &cfg,
+        &n1,
+        &known,
+        prompter.as_ref(),
+        "/deploy/bundle",
+        &dl_dest,
+        true,
+        ConnectOptions::default(),
+        &cancel,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(summary.used_sftp);
+    assert_eq!(summary.files, 2);
+    assert_eq!(fs::read(dl_dest.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dl_dest.join("sub/b.txt")).unwrap(), b"beta-nested");
+
+    // Non-recursive upload of a directory must return a helpful error
+    let non_rec_err = upload_path_to_node(
+        &cfg,
+        &n1,
+        &known,
+        prompter.as_ref(),
+        &local_dir,
+        "/bad",
+        false,
+        ConnectOptions::default(),
+        &cancel,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(non_rec_err.to_string().contains("-r/--recursive"));
+}
+
+#[tokio::test]
+async fn test_sftp_over_jump_host_and_path_traversal_protection() {
+    assert!(sanitize_relative_component("safe_file.txt").is_ok());
+    assert!(sanitize_relative_component("..").is_err());
+    assert!(sanitize_relative_component(".").is_err());
+    assert!(sanitize_relative_component("a/b").is_err());
+    assert!(sanitize_relative_component("").is_err());
+
+    let tmp = TempDir::new().unwrap();
+    let target_root = tmp.path().join("target_root");
+    fs::create_dir_all(&target_root).unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let jump_addr =
+        spawn_mock_server(24, MockAuthMode::Password("jump-pw".to_string()), true).await;
+    let target_addr = spawn_mock_server_with_sftp(
+        25,
+        MockAuthMode::Password("tgt-pw".to_string()),
+        false,
+        Some(target_root.clone()),
+    )
+    .await;
+
+    let jump_node = make_node("bastion", jump_addr, AuthType::Pass, "jump-pw");
+    let mut target_node = make_node("internal", target_addr, AuthType::Pass, "tgt-pw");
+    target_node.jump = Some("bastion".to_string());
+    let cfg = ConfigFile {
+        nodes: vec![jump_node, target_node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("");
+
+    let local_src = tmp.path().join("jump.txt");
+    fs::write(&local_src, b"via-jump-sftp").unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let summary = upload_path_to_node(
+        &cfg,
+        &target_node,
+        &known,
+        &prompter,
+        &local_src,
+        "/jump.txt",
+        false,
+        ConnectOptions::default(),
+        &cancel,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(summary.used_sftp);
+    assert_eq!(
+        fs::read(target_root.join("jump.txt")).unwrap(),
+        b"via-jump-sftp"
+    );
 }

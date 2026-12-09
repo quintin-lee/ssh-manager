@@ -10,13 +10,16 @@ use ssh_manager::error::{AppError, VERSION};
 use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
 use ssh_manager::ssh::{
-    default_known_hosts_path, download_file_from_node, exec_nodes_parallel, parse_dynamic_forward,
-    parse_local_forward, run_node_with_forwards, upload_file_to_node, ConnectOptions, ExecIo,
-    ForwardConfig, SessionIo, TtyPrompter, TunnelSessionMode,
+    default_known_hosts_path, download_path_from_node, exec_nodes_parallel, format_byte_size,
+    parse_dynamic_forward, parse_local_forward, run_node_with_forwards, upload_path_to_node,
+    upload_path_to_nodes_parallel, ConnectOptions, ExecIo, ForwardConfig, SessionIo,
+    TransferProgress, TtyPrompter, TunnelSessionMode,
 };
 use std::fs;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -233,50 +236,110 @@ fn run() -> Result<i32, AppError> {
 
         match matches.len() {
             0 => return Err(AppError::Message(format!("无匹配节点: {keyword}"))),
-            1 if args.put.is_some() || args.get.is_some() => {
-                let (_idx, node) = matches[0];
+            _ if args.put.is_some() => {
+                let put_args = args.put.unwrap();
+                let local = PathBuf::from(&put_args[0]);
+                let remote = &put_args[1];
                 let known_hosts = default_known_hosts_path(&home);
                 let rt = tokio::runtime::Runtime::new()?;
-                if let Some(put_args) = args.put {
-                    let local = PathBuf::from(&put_args[0]);
-                    let remote = &put_args[1];
-                    let bytes = rt.block_on(upload_file_to_node(
+                if matches.len() == 1 {
+                    let (_idx, node) = matches[0];
+                    let cancel = AtomicBool::new(false);
+                    let is_tty = io::stderr().is_terminal();
+                    let mut progress_cb = make_tty_progress_cb("上传", &node.name);
+                    let summary = rt.block_on(upload_path_to_node(
                         &cfg,
                         node,
                         &known_hosts,
                         &TtyPrompter,
                         &local,
                         remote,
+                        args.recursive,
                         ConnectOptions::default(),
+                        &cancel,
+                        is_tty.then_some(&mut progress_cb),
                     ))?;
+                    if is_tty {
+                        eprintln!();
+                    }
                     println!(
-                        "已上传 {} -> {}:{remote} ({bytes} 字节)",
+                        "已上传 {} -> {}:{remote} ({} 文件, {} 字节)",
                         local.display(),
-                        node.name
-                    );
-                } else if let Some(get_args) = args.get {
-                    let remote = &get_args[0];
-                    let local = PathBuf::from(&get_args[1]);
-                    let bytes = rt.block_on(download_file_from_node(
-                        &cfg,
-                        node,
-                        &known_hosts,
-                        &TtyPrompter,
-                        remote,
-                        &local,
-                        ConnectOptions::default(),
-                    ))?;
-                    println!(
-                        "已下载 {}:{remote} -> {} ({bytes} 字节)",
                         node.name,
-                        local.display()
+                        summary.files,
+                        summary.bytes
                     );
+                    return Ok(0);
                 }
+
+                let target_nodes: Vec<_> = matches.iter().map(|(_, n)| (*n).clone()).collect();
+                let outcomes = rt.block_on(upload_path_to_nodes_parallel(
+                    &cfg,
+                    &target_nodes,
+                    &known_hosts,
+                    Arc::new(TtyPrompter),
+                    &local,
+                    remote,
+                    args.recursive,
+                    args.parallel,
+                    ConnectOptions::default(),
+                ));
+                match args.format {
+                    OutputFormat::Json => {
+                        let json = serde_json::to_string_pretty(&outcomes)
+                            .map_err(|e| AppError::Message(e.to_string()))?;
+                        println!("{json}");
+                    }
+                    OutputFormat::Text => {
+                        for o in &outcomes {
+                            if o.ok {
+                                println!("[{}] 已上传 {} 文件 ({} 字节)", o.node, o.files, o.bytes);
+                            } else if let Some(err) = &o.error {
+                                eprintln!("[{}] 上传失败: {err}", o.node);
+                            }
+                        }
+                    }
+                }
+                let all_ok = outcomes.iter().all(|o| o.ok);
+                return Ok(if all_ok { 0 } else { 1 });
+            }
+            1 if args.get.is_some() => {
+                let (_idx, node) = matches[0];
+                let get_args = args.get.unwrap();
+                let remote = &get_args[0];
+                let local = PathBuf::from(&get_args[1]);
+                let known_hosts = default_known_hosts_path(&home);
+                let rt = tokio::runtime::Runtime::new()?;
+                let cancel = AtomicBool::new(false);
+                let is_tty = io::stderr().is_terminal();
+                let mut progress_cb = make_tty_progress_cb("下载", &node.name);
+                let summary = rt.block_on(download_path_from_node(
+                    &cfg,
+                    node,
+                    &known_hosts,
+                    &TtyPrompter,
+                    remote,
+                    &local,
+                    args.recursive,
+                    ConnectOptions::default(),
+                    &cancel,
+                    is_tty.then_some(&mut progress_cb),
+                ))?;
+                if is_tty {
+                    eprintln!();
+                }
+                println!(
+                    "已下载 {}:{remote} -> {} ({} 文件, {} 字节)",
+                    node.name,
+                    local.display(),
+                    summary.files,
+                    summary.bytes
+                );
                 return Ok(0);
             }
-            count if args.put.is_some() || args.get.is_some() => {
+            count if args.get.is_some() => {
                 return Err(AppError::Message(format!(
-                    "文件传输需要唯一匹配节点（当前匹配 {count} 个），请使用更精确的关键词"
+                    "--get 下载需要唯一匹配节点（当前匹配 {count} 个），请使用更精确的关键词"
                 )));
             }
             1 if args.command.is_empty() || args.format == OutputFormat::Text => {
@@ -384,6 +447,30 @@ fn run() -> Result<i32, AppError> {
     }
 
     ssh_manager::tui::run_tui(resolved)
+}
+
+fn make_tty_progress_cb<'a>(
+    verb: &'a str,
+    node_name: &'a str,
+) -> impl FnMut(TransferProgress) + Send + 'a {
+    move |p: TransferProgress| {
+        let pct = p
+            .file_bytes
+            .saturating_mul(100)
+            .checked_div(p.file_total)
+            .unwrap_or(100)
+            .min(100);
+        eprint!(
+            "\r{verb} [{node_name}] ({}/{}) {} {}/{} ({}%)   ",
+            (p.completed_files + 1).min(p.total_files.max(1)),
+            p.total_files.max(1),
+            p.current_file,
+            format_byte_size(p.file_bytes),
+            format_byte_size(p.file_total),
+            pct
+        );
+        let _ = io::stderr().flush();
+    }
 }
 
 fn install_panic_hook() {

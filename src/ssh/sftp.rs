@@ -1,0 +1,765 @@
+use crate::config::model::{ConfigFile, Node};
+use crate::error::AppError;
+use crate::ssh::client::SshClientHandler;
+use crate::ssh::jump::ConnectedChain;
+use crate::ssh::{establish_connection, ConnectOptions, InteractionPrompt};
+use russh::client::Handle;
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::FileAttributes;
+use serde::Serialize;
+use std::cmp::Ordering as CmpOrdering;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SftpEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub permissions: u32,
+    pub modified: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub current_file: String,
+    pub file_bytes: u64,
+    pub file_total: u64,
+    pub total_files: usize,
+    pub completed_files: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferSummary {
+    pub files: usize,
+    pub bytes: u64,
+    pub used_sftp: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NodeTransferOutcome {
+    pub node: String,
+    pub host: String,
+    pub ok: bool,
+    pub files: usize,
+    pub bytes: u64,
+    pub error: Option<String>,
+}
+
+/// Join a POSIX remote base path and single child segment cleanly.
+pub fn remote_join(base: &str, name: &str) -> String {
+    let trimmed_name = name.trim_start_matches('/');
+    if base.is_empty() || base == "." {
+        return trimmed_name.to_string();
+    }
+    if base == "/" {
+        return format!("/{trimmed_name}");
+    }
+    if trimmed_name.is_empty() {
+        return base.trim_end_matches('/').to_string();
+    }
+    format!("{}/{}", base.trim_end_matches('/'), trimmed_name)
+}
+
+/// Return the POSIX parent path of `path`, preserving `/` as root.
+pub fn remote_parent(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/" {
+        return "/".to_string();
+    }
+    match trimmed.rfind('/') {
+        Some(0) => "/".to_string(),
+        Some(idx) => trimmed[..idx].to_string(),
+        None => ".".to_string(),
+    }
+}
+
+/// Extract the POSIX basename component from `path` and validate it against traversal.
+pub fn remote_basename(path: &str) -> Result<&str, AppError> {
+    let trimmed = path.trim_end_matches('/');
+    let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    sanitize_relative_component(base)
+}
+
+/// Validate that a single relative entry name contains no traversal (`..`, `.`) or path separators.
+pub fn sanitize_relative_component(name: &str) -> Result<&str, AppError> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(AppError::Message(format!(
+            "不安全的远程文件名（已拦截路径穿越）: '{name}'"
+        )));
+    }
+    Ok(name)
+}
+
+/// Format Unix mode bits into a standard 10-character `drwxr-xr-x` permission string.
+pub fn format_permissions(mode: u32, is_dir: bool, is_symlink: bool) -> String {
+    let mut out = String::with_capacity(10);
+    out.push(if is_symlink {
+        'l'
+    } else if is_dir {
+        'd'
+    } else {
+        '-'
+    });
+    for shift in [6, 3, 0] {
+        let bits = (mode >> shift) & 0o7;
+        out.push(if (bits & 0o4) != 0 { 'r' } else { '-' });
+        out.push(if (bits & 0o2) != 0 { 'w' } else { '-' });
+        out.push(if (bits & 0o1) != 0 { 'x' } else { '-' });
+    }
+    out
+}
+
+/// Render byte counts into concise human-readable units (`B`, `K`, `M`, `G`, `T`).
+pub fn format_byte_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    if bytes < 1024 {
+        return format!("{bytes}B");
+    }
+    let mut val = bytes as f64;
+    let mut idx = 0usize;
+    while val >= 1024.0 && idx + 1 < UNITS.len() {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if val >= 100.0 {
+        format!("{:.0}{}", val, UNITS[idx])
+    } else {
+        format!("{:.1}{}", val, UNITS[idx])
+    }
+}
+
+pub(crate) fn temp_download_path(dest: &Path) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let tmp_name = format!(".{name}.sshm-tmp.{pid}.{seq}");
+    match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    }
+}
+
+pub fn sort_entries(entries: &mut [SftpEntry]) {
+    entries.sort_by(|a, b| match b.is_dir.cmp(&a.is_dir) {
+        CmpOrdering::Equal => a
+            .name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name)),
+        other => other,
+    });
+}
+
+/// Native pure-Rust SFTP client backed by `russh-sftp`, supporting optional jump chain ownership
+/// or lightweight channel reuse over an existing active tab's `Handle<SshClientHandler>`.
+pub struct SftpClient {
+    session: SftpSession,
+    _chain: Option<ConnectedChain>,
+}
+
+impl SftpClient {
+    /// Open an SFTP subsystem channel directly on an already-authenticated SSH handle.
+    pub async fn from_handle(handle: &Handle<SshClientHandler>) -> Result<Self, AppError> {
+        let channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| AppError::Message(format!("打开 SFTP 会话通道失败: {e}")))?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|e| AppError::Message(format!("请求 SFTP 子系统失败: {e}")))?;
+        let session = SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|e| AppError::Message(format!("初始化 SFTP 会话失败: {e}")))?;
+        session.set_timeout(30);
+        Ok(Self {
+            session,
+            _chain: None,
+        })
+    }
+
+    /// Open an SFTP subsystem channel from a dedicated `ConnectedChain` and keep the chain alive.
+    pub async fn from_chain(chain: ConnectedChain) -> Result<Self, AppError> {
+        let mut client = Self::from_handle(&chain.target_handle).await?;
+        client._chain = Some(chain);
+        Ok(client)
+    }
+
+    /// Connect to `node` (honoring jump hosts, auth prompts, and TOFU) and open an SFTP session.
+    pub async fn connect_node(
+        cfg: &ConfigFile,
+        node: &Node,
+        known_hosts_path: &Path,
+        home: &Path,
+        prompter: &dyn InteractionPrompt,
+        opts: ConnectOptions,
+    ) -> Result<Self, AppError> {
+        let chain = establish_connection(cfg, node, known_hosts_path, home, prompter, opts).await?;
+        Self::from_chain(chain).await
+    }
+
+    pub async fn canonicalize(&self, path: &str) -> Result<String, AppError> {
+        self.session
+            .canonicalize(path)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 解析路径失败 ({path}): {e}")))
+    }
+
+    pub async fn stat(&self, path: &str) -> Result<FileAttributes, AppError> {
+        self.session
+            .metadata(path)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 读取属性失败 ({path}): {e}")))
+    }
+
+    pub async fn is_dir(&self, path: &str) -> bool {
+        self.session
+            .metadata(path)
+            .await
+            .is_ok_and(|meta| meta.is_dir())
+    }
+
+    pub async fn try_exists(&self, path: &str) -> Result<bool, AppError> {
+        self.session
+            .try_exists(path)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 检查路径失败 ({path}): {e}")))
+    }
+
+    /// Read directory entries (excluding `.` and `..`), sorted with directories first.
+    pub async fn list_dir(&self, path: &str) -> Result<Vec<SftpEntry>, AppError> {
+        let read_dir = self
+            .session
+            .read_dir(path)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 读取目录失败 ({path}): {e}")))?;
+        let mut entries = Vec::new();
+        for entry in read_dir {
+            let name = entry.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let meta = entry.metadata();
+            let ft = meta.file_type();
+            entries.push(SftpEntry {
+                name,
+                is_dir: ft.is_dir(),
+                is_symlink: ft.is_symlink(),
+                size: meta.len(),
+                permissions: meta.permissions.unwrap_or(0),
+                modified: meta.mtime.map(|m| m as u64),
+            });
+        }
+        sort_entries(&mut entries);
+        Ok(entries)
+    }
+
+    pub async fn mkdir(&self, path: &str) -> Result<(), AppError> {
+        self.session
+            .create_dir(path)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 创建目录失败 ({path}): {e}")))
+    }
+
+    /// Create remote directory components if they do not already exist.
+    pub async fn mkdir_p(&self, path: &str) -> Result<(), AppError> {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.is_empty() || trimmed == "/" || trimmed == "." {
+            return Ok(());
+        }
+        if self.is_dir(trimmed).await {
+            return Ok(());
+        }
+        let mut cur = if trimmed.starts_with('/') {
+            String::from("/")
+        } else {
+            String::new()
+        };
+        for comp in trimmed.split('/').filter(|c| !c.is_empty()) {
+            cur = if cur.is_empty() {
+                comp.to_string()
+            } else if cur == "/" {
+                format!("/{comp}")
+            } else {
+                format!("{cur}/{comp}")
+            };
+            if !self.is_dir(&cur).await {
+                if let Err(err) = self.mkdir(&cur).await {
+                    if !self.is_dir(&cur).await {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn remove_file(&self, path: &str) -> Result<(), AppError> {
+        self.session
+            .remove_file(path)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 删除文件失败 ({path}): {e}")))
+    }
+
+    pub async fn remove_dir(&self, path: &str) -> Result<(), AppError> {
+        self.session
+            .remove_dir(path)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 删除目录失败 ({path}): {e}")))
+    }
+
+    /// Recursively remove a remote file or directory tree without async recursion boxing.
+    pub async fn remove_recursive(&self, path: &str) -> Result<(), AppError> {
+        let meta = self.stat(path).await?;
+        if !meta.is_dir() {
+            return self.remove_file(path).await;
+        }
+        let mut stack: Vec<(String, bool)> = vec![(path.to_string(), false)];
+        while let Some((cur, expanded)) = stack.pop() {
+            if expanded {
+                self.remove_dir(&cur).await?;
+                continue;
+            }
+            stack.push((cur.clone(), true));
+            for entry in self.list_dir(&cur).await? {
+                let name = sanitize_relative_component(&entry.name)?;
+                let child = remote_join(&cur, name);
+                if entry.is_dir {
+                    stack.push((child, false));
+                } else {
+                    self.remove_file(&child).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn rename(&self, old_path: &str, new_path: &str) -> Result<(), AppError> {
+        self.session.rename(old_path, new_path).await.map_err(|e| {
+            AppError::Message(format!("SFTP 重命名失败 ({old_path} -> {new_path}): {e}"))
+        })
+    }
+
+    pub async fn chmod(&self, path: &str, mode: u32) -> Result<(), AppError> {
+        let attrs = FileAttributes {
+            permissions: Some(mode & 0o7777),
+            ..Default::default()
+        };
+        self.session
+            .set_metadata(path, attrs)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 修改权限失败 ({path}): {e}")))
+    }
+
+    pub async fn close(&self) -> Result<(), AppError> {
+        self.session
+            .close()
+            .await
+            .map_err(|e| AppError::Message(format!("关闭 SFTP 会话失败: {e}")))
+    }
+
+    /// Stream a local file to `remote`, reporting byte progress in 64KB chunks and respecting `cancel`.
+    pub async fn upload_file_with_progress(
+        &self,
+        local: &Path,
+        remote: &str,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<u64, AppError> {
+        if !local.is_file() {
+            return Err(AppError::Message(format!(
+                "待上传本地文件不存在或不是普通文件: {}",
+                local.display()
+            )));
+        }
+        if remote.trim().is_empty() {
+            return Err(AppError::Message("远程目标路径不能为空".to_string()));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AppError::Message("传输已取消".to_string()));
+        }
+
+        let local_meta = fs::metadata(local)?;
+        let total = local_meta.len();
+        let mut local_file = fs::File::open(local)?;
+        let mut remote_file = self
+            .session
+            .create(remote)
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 打开远端写入失败 ({remote}): {e}")))?;
+
+        let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+        let mut sent = 0u64;
+        on_progress(0, total);
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = remote_file.shutdown().await;
+                let _ = self.remove_file(remote).await;
+                return Err(AppError::Message("传输已取消".to_string()));
+            }
+            let n = local_file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            remote_file
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| AppError::Message(format!("SFTP 写入失败 ({remote}): {e}")))?;
+            sent += n as u64;
+            on_progress(sent, total);
+        }
+        remote_file
+            .shutdown()
+            .await
+            .map_err(|e| AppError::Message(format!("SFTP 关闭远端文件失败 ({remote}): {e}")))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = local_meta.permissions().mode() & 0o777;
+            if mode != 0 {
+                let _ = self.chmod(remote, mode).await;
+            }
+        }
+
+        Ok(sent)
+    }
+
+    /// Stream `remote` to a staging temp file and atomically rename to `local`, reporting progress.
+    pub async fn download_file_with_progress(
+        &self,
+        remote: &str,
+        local: &Path,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<u64, AppError> {
+        if remote.trim().is_empty() {
+            return Err(AppError::Message("远程源路径不能为空".to_string()));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AppError::Message("传输已取消".to_string()));
+        }
+
+        let meta = self.stat(remote).await?;
+        if meta.is_dir() {
+            return Err(AppError::Message(format!(
+                "远程路径是目录，请使用 -r/--recursive 下载: {remote}"
+            )));
+        }
+        let total = meta.len();
+
+        if let Some(parent) = local.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+
+        let tmp_path = temp_download_path(local);
+        let mut out_file = fs::File::create(&tmp_path)?;
+        let mut remote_file = match self.session.open(remote).await {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(AppError::Message(format!(
+                    "SFTP 打开远端读取失败 ({remote}): {e}"
+                )));
+            }
+        };
+
+        let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+        let mut received = 0u64;
+        on_progress(0, total);
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                drop(out_file);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(AppError::Message("传输已取消".to_string()));
+            }
+            match remote_file.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = out_file.write_all(&buf[..n]) {
+                        drop(out_file);
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(e.into());
+                    }
+                    received += n as u64;
+                    on_progress(received, total);
+                }
+                Err(e) => {
+                    drop(out_file);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(AppError::Message(format!("SFTP 读取失败 ({remote}): {e}")));
+                }
+            }
+        }
+        out_file.flush()?;
+        drop(out_file);
+        fs::rename(&tmp_path, local)?;
+
+        #[cfg(unix)]
+        if let Some(mode) = meta.permissions.map(|m| m & 0o777).filter(|m| *m != 0) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(local, fs::Permissions::from_mode(mode));
+        }
+
+        Ok(received)
+    }
+
+    /// Upload a local file or directory (`recursive`) to `remote`, reporting overall progress.
+    pub async fn upload_path(
+        &self,
+        local: &Path,
+        remote: &str,
+        recursive: bool,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<TransferSummary, AppError> {
+        if !local.exists() {
+            return Err(AppError::Message(format!(
+                "待上传本地路径不存在: {}",
+                local.display()
+            )));
+        }
+
+        if local.is_file() {
+            let target = if remote.ends_with('/') || self.is_dir(remote).await {
+                let name = local
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| AppError::Message("无法提取本地文件名".to_string()))?;
+                remote_join(remote, name)
+            } else {
+                remote.to_string()
+            };
+            let display_name = target.clone();
+            let bytes = self
+                .upload_file_with_progress(local, &target, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: display_name.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files: 1,
+                        completed_files: if total > 0 && done >= total { 1 } else { 0 },
+                    });
+                })
+                .await?;
+            return Ok(TransferSummary {
+                files: 1,
+                bytes,
+                used_sftp: true,
+            });
+        }
+
+        if !local.is_dir() {
+            return Err(AppError::Message(format!(
+                "不支持的本地路径类型: {}",
+                local.display()
+            )));
+        }
+        if !recursive {
+            return Err(AppError::Message(format!(
+                "本地路径是目录，请添加 -r/--recursive 上传: {}",
+                local.display()
+            )));
+        }
+
+        let remote_root = if remote.ends_with('/') {
+            let dir_name = local
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| AppError::Message("无法提取本地目录名".to_string()))?;
+            remote_join(remote, dir_name)
+        } else {
+            remote.to_string()
+        };
+
+        let tree = collect_local_tree(local, &remote_root)?;
+        self.mkdir_p(&remote_root).await?;
+        for rdir in &tree.dirs {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AppError::Message("传输已取消".to_string()));
+            }
+            self.mkdir_p(rdir).await?;
+        }
+
+        let total_files = tree.files.len();
+        let mut total_bytes = 0u64;
+        for (idx, (lpath, rpath)) in tree.files.iter().enumerate() {
+            let label = rpath.clone();
+            let written = self
+                .upload_file_with_progress(lpath, rpath, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: label.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files,
+                        completed_files: idx,
+                    });
+                })
+                .await?;
+            total_bytes += written;
+            on_progress(TransferProgress {
+                current_file: label,
+                file_bytes: written,
+                file_total: written,
+                total_files,
+                completed_files: idx + 1,
+            });
+        }
+
+        Ok(TransferSummary {
+            files: total_files,
+            bytes: total_bytes,
+            used_sftp: true,
+        })
+    }
+
+    /// Download a remote file or directory (`recursive`) to `local`, blocking unsafe filenames.
+    pub async fn download_path(
+        &self,
+        remote: &str,
+        local: &Path,
+        recursive: bool,
+        cancel: &AtomicBool,
+        on_progress: &mut (dyn FnMut(TransferProgress) + Send),
+    ) -> Result<TransferSummary, AppError> {
+        let meta = self.stat(remote).await?;
+        if !meta.is_dir() {
+            let target = if local.is_dir() {
+                local.join(remote_basename(remote)?)
+            } else {
+                local.to_path_buf()
+            };
+            let display_name = remote.to_string();
+            let bytes = self
+                .download_file_with_progress(remote, &target, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: display_name.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files: 1,
+                        completed_files: if total > 0 && done >= total { 1 } else { 0 },
+                    });
+                })
+                .await?;
+            return Ok(TransferSummary {
+                files: 1,
+                bytes,
+                used_sftp: true,
+            });
+        }
+
+        if !recursive {
+            return Err(AppError::Message(format!(
+                "远程路径是目录，请添加 -r/--recursive 下载: {remote}"
+            )));
+        }
+
+        let local_root = if local.exists() && local.is_dir() && remote != "/" {
+            local.join(remote_basename(remote)?)
+        } else {
+            local.to_path_buf()
+        };
+
+        let mut dirs_queue = vec![(remote.to_string(), local_root.clone())];
+        let mut files_to_download: Vec<(String, PathBuf)> = Vec::new();
+        fs::create_dir_all(&local_root)?;
+
+        while let Some((rdir, ldir)) = dirs_queue.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AppError::Message("传输已取消".to_string()));
+            }
+            fs::create_dir_all(&ldir)?;
+            for entry in self.list_dir(&rdir).await? {
+                let safe_name = sanitize_relative_component(&entry.name)?;
+                let child_remote = remote_join(&rdir, safe_name);
+                let child_local = ldir.join(safe_name);
+                if entry.is_dir {
+                    dirs_queue.push((child_remote, child_local));
+                } else if !entry.is_symlink {
+                    files_to_download.push((child_remote, child_local));
+                }
+            }
+        }
+
+        let total_files = files_to_download.len();
+        let mut total_bytes = 0u64;
+        for (idx, (rpath, lpath)) in files_to_download.iter().enumerate() {
+            let label = rpath.clone();
+            let written = self
+                .download_file_with_progress(rpath, lpath, cancel, &mut |done, total| {
+                    on_progress(TransferProgress {
+                        current_file: label.clone(),
+                        file_bytes: done,
+                        file_total: total,
+                        total_files,
+                        completed_files: idx,
+                    });
+                })
+                .await?;
+            total_bytes += written;
+            on_progress(TransferProgress {
+                current_file: label,
+                file_bytes: written,
+                file_total: written,
+                total_files,
+                completed_files: idx + 1,
+            });
+        }
+
+        Ok(TransferSummary {
+            files: total_files,
+            bytes: total_bytes,
+            used_sftp: true,
+        })
+    }
+}
+
+struct LocalTreeWalk {
+    dirs: Vec<String>,
+    files: Vec<(PathBuf, String)>,
+}
+
+fn collect_local_tree(local_root: &Path, remote_root: &str) -> Result<LocalTreeWalk, AppError> {
+    let mut stack = vec![(local_root.to_path_buf(), remote_root.to_string())];
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+
+    while let Some((ldir, rdir)) = stack.pop() {
+        for entry in fs::read_dir(&ldir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let remote_child = remote_join(&rdir, &name);
+            if file_type.is_dir() {
+                dirs.push(remote_child.clone());
+                stack.push((path, remote_child));
+            } else if file_type.is_file() {
+                files.push((path, remote_child));
+            }
+        }
+    }
+    Ok(LocalTreeWalk { dirs, files })
+}
