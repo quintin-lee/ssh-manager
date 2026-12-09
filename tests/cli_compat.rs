@@ -303,6 +303,16 @@ fn test_cli_remote_exec_args_and_help() {
     let out_no_kw = Command::new(sshm_bin()).args(["-N"]).output().unwrap();
     assert_eq!(out_no_kw.status.code(), Some(1));
 
+    let parsed_put = CliArgs::try_parse_from(["sshm", "web-1", "--put", "a.txt", "/tmp/a.txt"])
+        .expect("parse --put");
+    assert_eq!(
+        parsed_put.put,
+        Some(vec!["a.txt".to_string(), "/tmp/a.txt".to_string()])
+    );
+    assert!(
+        CliArgs::try_parse_from(["sshm", "web-1", "--put", "a", "b", "--get", "c", "d"]).is_err()
+    );
+
     let tmp = TempDir::new().unwrap();
     let cfg = tmp.path().join("config.yaml");
     fs::write(&cfg, "nodes:\n  - name: web-1\n    host: 127.0.0.1\n").unwrap();

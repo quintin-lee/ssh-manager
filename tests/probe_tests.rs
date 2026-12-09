@@ -145,6 +145,7 @@ async fn test_ttl_cache_prevents_rescan_within_30s() {
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
     assert_eq!(mgr.status_of(&key), ProbeStatus::Up);
+    assert!(mgr.latency_ms_of(&key).is_some());
 
     // Drop listener; within 30s TTL cache should retain Up and not flip to Checking/Down
     drop(listener);
@@ -160,6 +161,7 @@ async fn test_ttl_cache_prevents_rescan_within_30s() {
         enabled: true,
     }]);
     assert_eq!(mgr.status_of(&key), ProbeStatus::Checking);
+    assert_eq!(mgr.latency_ms_of(&key), None);
 }
 
 #[tokio::test]

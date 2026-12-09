@@ -3,6 +3,7 @@ pub mod client;
 pub mod forward;
 pub mod jump;
 pub mod pty;
+pub mod transfer;
 
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
@@ -25,6 +26,7 @@ pub use forward::{
     LocalForwardSpec, TunnelHandle,
 };
 pub use pty::{ExecIo, SessionIo};
+pub use transfer::{download_file_from_node, shell_single_quote, upload_file_to_node};
 
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
@@ -251,7 +253,7 @@ pub struct NodeExecOutcome {
     pub error: Option<String>,
 }
 
-struct SharedBufferWriter(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct SharedBufferWriter(pub(crate) Arc<Mutex<Vec<u8>>>);
 
 impl AsyncWrite for SharedBufferWriter {
     fn poll_write(

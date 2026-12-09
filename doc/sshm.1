@@ -54,8 +54,8 @@ Preview selected node details or refresh TCP health probes
 .B x / i
 Export configuration (full/redacted Base64, YAML file, or OpenSSH config) or import configuration (Base64, YAML file, or incremental OpenSSH config)
 .TP
-.B F7 / Alt+/ , F8 / Alt+V , F9 / Alt+S
-Inside embedded terminal/workspace: search scrollback/screen (\fBn\fR/\fBN\fR), toggle selection copy mode (\fBSpace\fR/\fBv\fR, \fBy\fR), or open the command snippets palette (customizable via \fBsnippets.yaml\fP)
+.B F7 / Alt+/ , F8 / Alt+V , F9 / Alt+S , F10
+Inside embedded terminal/workspace: search scrollback/screen (\fBn\fR/\fBN\fR), toggle selection copy mode (\fBSpace\fR/\fBv\fR, \fBy\fR, \fBw\fR save log), open the interactive command snippets palette (\fBa\fR/\fBd\fR persisted to \fBsnippets.yaml\fP), or press \fBF10\fR to export the terminal scrollback log
 .TP
 .B r
 Show recent connections history (supports interactive reconnect)
@@ -89,6 +89,12 @@ Start a local SOCKS5 dynamic proxy over the SSH connection
 .TP
 .B \-N
 Do not allocate a PTY or execute a remote command (useful with \fB\-L\fP / \fB\-D\fP)
+.TP
+.BI \-\-put " local remote"
+Upload a local file to a single matched remote host over the SSH channel
+.TP
+.BI \-\-get " remote local"
+Download a remote file atomically to a local destination path over SSH
 .TP
 .BR \-h , " --help"
 Show help message and exit

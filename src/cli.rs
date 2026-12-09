@@ -52,6 +52,12 @@ pub struct CliArgs {
     #[arg(short = 'N')]
     pub no_shell: bool,
 
+    #[arg(long = "put", num_args = 2, value_names = ["LOCAL", "REMOTE"], conflicts_with = "get")]
+    pub put: Option<Vec<String>>,
+
+    #[arg(long = "get", num_args = 2, value_names = ["REMOTE", "LOCAL"], conflicts_with = "put")]
+    pub get: Option<Vec<String>>,
+
     #[arg(value_name = "KEYWORD")]
     pub keyword: Option<String>,
 
@@ -87,6 +93,8 @@ Options:
   -L [bind:]lp:host:hp  Forward local port over SSH tunnel
   -D [bind:]port        Start local SOCKS5 dynamic proxy over SSH
   -N                    Do not start remote shell/command (for tunnels)
+  --put <local> <rem>   Upload local file to remote host over SSH
+  --get <rem> <local>   Download remote file from host over SSH
 
 Interactive keys:
   ↑↓ / jk / Home End    Navigate     Enter / o / 1-9 Tab / Native PTY / Quick

@@ -55,9 +55,9 @@ pub fn resolve_probe_target(cfg: &ConfigFile, node: &Node) -> ProbeTarget {
 pub struct ProbeManager {
     rt: Handle,
     semaphore: Arc<Semaphore>,
-    cache: HashMap<(String, u16), (ProbeStatus, Instant)>,
-    tx: mpsc::UnboundedSender<((String, u16), ProbeStatus)>,
-    rx: mpsc::UnboundedReceiver<((String, u16), ProbeStatus)>,
+    cache: HashMap<(String, u16), (ProbeStatus, Option<u32>, Instant)>,
+    tx: mpsc::UnboundedSender<((String, u16), ProbeStatus, Option<u32>)>,
+    rx: mpsc::UnboundedReceiver<((String, u16), ProbeStatus, Option<u32>)>,
 }
 
 impl ProbeManager {
@@ -77,35 +77,40 @@ impl ProbeManager {
         let mut seen = HashSet::new();
         for target in targets {
             if !target.enabled {
-                self.cache.insert(target.key, (ProbeStatus::Disabled, now));
+                self.cache
+                    .insert(target.key, (ProbeStatus::Disabled, None, now));
                 continue;
             }
             if !seen.insert(target.key.clone()) {
                 continue;
             }
-            if let Some((status, checked_at)) = self.cache.get(&target.key) {
+            if let Some((status, _, checked_at)) = self.cache.get(&target.key) {
                 if *status == ProbeStatus::Checking || now.duration_since(*checked_at) < PROBE_TTL {
                     continue;
                 }
             }
 
             self.cache
-                .insert(target.key.clone(), (ProbeStatus::Checking, now));
+                .insert(target.key.clone(), (ProbeStatus::Checking, None, now));
             let sem = Arc::clone(&self.semaphore);
             let tx = self.tx.clone();
             let key = target.key;
             self.rt.spawn(async move {
                 let _permit = sem.acquire_owned().await;
-                let status = match tokio::time::timeout(
+                let started = Instant::now();
+                let (status, latency_ms) = match tokio::time::timeout(
                     PROBE_TIMEOUT,
                     TcpStream::connect((key.0.as_str(), key.1)),
                 )
                 .await
                 {
-                    Ok(Ok(_stream)) => ProbeStatus::Up,
-                    _ => ProbeStatus::Down,
+                    Ok(Ok(_stream)) => {
+                        let ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        (ProbeStatus::Up, Some(ms))
+                    }
+                    _ => (ProbeStatus::Down, None),
                 };
-                let _ = tx.send((key, status));
+                let _ = tx.send((key, status, latency_ms));
             });
         }
     }
@@ -113,15 +118,28 @@ impl ProbeManager {
     pub fn status_of(&self, key: &(String, u16)) -> ProbeStatus {
         self.cache
             .get(key)
-            .map(|(s, _)| *s)
+            .map(|(s, _, _)| *s)
             .unwrap_or(ProbeStatus::Checking)
+    }
+
+    /// Return the last measured TCP handshake latency in milliseconds for an `Up` target.
+    pub fn latency_ms_of(&self, key: &(String, u16)) -> Option<u32> {
+        self.cache.get(key).and_then(
+            |(s, rtt, _)| {
+                if *s == ProbeStatus::Up {
+                    *rtt
+                } else {
+                    None
+                }
+            },
+        )
     }
 
     pub fn poll_updates(&mut self) -> bool {
         let mut changed = false;
         let now = Instant::now();
-        while let Ok((key, status)) = self.rx.try_recv() {
-            self.cache.insert(key, (status, now));
+        while let Ok((key, status, rtt)) = self.rx.try_recv() {
+            self.cache.insert(key, (status, rtt, now));
             changed = true;
         }
         changed
@@ -138,6 +156,6 @@ impl ProbeManager {
     pub fn has_pending(&self) -> bool {
         self.cache
             .values()
-            .any(|(status, _)| *status == ProbeStatus::Checking)
+            .any(|(status, _, _)| *status == ProbeStatus::Checking)
     }
 }

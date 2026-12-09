@@ -69,8 +69,8 @@ sshm
 | 打开会话 Tab / 直连 | `Enter` / `1-9`（宽屏开启标签页，`o` / `F4` 原生全屏 PTY） |
 | 侧边栏 ↔ 终端焦点 | `F2` / `Ctrl+B`（无标签页时 `\` / `Ctrl+B` 显隐侧边栏） |
 | 切换标签页 / 分屏 | `Alt+1-9` / `Alt+←→` · `F3`（单窗/左右/上下分屏）· `Alt+P` 切窗格 |
-| 终端回滚 / 搜索 / 复制 | `Shift+PgUp/Dn`（`Alt+↑↓`）· `F7` / `Alt+/` 搜索 · `F8` / `Alt+V` 选区复制 |
-| 命令广播 / 片段 / 关 Tab | `F6` / `Alt+B` 广播栏 · `F9` / `Alt+S` 常用命令片段 · `Ctrl+W` · `Alt+0` |
+| 终端回滚 / 搜索 / 复制 / 日志 | `Shift+PgUp/Dn`（`Alt+↑↓`）· `F7` / `Alt+/` 搜索 · `F8` / `Alt+V` 复制 · `F10` / `w` 导出日志 |
+| 命令广播 / 片段 / 关 Tab | `F6` / `Alt+B` 广播栏 · `F9` / `Alt+S` 命令片段（`a`/`d` 增删）· `Ctrl+W` · `Alt+0` |
 | 进入搜索模式 | `/` 或 `Ctrl+F`（支持 `#tag`、`@分组`，`Enter` 锁定筛选，`ESC` 清除） |
 | 添加 / 编辑 / 克隆 | `a` / `e` / `c`（表单：`↑↓/Tab` 切字段，`←→/Enter` 切选项或编辑，`Ctrl+S` 保存） |
 | 删除 / 撤销删除 | `d`（`Enter` 确认，`ESC` 退出删除模式）/ `u` |
@@ -107,6 +107,8 @@ sshm --export-ssh-config     # 导出为 SSH config 格式
 sshm -L [bind:]lp:h:hp host  # 本地端口转发（可重复多次，支持 IPv6）
 sshm -D [bind:]port host     # SOCKS5 动态代理
 sshm -N host                 # 仅建连保持隧道不打开远程 shell
+sshm host --put f /remote/f  # 纯 Rust 上传本地文件到远程主机
+sshm host --get /remote/f f  # 纯 Rust 下载远程文件到本地（原子写入）
 ```
 
 ## 配置

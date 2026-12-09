@@ -6,9 +6,10 @@ use ssh_key::{PrivateKey, PublicKey};
 use ssh_manager::config::model::{AuthType, ConfigFile, Node};
 use ssh_manager::error::AppError;
 use ssh_manager::ssh::{
-    connect_node_with_options, establish_connection, exec_node_command_with_options,
-    exec_nodes_parallel, parse_dynamic_forward, parse_local_forward, start_forwards,
-    ConnectOptions, ExecIo, InteractionPrompt, SessionIo,
+    connect_node_with_options, download_file_from_node, establish_connection,
+    exec_node_command_with_options, exec_nodes_parallel, parse_dynamic_forward,
+    parse_local_forward, shell_single_quote, start_forwards, upload_file_to_node, ConnectOptions,
+    ExecIo, InteractionPrompt, SessionIo,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ struct MockSshServer {
     allow_direct_tcpip: bool,
     kbi_stage: Arc<Mutex<HashMap<usize, u8>>>,
     next_id: Arc<Mutex<usize>>,
+    uploaded_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 impl MockSshServer {
@@ -45,9 +47,12 @@ impl MockSshServer {
             allow_direct_tcpip,
             kbi_stage: Arc::new(Mutex::new(HashMap::new())),
             next_id: Arc::new(Mutex::new(1)),
+            uploaded_files: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
+
+type PendingUploads = Arc<Mutex<HashMap<ChannelId, (String, Vec<u8>)>>>;
 
 #[derive(Clone)]
 struct MockServerHandler {
@@ -56,6 +61,8 @@ struct MockServerHandler {
     allow_direct_tcpip: bool,
     kbi_stage: Arc<Mutex<HashMap<usize, u8>>>,
     session_channels: Arc<Mutex<std::collections::HashSet<ChannelId>>>,
+    uploaded_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    exec_uploads: PendingUploads,
 }
 
 impl server::Server for MockSshServer {
@@ -71,6 +78,8 @@ impl server::Server for MockSshServer {
             allow_direct_tcpip: self.allow_direct_tcpip,
             kbi_stage: Arc::clone(&self.kbi_stage),
             session_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            uploaded_files: Arc::clone(&self.uploaded_files),
+            exec_uploads: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -198,7 +207,25 @@ impl server::Handler for MockServerHandler {
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         let cmd = String::from_utf8_lossy(data);
-        if cmd == "uname -a" {
+        if let Some(target) = cmd.strip_prefix("cat > ") {
+            self.exec_uploads
+                .lock()
+                .unwrap()
+                .insert(channel, (target.to_string(), Vec::new()));
+            return Ok(());
+        } else if let Some(target) = cmd.strip_prefix("cat ") {
+            let stored = self.uploaded_files.lock().unwrap().get(target).cloned();
+            if let Some(bytes) = stored {
+                session.data(channel, bytes.into())?;
+                session.exit_status_request(channel, 0)?;
+            } else {
+                session.extended_data(channel, 1, b"No such remote file\n".to_vec().into())?;
+                session.exit_status_request(channel, 1)?;
+            }
+            session.eof(channel)?;
+            session.close(channel)?;
+            return Ok(());
+        } else if cmd == "uname -a" {
             session.data(channel, b"Linux mock-host\n".to_vec().into())?;
             session.extended_data(channel, 1, b"warn: mock\n".to_vec().into())?;
             session.exit_status_request(channel, 0)?;
@@ -217,12 +244,30 @@ impl server::Handler for MockServerHandler {
         Ok(())
     }
 
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some((key, bytes)) = self.exec_uploads.lock().unwrap().remove(&channel) {
+            self.uploaded_files.lock().unwrap().insert(key, bytes);
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        }
+        Ok(())
+    }
+
     async fn data(
         &mut self,
         channel: ChannelId,
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if let Some((_, buf)) = self.exec_uploads.lock().unwrap().get_mut(&channel) {
+            buf.extend_from_slice(data);
+            return Ok(());
+        }
         if !self.session_channels.lock().unwrap().contains(&channel) {
             return Ok(());
         }
@@ -1001,4 +1046,70 @@ async fn test_local_and_dynamic_socks5_forwarding_via_mock_ssh() {
     c_socks.write_all(b"ping-socks\n").await.unwrap();
     let n2 = c_socks.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n2], b"TCP_ECHO:ping-socks\n");
+}
+
+#[tokio::test]
+async fn test_upload_and_download_file_via_mock_ssh() {
+    assert_eq!(
+        shell_single_quote("/tmp/it's a file.bin"),
+        "'/tmp/it'\\''s a file.bin'"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let addr = spawn_mock_server(18, MockAuthMode::Password("pw".to_string()), false).await;
+    let node = make_node("xfer-srv", addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("");
+
+    let payload: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+    let local_src = tmp.path().join("source.bin");
+    fs::write(&local_src, &payload).unwrap();
+
+    let remote_path = "/tmp/my dir/it's test.bin";
+    let up_bytes = upload_file_to_node(
+        &cfg,
+        &node,
+        &known,
+        &prompter,
+        &local_src,
+        remote_path,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(up_bytes, payload.len() as u64);
+
+    let local_dst = tmp.path().join("nested/downloaded.bin");
+    let down_bytes = download_file_from_node(
+        &cfg,
+        &node,
+        &known,
+        &prompter,
+        remote_path,
+        &local_dst,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(down_bytes, payload.len() as u64);
+    assert_eq!(fs::read(&local_dst).unwrap(), payload);
+
+    // Downloading non-existent remote file must return Err and not leave dest file
+    let missing_dst = tmp.path().join("should_not_exist.bin");
+    let err = download_file_from_node(
+        &cfg,
+        &node,
+        &known,
+        &prompter,
+        "/tmp/missing.bin",
+        &missing_dst,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("No such remote file"));
+    assert!(!missing_dst.exists());
 }

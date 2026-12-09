@@ -1192,6 +1192,16 @@ impl TermScreen {
         self.ensure_row_visible(target.abs_row);
         true
     }
+
+    /// Dump all scrollback lines plus current screen lines (trimming trailing blank rows).
+    pub fn dump_all_text(&self) -> String {
+        let total = self.total_lines();
+        let mut lines: Vec<String> = (0..total).map(|r| self.line_text_abs(r)).collect();
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n")
+    }
 }
 
 /// Encode copied text using standard OSC 52 clipboard escape sequence.

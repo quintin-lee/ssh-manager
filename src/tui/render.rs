@@ -40,12 +40,23 @@ pub enum AppView {
 pub struct CommandSnippet {
     pub title: String,
     pub command: String,
+    #[serde(skip, default)]
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnippetAddDraft {
+    pub title: String,
+    pub command: String,
+    pub editing_command: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct SnippetsState {
     pub items: Vec<CommandSnippet>,
     pub cursor: usize,
+    pub adding: Option<SnippetAddDraft>,
+    pub config_dir: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +110,7 @@ pub struct RenderContext<'a> {
     /// 正在连接的节点信息，Some 时在 TUI 中显示"连接中..."覆盖层
     pub connecting: Option<&'a super::ConnectingInfo>,
     pub snippets: Option<&'a SnippetsState>,
+    pub latencies: Option<&'a HashMap<usize, u32>>,
 }
 
 pub fn truncate_display_width(s: &str, max_width: usize) -> String {
@@ -274,6 +286,18 @@ fn keycap_spans<'a>(key: &str, label: &str, theme: &ThemePalette) -> Vec<Span<'a
     out
 }
 
+fn format_probe_status_text(status: ProbeStatus, latency_ms: Option<u32>) -> String {
+    match status {
+        ProbeStatus::Up => match latency_ms {
+            Some(ms) => format!("在线 (Up · {ms}ms)"),
+            None => "在线 (Up)".to_string(),
+        },
+        ProbeStatus::Down => "不可达 (Down)".to_string(),
+        ProbeStatus::Checking => "探测中...".to_string(),
+        ProbeStatus::Disabled => "已禁用探活".to_string(),
+    }
+}
+
 fn status_symbol_and_color(status: ProbeStatus, theme: &ThemePalette) -> (&'static str, Color) {
     match status {
         ProbeStatus::Up => ("●", theme.green),
@@ -411,7 +435,7 @@ fn render_snippets_modal(
     ctx: &RenderContext<'_>,
     theme: &ThemePalette,
 ) {
-    let popup = centered_rect_bounded(74, 72, 56, 90, 14, 22, area);
+    let popup = centered_rect_bounded(76, 76, 58, 92, 16, 24, area);
     frame.render_widget(Clear, popup);
 
     let block = modal_block("常用命令片段 (Snippets)", theme);
@@ -433,7 +457,17 @@ fn render_snippets_modal(
                     let is_sel = idx == state.cursor;
                     let row_bg = if is_sel { theme.sel_bg } else { theme.surface };
                     let marker = if is_sel { "▎ " } else { "  " };
-                    let title_w = pad_to_display_width(&snip.title, 18);
+                    let tag = if snip.builtin {
+                        "[内置] "
+                    } else {
+                        "[自定] "
+                    };
+                    let tag_color = if snip.builtin {
+                        theme.muted
+                    } else {
+                        theme.green
+                    };
+                    let title_w = pad_to_display_width(&snip.title, 16);
                     let spans = vec![
                         Span::styled(
                             marker,
@@ -442,6 +476,7 @@ fn render_snippets_modal(
                                 .bg(row_bg)
                                 .add_modifier(Modifier::BOLD),
                         ),
+                        Span::styled(tag, Style::default().fg(tag_color).bg(row_bg)),
                         Span::styled(
                             title_w,
                             Style::default()
@@ -463,9 +498,11 @@ fn render_snippets_modal(
         Vec::new()
     };
 
+    let adding = ctx.snippets.and_then(|s| s.adding.as_ref());
+    let bottom_h = if adding.is_some() { 5 } else { 2 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(2)])
+        .constraints([Constraint::Min(4), Constraint::Length(bottom_h)])
         .split(inner);
 
     frame.render_widget(
@@ -473,16 +510,62 @@ fn render_snippets_modal(
         chunks[0],
     );
 
-    let mut hints = keycap_spans("↑↓", "选择", theme);
-    hints.extend(keycap_spans("Enter", "发送到Tab", theme));
-    hints.extend(keycap_spans("b", "广播全部", theme));
-    hints.extend(keycap_spans("Tab", "填入广播栏", theme));
-    hints.extend(keycap_spans("ESC", "关闭", theme));
-    frame.render_widget(
-        Paragraph::new(vec![Line::from(""), Line::from(hints)])
-            .style(Style::default().bg(theme.surface)),
-        chunks[1],
-    );
+    if let Some(draft) = adding {
+        let mut lines = vec![Line::from(Span::styled(
+            "新增自定义片段:",
+            Style::default()
+                .fg(theme.yellow)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        let title_mark = if !draft.editing_command { "▎ " } else { "  " };
+        let cmd_mark = if draft.editing_command { "▎ " } else { "  " };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{title_mark}名称: "),
+                Style::default().fg(theme.cyan),
+            ),
+            Span::styled(
+                if !draft.editing_command {
+                    format!("{}▎", draft.title)
+                } else {
+                    draft.title.clone()
+                },
+                Style::default().fg(theme.bold),
+            ),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled(format!("{cmd_mark}命令: "), Style::default().fg(theme.cyan)),
+            Span::styled(
+                if draft.editing_command {
+                    format!("{}▎", draft.command)
+                } else {
+                    draft.command.clone()
+                },
+                Style::default().fg(theme.bold),
+            ),
+        ]));
+        lines.push(Line::from(""));
+        let mut hints = keycap_spans("Tab", "切字段", theme);
+        hints.extend(keycap_spans("Enter", "下一步/保存", theme));
+        hints.extend(keycap_spans("ESC", "取消", theme));
+        lines.push(Line::from(hints));
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(theme.surface)),
+            chunks[1],
+        );
+    } else {
+        let mut hints = keycap_spans("↑↓", "选择", theme);
+        hints.extend(keycap_spans("Enter", "发Tab", theme));
+        hints.extend(keycap_spans("b", "广播", theme));
+        hints.extend(keycap_spans("Tab", "广播栏", theme));
+        hints.extend(keycap_spans("a/d", "增删", theme));
+        hints.extend(keycap_spans("ESC", "关闭", theme));
+        frame.render_widget(
+            Paragraph::new(vec![Line::from(""), Line::from(hints)])
+                .style(Style::default().bg(theme.surface)),
+            chunks[1],
+        );
+    }
 }
 
 /// 全屏"连接中..."覆盖层，连接期间保持 TUI 可见，不切回原始终端。
@@ -1392,12 +1475,8 @@ fn render_inspector(
                 .copied()
                 .unwrap_or(ProbeStatus::Checking);
             let (status_dot, status_color) = status_symbol_and_color(status, theme);
-            let status_text = match status {
-                ProbeStatus::Up => "在线 (Up)",
-                ProbeStatus::Down => "不可达 (Down)",
-                ProbeStatus::Checking => "探测中...",
-                ProbeStatus::Disabled => "已禁用探活",
-            };
+            let latency_ms = ctx.latencies.and_then(|m| m.get(&v.original_id)).copied();
+            let status_text = format_probe_status_text(status, latency_ms);
             let probe_target = resolve_probe_target(ctx.cfg, n);
             let probe_desc = if probe_target.enabled {
                 format!(
@@ -1810,12 +1889,8 @@ fn render_preview_modal(
         .copied()
         .unwrap_or(ProbeStatus::Checking);
     let (status_dot, status_color) = status_symbol_and_color(status, theme);
-    let status_text = match status {
-        ProbeStatus::Up => "在线 (Up)",
-        ProbeStatus::Down => "不可达 (Down)",
-        ProbeStatus::Checking => "探测中...",
-        ProbeStatus::Disabled => "已禁用探活",
-    };
+    let latency_ms = ctx.latencies.and_then(|m| m.get(&v.original_id)).copied();
+    let status_text = format_probe_status_text(status, latency_ms);
 
     let mut preview_hints = keycap_spans("Enter", "连接", theme);
     preview_hints.extend(keycap_spans("e", "编辑", theme));
@@ -1977,11 +2052,12 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         ),
         help_row(
             "F9 / Alt+S",
-            "常用命令片段",
-            "ESC / Ctrl+C",
-            "退出删除/清过滤",
+            "常用命令片段 (a/d)",
+            "F10 / 复制模式 w",
+            "导出终端日志",
             theme,
         ),
+        help_row("ESC / Ctrl+C", "退出删除/清过滤", "", "", theme),
         Line::from(""),
         Line::from(Span::styled(
             "节点管理与视图",

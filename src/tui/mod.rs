@@ -32,7 +32,7 @@ use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
 use crate::tui::render::{
     compute_terminal_pane_sizes, render_app, AppView, CommandSnippet, IoInputMode, IoPromptState,
-    RenderContext, SnippetsState,
+    RenderContext, SnippetAddDraft, SnippetsState,
 };
 use crate::tui::session::{
     open_ssh_channel_for_tab, spawn_tab_channel_task, SessionManager, TabStatus, WorkspaceFocus,
@@ -563,8 +563,12 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         probe_mgr.poll_updates();
 
         let mut statuses: HashMap<usize, ProbeStatus> = HashMap::with_capacity(cfg.nodes.len());
+        let mut latencies: HashMap<usize, u32> = HashMap::with_capacity(cfg.nodes.len());
         for (idx, target) in targets.iter().enumerate() {
             statuses.insert(idx + 1, probe_mgr.status_of(&target.key));
+            if let Some(ms) = probe_mgr.latency_ms_of(&target.key) {
+                latencies.insert(idx + 1, ms);
+            }
         }
 
         if let Some(active_group) = list_state.group_filter.as_deref() {
@@ -668,6 +672,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 cfg: &cfg,
                 connecting: list_state.connecting.as_ref(),
                 snippets: snippets.as_ref(),
+                latencies: Some(&latencies),
             };
             render_app(f, &ctx);
         })?;
@@ -1006,6 +1011,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 if session_mgr.focus == WorkspaceFocus::Terminal
                     && session_mgr.is_showing_terminal()
                 {
+                    let tab_name = session_mgr
+                        .focused_tab()
+                        .map(|t| t.node.name.clone())
+                        .unwrap_or_else(|| "session".to_string());
                     if let Some(tab) = session_mgr.focused_tab_mut() {
                         if let Some(action) =
                             handle_terminal_copy_or_scroll_key(&mut tab.screen, key)
@@ -1017,6 +1026,24 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                         "已复制 {} 字符到剪贴板",
                                         text.chars().count()
                                     ));
+                                }
+                                TerminalCopyAction::SaveLog => {
+                                    let log_dir = home.join(".cache").join("ssh-manager");
+                                    let ts = current_unix_ts();
+                                    match save_terminal_log_in_dir(
+                                        &tab.screen,
+                                        &tab_name,
+                                        &log_dir,
+                                        ts,
+                                    ) {
+                                        Ok(path) => {
+                                            status_message =
+                                                Some(format!("终端日志已保存: {}", path.display()));
+                                        }
+                                        Err(e) => {
+                                            status_message = Some(format!("保存日志失败: {e}"));
+                                        }
+                                    }
                                 }
                                 TerminalCopyAction::Exited => {
                                     status_message = Some("已退出终端复制/搜索模式".to_string());
@@ -1698,7 +1725,41 @@ fn handle_form_key(
 pub enum TerminalCopyAction {
     None,
     Copied(String),
+    SaveLog,
     Exited,
+}
+
+/// Export a terminal's scrollback and viewport contents to a timestamped log file inside `dir`.
+pub fn save_terminal_log_in_dir(
+    screen: &TermScreen,
+    node_name: &str,
+    dir: &std::path::Path,
+    ts: i64,
+) -> Result<PathBuf, AppError> {
+    fs::create_dir_all(dir)?;
+    let safe_name: String = node_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = if safe_name.is_empty() {
+        "session"
+    } else {
+        safe_name.as_str()
+    };
+    let path = dir.join(format!("session-{base}-{ts}.log"));
+    let mut text = screen.dump_all_text();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    fs::write(&path, text)?;
+    let _ = enforce_permissions_600(&path);
+    Ok(path)
 }
 
 fn copy_to_clipboard(text: &str) {
@@ -1741,6 +1802,9 @@ pub fn handle_terminal_copy_or_scroll_key(
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
     if screen.copy_mode.is_none() {
+        if key.code == KeyCode::F(10) {
+            return Some(TerminalCopyAction::SaveLog);
+        }
         if key.code == KeyCode::F(7) || (alt && key.code == KeyCode::Char('/')) {
             screen.enter_copy_mode(true);
             return Some(TerminalCopyAction::None);
@@ -1834,6 +1898,9 @@ pub fn handle_terminal_copy_or_scroll_key(
             }
             return Some(TerminalCopyAction::Exited);
         }
+        KeyCode::Char('w') | KeyCode::F(10) => {
+            return Some(TerminalCopyAction::SaveLog);
+        }
         KeyCode::Char('n') => {
             screen.jump_copy_match(true);
         }
@@ -1879,20 +1946,40 @@ pub fn handle_terminal_copy_or_scroll_key(
     Some(TerminalCopyAction::None)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SnippetsFile {
+    #[serde(default)]
+    snippets: Vec<CommandSnippet>,
+}
+
+fn save_custom_snippets(state: &SnippetsState) -> Result<(), AppError> {
+    if !state.config_dir.as_os_str().is_empty() {
+        fs::create_dir_all(&state.config_dir)?;
+    }
+    let custom: Vec<CommandSnippet> = state.items.iter().filter(|s| !s.builtin).cloned().collect();
+    let yaml = serde_yaml::to_string(&SnippetsFile { snippets: custom })
+        .map_err(|e| AppError::Message(e.to_string()))?;
+    let path = state.config_dir.join("snippets.yaml");
+    fs::write(&path, yaml)?;
+    let _ = enforce_permissions_600(&path);
+    Ok(())
+}
+
 /// Load custom snippets from `<config_dir>/snippets.yaml` combined with built-in defaults.
 pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState {
-    #[derive(serde::Deserialize)]
-    struct SnippetsFile {
-        #[serde(default)]
-        snippets: Vec<CommandSnippet>,
-    }
+    let config_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
 
     let mut items = Vec::new();
-    if let Some(dir) = config_path.parent() {
-        let snippets_path = dir.join("snippets.yaml");
-        if let Ok(raw) = fs::read_to_string(&snippets_path) {
-            if let Ok(parsed) = serde_yaml::from_str::<SnippetsFile>(&raw) {
-                items.extend(parsed.snippets);
+    let snippets_path = config_dir.join("snippets.yaml");
+    if let Ok(raw) = fs::read_to_string(&snippets_path) {
+        if let Ok(parsed) = serde_yaml::from_str::<SnippetsFile>(&raw) {
+            for mut s in parsed.snippets {
+                s.builtin = false;
+                items.push(s);
             }
         }
     }
@@ -1913,11 +2000,17 @@ pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState 
             items.push(CommandSnippet {
                 title: title.to_string(),
                 command: command.to_string(),
+                builtin: true,
             });
         }
     }
 
-    SnippetsState { items, cursor: 0 }
+    SnippetsState {
+        items,
+        cursor: 0,
+        adding: None,
+        config_dir,
+    }
 }
 
 /// Handle key navigation and actions inside the Snippets popup modal.
@@ -1928,6 +2021,67 @@ pub fn handle_snippets_key(
     session_mgr: &mut SessionManager,
     status_message: &mut Option<String>,
 ) {
+    if let Some(ref mut draft) = state.adding {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => {
+                state.adding = None;
+            }
+            KeyCode::Tab => {
+                draft.editing_command = !draft.editing_command;
+            }
+            KeyCode::Backspace => {
+                if draft.editing_command {
+                    draft.command.pop();
+                } else {
+                    draft.title.pop();
+                }
+            }
+            KeyCode::Enter => {
+                if !draft.editing_command {
+                    if !draft.title.trim().is_empty() {
+                        draft.editing_command = true;
+                    }
+                } else {
+                    let title = draft.title.trim().to_string();
+                    let command = draft.command.trim().to_string();
+                    if title.is_empty() || command.is_empty() {
+                        *status_message = Some("片段名称和命令不能为空".to_string());
+                    } else {
+                        state.items.insert(
+                            0,
+                            CommandSnippet {
+                                title: title.clone(),
+                                command,
+                                builtin: false,
+                            },
+                        );
+                        state.cursor = 0;
+                        state.adding = None;
+                        match save_custom_snippets(state) {
+                            Ok(()) => {
+                                *status_message = Some(format!("已保存自定义片段: {title}"));
+                            }
+                            Err(e) => {
+                                *status_message = Some(format!("保存片段失败: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
+            KeyCode::Char(c) if !ctrl && !alt => {
+                if draft.editing_command {
+                    draft.command.push(c);
+                } else {
+                    draft.title.push(c);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
     let len = state.items.len();
     match key.code {
         KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
@@ -1942,6 +2096,31 @@ pub fn handle_snippets_key(
         }
         KeyCode::Down | KeyCode::Char('j') if len > 0 => {
             state.cursor = (state.cursor + 1) % len;
+        }
+        KeyCode::Char('a' | 'A') => {
+            state.adding = Some(SnippetAddDraft::default());
+        }
+        KeyCode::Char('d' | 'D') => {
+            if let Some(snip) = state.items.get(state.cursor) {
+                if snip.builtin {
+                    *status_message = Some("内置默认片段不可删除".to_string());
+                } else {
+                    let removed = state.items.remove(state.cursor);
+                    if !state.items.is_empty() {
+                        state.cursor = state.cursor.min(state.items.len() - 1);
+                    } else {
+                        state.cursor = 0;
+                    }
+                    match save_custom_snippets(state) {
+                        Ok(()) => {
+                            *status_message = Some(format!("已删除片段: {}", removed.title));
+                        }
+                        Err(e) => {
+                            *status_message = Some(format!("删除同步失败: {e}"));
+                        }
+                    }
+                }
+            }
         }
         KeyCode::Enter => {
             if let Some(snip) = state.items.get(state.cursor) {

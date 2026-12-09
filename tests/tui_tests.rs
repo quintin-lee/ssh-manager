@@ -24,8 +24,8 @@ use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
     handle_export_io_key, handle_import_io_key, handle_list_key_event, handle_snippets_key,
     handle_terminal_copy_or_scroll_key, handle_workspace_global_key, load_snippets_for_config,
-    open_export_prompt, open_import_prompt, resolve_history_node, ListCommand, ListUiState,
-    TerminalCopyAction,
+    open_export_prompt, open_import_prompt, resolve_history_node, save_terminal_log_in_dir,
+    ListCommand, ListUiState, TerminalCopyAction,
 };
 use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
@@ -250,6 +250,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             },
             connecting: None,
             snippets: None,
+            latencies: None,
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
         let rendered = buffer_text(terminal.backend().buffer());
@@ -318,6 +319,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         },
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
     let buf = terminal.backend().buffer();
@@ -510,6 +512,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -650,6 +653,7 @@ fn test_search_mode_rendering_header_and_footer() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -761,6 +765,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
     let narrow_text = buffer_text(narrow_term.backend().buffer());
@@ -861,6 +866,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
     let wide_text = buffer_text(wide_term.backend().buffer());
@@ -1075,6 +1081,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1148,6 +1155,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let scrolled_text = buffer_text(terminal.backend().buffer());
@@ -1215,6 +1223,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let modal_text = buffer_text(terminal.backend().buffer());
@@ -1437,6 +1446,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         cfg: &cfg,
         connecting: None,
         snippets: None,
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1561,6 +1571,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         cfg: &cfg,
         connecting: None,
         snippets: Some(&snippets),
+        latencies: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1615,4 +1626,159 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
     );
     assert_eq!(mgr.focus, WorkspaceFocus::ComposeBar);
     assert_eq!(mgr.compose_input.as_str(), snippets.items[1].command);
+}
+
+#[test]
+fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.yaml");
+    let mut snippets = load_snippets_for_config(&cfg_path);
+    let initial_len = snippets.items.len();
+
+    let mut mgr = SessionManager::new();
+    let mut view = AppView::Snippets;
+    let mut status = None;
+
+    // Open add draft with 'a', type title, Tab to command, type command, Enter to save
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(snippets.adding.is_some());
+    for ch in "内核版本".chars() {
+        handle_snippets_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut snippets,
+            &mut view,
+            &mut mgr,
+            &mut status,
+        );
+    }
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    for ch in "uname -r".chars() {
+        handle_snippets_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut snippets,
+            &mut view,
+            &mut mgr,
+            &mut status,
+        );
+    }
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(snippets.adding.is_none());
+    assert_eq!(snippets.items.len(), initial_len + 1);
+    assert_eq!(snippets.items[0].title, "内核版本");
+    assert_eq!(snippets.items[0].command, "uname -r");
+    assert!(tmp.path().join("snippets.yaml").is_file());
+
+    // Reloading from disk keeps the custom snippet
+    let reloaded = load_snippets_for_config(&cfg_path);
+    assert_eq!(reloaded.items[0].title, "内核版本");
+
+    // Delete custom snippet with 'd', then try deleting built-in item (protected)
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert_eq!(snippets.items.len(), initial_len);
+    handle_snippets_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut snippets,
+        &mut view,
+        &mut mgr,
+        &mut status,
+    );
+    assert_eq!(snippets.items.len(), initial_len);
+    assert!(status.as_deref().unwrap().contains("不可删除"));
+
+    // Terminal scrollback dump & file export (F10 + 'w' in copy mode)
+    let mut screen = TermScreen::new(40, 4);
+    for i in 1..=8 {
+        screen.feed_bytes(format!("log-row-{i:02} 中文\r\n").as_bytes());
+    }
+    assert_eq!(
+        handle_terminal_copy_or_scroll_key(
+            &mut screen,
+            KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)
+        ),
+        Some(TerminalCopyAction::SaveLog)
+    );
+    screen.enter_copy_mode(false);
+    assert_eq!(
+        handle_terminal_copy_or_scroll_key(
+            &mut screen,
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE)
+        ),
+        Some(TerminalCopyAction::SaveLog)
+    );
+
+    let saved = save_terminal_log_in_dir(&screen, "prod/web:1", tmp.path(), 1_700_000_000).unwrap();
+    assert!(saved.is_file());
+    let log_text = std::fs::read_to_string(&saved).unwrap();
+    assert!(log_text.contains("log-row-01 中文"));
+    assert!(log_text.contains("log-row-08 中文"));
+
+    // Verify RTT latency rendering in Inspector
+    let n1 = mk_node("web-rtt", "Prod", "10.0.0.1", "web", None);
+    let cfg = ConfigFile { nodes: vec![n1] };
+    let mut statuses = HashMap::new();
+    statuses.insert(1usize, ProbeStatus::Up);
+    let mut latencies = HashMap::new();
+    latencies.insert(1usize, 17u32);
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &statuses);
+    let tree_rows = build_tree_rows(&visible, &statuses, &HashSet::new(), SortMode::Group, false);
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let backend = TestBackend::new(110, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        snippets: None,
+        latencies: Some(&latencies),
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let inspector_txt = buffer_text(terminal.backend().buffer());
+    assert!(inspector_txt.contains("17ms"));
 }

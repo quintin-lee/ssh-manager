@@ -10,9 +10,9 @@ use ssh_manager::error::{AppError, VERSION};
 use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
 use ssh_manager::ssh::{
-    default_known_hosts_path, exec_nodes_parallel, parse_dynamic_forward, parse_local_forward,
-    run_node_with_forwards, ConnectOptions, ExecIo, ForwardConfig, SessionIo, TtyPrompter,
-    TunnelSessionMode,
+    default_known_hosts_path, download_file_from_node, exec_nodes_parallel, parse_dynamic_forward,
+    parse_local_forward, run_node_with_forwards, upload_file_to_node, ConnectOptions, ExecIo,
+    ForwardConfig, SessionIo, TtyPrompter, TunnelSessionMode,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -205,10 +205,14 @@ fn run() -> Result<i32, AppError> {
         .map(|s| parse_dynamic_forward(s))
         .collect::<Result<Vec<_>, _>>()?;
     if args.keyword.is_none()
-        && (!local_forwards.is_empty() || !dynamic_forwards.is_empty() || args.no_shell)
+        && (!local_forwards.is_empty()
+            || !dynamic_forwards.is_empty()
+            || args.no_shell
+            || args.put.is_some()
+            || args.get.is_some())
     {
         return Err(AppError::Message(
-            "-L / -D / -N 需要指定目标节点关键词".to_string(),
+            "-L / -D / -N / --put / --get 需要指定目标节点关键词".to_string(),
         ));
     }
 
@@ -229,6 +233,52 @@ fn run() -> Result<i32, AppError> {
 
         match matches.len() {
             0 => return Err(AppError::Message(format!("无匹配节点: {keyword}"))),
+            1 if args.put.is_some() || args.get.is_some() => {
+                let (_idx, node) = matches[0];
+                let known_hosts = default_known_hosts_path(&home);
+                let rt = tokio::runtime::Runtime::new()?;
+                if let Some(put_args) = args.put {
+                    let local = PathBuf::from(&put_args[0]);
+                    let remote = &put_args[1];
+                    let bytes = rt.block_on(upload_file_to_node(
+                        &cfg,
+                        node,
+                        &known_hosts,
+                        &TtyPrompter,
+                        &local,
+                        remote,
+                        ConnectOptions::default(),
+                    ))?;
+                    println!(
+                        "已上传 {} -> {}:{remote} ({bytes} 字节)",
+                        local.display(),
+                        node.name
+                    );
+                } else if let Some(get_args) = args.get {
+                    let remote = &get_args[0];
+                    let local = PathBuf::from(&get_args[1]);
+                    let bytes = rt.block_on(download_file_from_node(
+                        &cfg,
+                        node,
+                        &known_hosts,
+                        &TtyPrompter,
+                        remote,
+                        &local,
+                        ConnectOptions::default(),
+                    ))?;
+                    println!(
+                        "已下载 {}:{remote} -> {} ({bytes} 字节)",
+                        node.name,
+                        local.display()
+                    );
+                }
+                return Ok(0);
+            }
+            count if args.put.is_some() || args.get.is_some() => {
+                return Err(AppError::Message(format!(
+                    "文件传输需要唯一匹配节点（当前匹配 {count} 个），请使用更精确的关键词"
+                )));
+            }
             1 if args.command.is_empty() || args.format == OutputFormat::Text => {
                 let (_idx, node) = matches[0];
                 let ts = SystemTime::now()
