@@ -4,6 +4,7 @@ pub mod forward;
 pub mod jump;
 pub mod pty;
 pub mod sftp;
+pub mod sftp_shell;
 pub mod transfer;
 
 use crate::config::model::{ConfigFile, Node};
@@ -31,6 +32,9 @@ pub use sftp::{
     format_byte_size, format_permissions, remote_basename, remote_join, remote_parent,
     sanitize_relative_component, NodeTransferOutcome, SftpClient, SftpEntry, TransferProgress,
     TransferSummary,
+};
+pub use sftp_shell::{
+    execute_sftp_shell_cmd, parse_sftp_command, run_sftp_shell, SftpShellCmd, SftpShellState,
 };
 pub use transfer::{
     download_file_from_node, download_path_from_node, shell_single_quote, upload_file_to_node,

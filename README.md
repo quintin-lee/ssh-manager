@@ -73,6 +73,7 @@ sshm
 | 鼠标与原生划词 | 支持滚轮、双击连接、标签切换/中键关闭、左侧拖选自动复制；`Alt+M` 一键暂停/恢复鼠标捕获 |
 | 终端回滚 / 搜索 / 复制 / 日志 | `Shift+PgUp/Dn`（`Alt+↑↓`）· `F7` / `Alt+/` 搜索 · `F8` / `Alt+V` 复制 · `F10` / `w` 导出日志 |
 | 命令广播 / 片段 / 关 Tab | `F6` / `Alt+B` 广播栏 · `F9` / `Alt+S` 命令片段（支持 `/` 搜索与 `a`/`d` 增删）· `Ctrl+W` · `Alt+0` |
+| SFTP 双栏文件传输 | `F11` / `Alt+F` 打开 Xftp 风格双栏管理器（复用活跃 Tab 连接、`Space` 多选、`u`/`F5` 传、`n/r/d/c`） |
 | 进入搜索模式 | `/` 或 `Ctrl+F`（支持 `#tag`、`@分组`，`Enter` 锁定筛选，`ESC` 清除） |
 | 添加 / 编辑 / 克隆 | `a` / `e` / `c`（表单：直接输入即编辑，`←→` 选分组/跳板/密钥，`Ctrl+T` 显隐密码，`Ctrl+S` 保存） |
 | 删除 / 撤销删除 | `d`（`Enter` 确认，`ESC` 退出删除模式）/ `u` |
@@ -109,8 +110,9 @@ sshm --export-ssh-config     # 导出为 SSH config 格式
 sshm -L [bind:]lp:h:hp host  # 本地端口转发（可重复多次，支持 IPv6）
 sshm -D [bind:]port host     # SOCKS5 动态代理
 sshm -N host                 # 仅建连保持隧道不打开远程 shell
-sshm host --put f /remote/f  # 纯 Rust 上传本地文件到远程主机
-sshm host --get /remote/f f  # 纯 Rust 下载远程文件到本地（原子写入）
+sshm host --put f /remote/f     # 纯 Rust SFTP 上传（支持 -r 递归与 #tag/@group 并行分发）
+sshm host -r --get /rem/dir loc # 纯 Rust SFTP 递归下载到本地目录（原子写入）
+sshm host --sftp                # 启动交互式 SFTP 命令行会话（sftp>）
 ```
 
 ## 配置

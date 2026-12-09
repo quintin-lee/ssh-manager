@@ -61,6 +61,9 @@ pub struct CliArgs {
     #[arg(short = 'r', long = "recursive")]
     pub recursive: bool,
 
+    #[arg(long = "sftp", conflicts_with_all = ["put", "get", "no_shell"])]
+    pub sftp: bool,
+
     #[arg(value_name = "KEYWORD")]
     pub keyword: Option<String>,
 
@@ -99,6 +102,8 @@ Options:
   --put <local> <rem>   Upload file/dir via SFTP (supports #tag/@group parallel & -r)
   --get <rem> <local>   Download file/dir via SFTP (add -r for recursive dir)
   -r, --recursive       Recursively transfer directories for --put / --get
+  --sftp                Start interactive SFTP shell on the matched node
+  sshm                  Interactive TUI mode (press F11 / Alt+F for dual-pane SFTP)
 
 Interactive keys:
   ↑↓ / jk / Home End    Navigate     Enter / Shift+↵ Focus or New Tab

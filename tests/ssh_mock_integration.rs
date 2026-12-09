@@ -11,9 +11,10 @@ use ssh_manager::error::AppError;
 use ssh_manager::ssh::{
     connect_node_with_options, download_file_from_node, download_path_from_node,
     establish_connection, exec_node_command_with_options, exec_nodes_parallel,
-    parse_dynamic_forward, parse_local_forward, sanitize_relative_component, shell_single_quote,
-    start_forwards, upload_file_to_node, upload_path_to_node, upload_path_to_nodes_parallel,
-    ConnectOptions, ExecIo, InteractionPrompt, SessionIo, SftpClient,
+    execute_sftp_shell_cmd, parse_dynamic_forward, parse_local_forward, parse_sftp_command,
+    sanitize_relative_component, shell_single_quote, start_forwards, upload_file_to_node,
+    upload_path_to_node, upload_path_to_nodes_parallel, ConnectOptions, ExecIo, InteractionPrompt,
+    SessionIo, SftpClient, SftpShellCmd, SftpShellState,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -1706,5 +1707,92 @@ async fn test_sftp_over_jump_host_and_path_traversal_protection() {
     assert_eq!(
         fs::read(target_root.join("jump.txt")).unwrap(),
         b"via-jump-sftp"
+    );
+}
+
+#[tokio::test]
+async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
+    assert_eq!(
+        parse_sftp_command("put -r \"my local dir\" '/remote path/target'").unwrap(),
+        SftpShellCmd::Put {
+            recursive: true,
+            local: PathBuf::from("my local dir"),
+            remote: Some("/remote path/target".to_string()),
+        }
+    );
+    assert_eq!(
+        parse_sftp_command("chmod 755 script.sh").unwrap(),
+        SftpShellCmd::Chmod {
+            mode: 0o755,
+            path: "script.sh".to_string(),
+        }
+    );
+    assert!(parse_sftp_command("put \"unclosed").is_err());
+    assert!(parse_sftp_command("unknown_cmd").is_err());
+
+    let tmp = TempDir::new().unwrap();
+    let sftp_root = tmp.path().join("remote_root");
+    let local_dir = tmp.path().join("local_dir");
+    fs::create_dir_all(&sftp_root).unwrap();
+    fs::create_dir_all(&local_dir).unwrap();
+    let known = tmp.path().join("known_hosts");
+
+    let addr = spawn_mock_server_with_sftp(
+        26,
+        MockAuthMode::Password("pw".to_string()),
+        false,
+        Some(sftp_root.clone()),
+    )
+    .await;
+    let node = make_node("shell-srv", addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("");
+
+    let client = SftpClient::connect_node(
+        &cfg,
+        &node,
+        &known,
+        tmp.path(),
+        &prompter,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let mut state = SftpShellState {
+        remote_cwd: "/".to_string(),
+        remote_home: "/".to_string(),
+        local_cwd: local_dir.clone(),
+    };
+    fs::write(local_dir.join("note.txt"), b"from-sftp-shell").unwrap();
+
+    for line in [
+        "mkdir proj",
+        "cd proj",
+        "put note.txt",
+        "ls",
+        "rename note.txt moved.txt",
+        "chmod 640 moved.txt",
+        "get moved.txt fetched.txt",
+        "rm moved.txt",
+        "cd ..",
+        "rmdir proj",
+    ] {
+        let cmd = parse_sftp_command(line).unwrap();
+        assert!(execute_sftp_shell_cmd(&client, &mut state, cmd)
+            .await
+            .unwrap());
+    }
+    assert_eq!(
+        fs::read(local_dir.join("fetched.txt")).unwrap(),
+        b"from-sftp-shell"
+    );
+    assert!(!sftp_root.join("proj").exists());
+    assert!(
+        !execute_sftp_shell_cmd(&client, &mut state, SftpShellCmd::Exit)
+            .await
+            .unwrap()
     );
 }

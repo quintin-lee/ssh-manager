@@ -313,6 +313,18 @@ fn test_cli_remote_exec_args_and_help() {
         CliArgs::try_parse_from(["sshm", "web-1", "--put", "a", "b", "--get", "c", "d"]).is_err()
     );
 
+    let parsed_rec = CliArgs::try_parse_from(["sshm", "#web", "-r", "--put", "dir", "/tmp/dir"])
+        .expect("parse --put -r");
+    assert!(parsed_rec.recursive);
+    assert_eq!(parsed_rec.keyword.as_deref(), Some("#web"));
+
+    let parsed_sftp = CliArgs::try_parse_from(["sshm", "web-1", "--sftp"]).expect("parse --sftp");
+    assert!(parsed_sftp.sftp);
+    assert!(CliArgs::try_parse_from(["sshm", "web-1", "--sftp", "--put", "a", "b"]).is_err());
+
+    let out_no_kw_sftp = Command::new(sshm_bin()).args(["--sftp"]).output().unwrap();
+    assert_eq!(out_no_kw_sftp.status.code(), Some(1));
+
     let tmp = TempDir::new().unwrap();
     let cfg = tmp.path().join("config.yaml");
     fs::write(&cfg, "nodes:\n  - name: web-1\n    host: 127.0.0.1\n").unwrap();

@@ -2844,8 +2844,8 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         help_row(
             "F9 / Alt+S",
             "命令片段 (/ a d)",
-            "F10 / 复制模式 w",
-            "导出终端日志",
+            "F10 / F11 Alt+F",
+            "导出日志 / SFTP双栏",
             theme,
         ),
         help_row(

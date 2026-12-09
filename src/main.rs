@@ -11,9 +11,9 @@ use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
 use ssh_manager::ssh::{
     default_known_hosts_path, download_path_from_node, exec_nodes_parallel, format_byte_size,
-    parse_dynamic_forward, parse_local_forward, run_node_with_forwards, upload_path_to_node,
-    upload_path_to_nodes_parallel, ConnectOptions, ExecIo, ForwardConfig, SessionIo,
-    TransferProgress, TtyPrompter, TunnelSessionMode,
+    parse_dynamic_forward, parse_local_forward, run_node_with_forwards, run_sftp_shell,
+    upload_path_to_node, upload_path_to_nodes_parallel, ConnectOptions, ExecIo, ForwardConfig,
+    SessionIo, SftpClient, TransferProgress, TtyPrompter, TunnelSessionMode,
 };
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -211,11 +211,12 @@ fn run() -> Result<i32, AppError> {
         && (!local_forwards.is_empty()
             || !dynamic_forwards.is_empty()
             || args.no_shell
+            || args.sftp
             || args.put.is_some()
             || args.get.is_some())
     {
         return Err(AppError::Message(
-            "-L / -D / -N / --put / --get 需要指定目标节点关键词".to_string(),
+            "-L / -D / -N / --sftp / --put / --get 需要指定目标节点关键词".to_string(),
         ));
     }
 
@@ -340,6 +341,25 @@ fn run() -> Result<i32, AppError> {
             count if args.get.is_some() => {
                 return Err(AppError::Message(format!(
                     "--get 下载需要唯一匹配节点（当前匹配 {count} 个），请使用更精确的关键词"
+                )));
+            }
+            1 if args.sftp => {
+                let (_idx, node) = matches[0];
+                let known_hosts = default_known_hosts_path(&home);
+                let rt = tokio::runtime::Runtime::new()?;
+                let client = rt.block_on(SftpClient::connect_node(
+                    &cfg,
+                    node,
+                    &known_hosts,
+                    &home,
+                    &TtyPrompter,
+                    ConnectOptions::default(),
+                ))?;
+                return rt.block_on(run_sftp_shell(client, &node.name));
+            }
+            count if args.sftp => {
+                return Err(AppError::Message(format!(
+                    "--sftp 交互模式需要唯一匹配节点（当前匹配 {count} 个），请使用更精确的关键词"
                 )));
             }
             1 if args.command.is_empty() || args.format == OutputFormat::Text => {
