@@ -4122,7 +4122,7 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
     assert_eq!(sftp.remote_cursor, 1);
 
     // 5. Mouse navigation on Local pane: double-click first row ("alpha") then click "[.. 上级]"
-    sftp.navigate_local(tmp.path().to_path_buf(), None);
+    sftp.navigate_local(root.clone(), None);
     let area = Rect::new(0, 0, 120, 30);
     // popup centered in 120x30 (92%, 90% -> 110x27 at x=5, y=1); local pane starts at x=8, y=3
     // nav toolbar row is y=4; first list item row is y=5
@@ -4145,5 +4145,5 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
         modifiers: KeyModifiers::NONE,
     };
     handle_sftp_mouse(parent_btn_click, area, &mut sftp);
-    assert_eq!(sftp.local_dir, tmp.path());
+    assert_eq!(sftp.local_dir, root);
 }
