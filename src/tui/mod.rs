@@ -20,7 +20,9 @@ use crate::error::AppError;
 use crate::history::{
     default_history_path, load_recent_connections, record_connection, HistoryEntry,
 };
-use crate::import_export::{decode_config_base64, encode_config_base64};
+use crate::import_export::{
+    decode_config_base64, encode_config_base64, export_ssh_config_str, redact_config_passwords_str,
+};
 use crate::probe::{resolve_probe_target, ProbeManager, ProbeStatus};
 use crate::ssh::jump::ConnectedChain;
 use crate::ssh::{default_known_hosts_path, TtyPrompter};
@@ -736,7 +738,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                     &b64,
                                 );
                             }
-                            IoInputMode::ImportFilePath | IoInputMode::ExportFilePath => {
+                            IoInputMode::ImportFilePath
+                            | IoInputMode::ExportFilePath
+                            | IoInputMode::ExportSshConfigPath => {
                                 insert_str_at_cursor(
                                     &mut io_state.input,
                                     &mut io_state.input_cursor,
@@ -1211,14 +1215,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         view = AppView::Help;
                     }
                     ListCommand::OpenExport => {
-                        io_prompt = Some(IoPromptState {
-                            title: "导出配置".to_string(),
-                            prompt: "选择导出方式: 1) Base64 屏幕输出  2) 保存到文件".to_string(),
-                            input: String::new(),
-                            input_cursor: 0,
-                            output_preview: None,
-                            mode: IoInputMode::ChooseExport,
-                        });
+                        io_prompt = Some(open_export_prompt());
                         view = AppView::ExportMenu;
                     }
                     ListCommand::OpenImport => {
@@ -1675,6 +1672,116 @@ fn handle_form_key(
     }
 }
 
+/// Build the initial export menu modal state.
+pub fn open_export_prompt() -> IoPromptState {
+    IoPromptState {
+        title: "导出配置".to_string(),
+        prompt: "选择导出方式:\n  1) Base64 完整（含明文凭据）\n  2) Base64 脱敏（掩码明文密码）\n  3) 保存 YAML 文件\n  4) 导出 SSH Config 文件"
+            .to_string(),
+        input: String::new(),
+        input_cursor: 0,
+        output_preview: None,
+        mode: IoInputMode::ChooseExport,
+    }
+}
+
+/// Handle key input while an export modal (`ChooseExport`, `ExportFilePath`,
+/// `ExportSshConfigPath`, or `ShowBase64`) is active.
+pub fn handle_export_io_key(
+    key: KeyEvent,
+    io_opt: &mut Option<IoPromptState>,
+    view: &mut AppView,
+    home: &std::path::Path,
+    raw_yaml: &str,
+    cfg: &ConfigFile,
+    status_message: &mut Option<String>,
+) {
+    let Some(io_state) = io_opt.as_mut() else {
+        *view = AppView::List;
+        return;
+    };
+
+    if io_state.output_preview.is_some() {
+        *io_opt = None;
+        *view = AppView::List;
+        return;
+    }
+
+    match io_state.mode {
+        IoInputMode::ChooseExport => match key.code {
+            KeyCode::Char('1') => {
+                io_state.mode = IoInputMode::ShowBase64;
+                io_state.prompt = "Base64 导出内容（包含明文凭据，请妥善保管）:".to_string();
+                io_state.output_preview = Some(encode_config_base64(raw_yaml));
+            }
+            KeyCode::Char('2') => {
+                io_state.mode = IoInputMode::ShowBase64;
+                io_state.prompt = "Base64 脱敏导出内容（已掩码明文密码）:".to_string();
+                let redacted = redact_config_passwords_str(cfg);
+                io_state.output_preview = Some(encode_config_base64(&redacted));
+            }
+            KeyCode::Char('3') => {
+                io_state.mode = IoInputMode::ExportFilePath;
+                io_state.prompt =
+                    "请输入 YAML 导出路径 (留空默认 ./ssh-manager-config.yaml):".to_string();
+                io_state.input.clear();
+                io_state.input_cursor = 0;
+            }
+            KeyCode::Char('4') => {
+                io_state.mode = IoInputMode::ExportSshConfigPath;
+                io_state.prompt = "请输入 SSH Config 导出路径 (留空默认 ./ssh_config):".to_string();
+                io_state.input.clear();
+                io_state.input_cursor = 0;
+            }
+            KeyCode::Esc => {
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            _ => {}
+        },
+        IoInputMode::ExportFilePath | IoInputMode::ExportSshConfigPath => match key.code {
+            KeyCode::Esc => {
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            KeyCode::Enter => {
+                let is_ssh_cfg = io_state.mode == IoInputMode::ExportSshConfigPath;
+                let default_path = if is_ssh_cfg {
+                    "./ssh_config"
+                } else {
+                    "./ssh-manager-config.yaml"
+                };
+                let raw_target = if io_state.input.trim().is_empty() {
+                    default_path
+                } else {
+                    io_state.input.trim()
+                };
+                let target_path = expand_tilde(raw_target, home);
+                let content = if is_ssh_cfg {
+                    export_ssh_config_str(cfg)
+                } else {
+                    raw_yaml.to_string()
+                };
+                match fs::write(&target_path, content) {
+                    Ok(_) => {
+                        let _ = enforce_permissions_600(&target_path);
+                        *status_message = Some(format!("已导出到: {}", target_path.display()));
+                    }
+                    Err(e) => {
+                        *status_message = Some(format!("导出失败: {e}"));
+                    }
+                }
+                *io_opt = None;
+                *view = AppView::List;
+            }
+            _ => {
+                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
+            }
+        },
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_io_key(
     key: KeyEvent,
@@ -1700,53 +1807,12 @@ fn handle_io_key(
     }
 
     match io_state.mode {
-        IoInputMode::ChooseExport => match key.code {
-            KeyCode::Char('1') => {
-                io_state.mode = IoInputMode::ShowBase64;
-                io_state.prompt = "Base64 导出内容（包含明文凭据，请妥善保管）:".to_string();
-                io_state.output_preview = Some(encode_config_base64(raw_yaml));
-            }
-            KeyCode::Char('2') => {
-                io_state.mode = IoInputMode::ExportFilePath;
-                io_state.prompt =
-                    "请输入导出路径 (留空默认 ./ssh-manager-config.yaml):".to_string();
-                io_state.input.clear();
-                io_state.input_cursor = 0;
-            }
-            KeyCode::Esc => {
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            _ => {}
-        },
-        IoInputMode::ExportFilePath => match key.code {
-            KeyCode::Esc => {
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            KeyCode::Enter => {
-                let raw_target = if io_state.input.trim().is_empty() {
-                    "./ssh-manager-config.yaml"
-                } else {
-                    io_state.input.trim()
-                };
-                let target_path = expand_tilde(raw_target, home);
-                match fs::write(&target_path, raw_yaml.as_str()) {
-                    Ok(_) => {
-                        let _ = enforce_permissions_600(&target_path);
-                        *status_message = Some(format!("配置已导出到: {}", target_path.display()));
-                    }
-                    Err(e) => {
-                        *status_message = Some(format!("导出失败: {e}"));
-                    }
-                }
-                *io_opt = None;
-                *view = AppView::List;
-            }
-            _ => {
-                edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
-            }
-        },
+        IoInputMode::ChooseExport
+        | IoInputMode::ExportFilePath
+        | IoInputMode::ExportSshConfigPath
+        | IoInputMode::ShowBase64 => {
+            handle_export_io_key(key, io_opt, view, home, raw_yaml, cfg, status_message);
+        }
         IoInputMode::ChooseImport => match key.code {
             KeyCode::Char('1') => {
                 io_state.mode = IoInputMode::ImportBase64;
@@ -1840,6 +1906,5 @@ fn handle_io_key(
                 edit_string_with_cursor(&mut io_state.input, &mut io_state.input_cursor, key);
             }
         },
-        IoInputMode::ShowBase64 => {}
     }
 }

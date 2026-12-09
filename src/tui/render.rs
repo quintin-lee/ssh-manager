@@ -48,6 +48,7 @@ pub struct IoPromptState {
 pub enum IoInputMode {
     ChooseExport,
     ExportFilePath,
+    ExportSshConfigPath,
     ShowBase64,
     ChooseImport,
     ImportBase64,
@@ -2220,15 +2221,19 @@ fn render_io_modal(
         return;
     };
 
-    let mut lines = vec![
-        Line::from(Span::styled(
-            io.prompt.clone(),
-            Style::default()
-                .fg(theme.yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
+    let mut lines: Vec<Line<'_>> = io
+        .prompt
+        .lines()
+        .map(|line| {
+            Line::from(Span::styled(
+                line.to_string(),
+                Style::default()
+                    .fg(theme.yellow)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        })
+        .collect();
+    lines.push(Line::from(""));
     if let Some(out) = &io.output_preview {
         lines.push(Line::from(Span::styled(
             out.as_str(),
@@ -2236,6 +2241,18 @@ fn render_io_modal(
         )));
         lines.push(Line::from(""));
         lines.push(Line::from(keycap_spans("任意键", "返回", theme)));
+    } else if matches!(
+        io.mode,
+        IoInputMode::ChooseExport | IoInputMode::ChooseImport
+    ) {
+        let keys_hint = if io.mode == IoInputMode::ChooseExport {
+            "1-4"
+        } else {
+            "1-2"
+        };
+        let mut hints = keycap_spans(keys_hint, "选择", theme);
+        hints.extend(keycap_spans("ESC", "取消", theme));
+        lines.push(Line::from(hints));
     } else {
         let input_style = Style::default()
             .fg(theme.bold)

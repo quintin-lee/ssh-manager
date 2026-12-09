@@ -3,7 +3,7 @@
 sshm \- SSH connection manager with interactive TUI
 .SH SYNOPSIS
 .B sshm
-[\fIOPTIONS\fR] [\fIkeyword\fR]
+[\fIOPTIONS\fR] [\fIkeyword\fR] [\fB\-\-\fR \fIcommand\fR ...]
 .SH DESCRIPTION
 SSH Manager is a pure-Rust terminal-based SSH connection management tool built on \fBrussh\fR and \fBratatui\fR.
 It supports password, public-key, SSH agent, keyboard-interactive/2FA authentication, \fBProxyJump\fR multi-hop tunneling, async TCP probing, and an Xshell-style split-pane TUI with multi-tab terminal sessions.
@@ -52,7 +52,7 @@ Toggle delete mode (Enter confirms) or undo last deletion
 Preview selected node details or refresh TCP health probes
 .TP
 .B x / i
-Export/import configuration (Base64 or file)
+Export configuration (full/redacted Base64, YAML file, or OpenSSH config) or import configuration (Base64 or YAML file)
 .TP
 .B r
 Show recent connections history (supports interactive reconnect)
@@ -65,11 +65,14 @@ Show help or quit
 .TP
 .B Ctrl+C
 Clear search/group filter and return to top of list
-.SS Command-line direct connect
+.SS Command-line direct connect and remote exec
 .PP
 \fBsshm \fIkeyword\fR
 Search nodes by keyword (supports \fB#tag\fR). If exactly one match, connect directly.
 If multiple matches, list them with details.
+.PP
+\fBsshm \fIkeyword\fR \fB\-\-\fR \fIcommand\fR ...
+Execute \fIcommand\fR remotely without allocating a PTY, streaming stdout/stderr cleanly and propagating the remote exit code.
 .SH OPTIONS
 .TP
 .BR \-h , " --help"
@@ -85,7 +88,7 @@ Use specified YAML config file
 Validate config file syntax and report node count
 .TP
 .BI \-\-import\-ssh\-config " file"
-Import Host entries from \fB~/.ssh/config\fP format
+Import Host entries from \fB~/.ssh/config\fP format (supports \fBInclude\fP directives, multi-alias \fBHost\fP lines, and omitted \fBHostName\fP fallback)
 .TP
 .B \-\-export\-ssh\-config
 Export configured nodes in OpenSSH config format

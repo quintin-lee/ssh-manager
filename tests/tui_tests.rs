@@ -3,6 +3,7 @@ use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use ssh_manager::config::model::{AuthType, ConfigFile, Node, ProbeMode};
 use ssh_manager::history::HistoryEntry;
+use ssh_manager::import_export::decode_config_base64;
 use ssh_manager::probe::ProbeStatus;
 use ssh_manager::tui::filter::{
     build_visible_nodes, build_visible_nodes_in_group, collect_group_counts, cycle_group_filter,
@@ -21,8 +22,8 @@ use ssh_manager::tui::terminal::{encode_key_event, TermScreen};
 use ssh_manager::tui::theme::{load_theme, save_theme, ThemePalette, THEME_NAMES};
 use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
-    handle_list_key_event, handle_workspace_global_key, resolve_history_node, ListCommand,
-    ListUiState,
+    handle_export_io_key, handle_list_key_event, handle_workspace_global_key, open_export_prompt,
+    resolve_history_node, ListCommand, ListUiState,
 };
 use std::collections::{HashMap, HashSet};
 use tempfile::TempDir;
@@ -1145,4 +1146,136 @@ fn test_terminal_scrollback_viewing_and_indicator() {
 
     mgr.tabs[0].screen.reset_view_scroll();
     assert_eq!(mgr.tabs[0].screen.view_offset(), 0);
+}
+
+#[test]
+fn test_export_menu_modes_render_redacted_base64_and_files() {
+    let tmp = TempDir::new().unwrap();
+    let mut n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    n1.pass = "SuperSecret123".to_string();
+    let mut n2 = mk_node("db-1", "Prod", "10.0.0.2", "db", Some("web-1"));
+    n2.pass = "(env:DB_PASS)".to_string();
+    let raw_yaml = "nodes:\n  - name: web-1\n    pass: \"SuperSecret123\"\n  - name: db-1\n    pass: \"(env:DB_PASS)\"\n";
+    let cfg = ConfigFile {
+        nodes: vec![n1, n2],
+    };
+
+    // 1. Render ExportMenu choose screen + press '2' (Redacted Base64)
+    let mut io_opt = Some(open_export_prompt());
+    let mut view = AppView::ExportMenu;
+    let mut status = None;
+
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("tokyo-night").unwrap();
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let statuses = HashMap::new();
+    let ctx = RenderContext {
+        view,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: io_opt.as_ref(),
+        sessions: None,
+        status_message: None,
+        total_nodes: 2,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let modal_text = buffer_text(terminal.backend().buffer());
+    assert!(modal_text.contains("Base64 脱敏"));
+    assert!(modal_text.contains("SSH Config"));
+
+    handle_export_io_key(
+        KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        &mut io_opt,
+        &mut view,
+        tmp.path(),
+        raw_yaml,
+        &cfg,
+        &mut status,
+    );
+    let b64 = io_opt.as_ref().unwrap().output_preview.as_ref().unwrap();
+    let decoded = decode_config_base64(b64).unwrap();
+    assert!(!decoded.contains("SuperSecret123"));
+    assert!(decoded.contains("***REDACTED***"));
+    assert!(decoded.contains("(env:DB_PASS)"));
+
+    // 2. Press '4' -> export OpenSSH config file
+    let mut io_ssh = Some(open_export_prompt());
+    handle_export_io_key(
+        KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE),
+        &mut io_ssh,
+        &mut view,
+        tmp.path(),
+        raw_yaml,
+        &cfg,
+        &mut status,
+    );
+    let out_ssh_path = tmp.path().join("exported_ssh_config");
+    for ch in out_ssh_path.to_string_lossy().chars() {
+        handle_export_io_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut io_ssh,
+            &mut view,
+            tmp.path(),
+            raw_yaml,
+            &cfg,
+            &mut status,
+        );
+    }
+    handle_export_io_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut io_ssh,
+        &mut view,
+        tmp.path(),
+        raw_yaml,
+        &cfg,
+        &mut status,
+    );
+    assert!(io_ssh.is_none());
+    assert_eq!(view, AppView::List);
+    let exported_ssh = std::fs::read_to_string(&out_ssh_path).unwrap();
+    assert!(exported_ssh.contains("Host web-1"));
+    assert!(exported_ssh.contains("ProxyJump web-1"));
+
+    // 3. Press '1' -> full Base64 retains plaintext
+    let mut io_full = Some(open_export_prompt());
+    handle_export_io_key(
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        &mut io_full,
+        &mut view,
+        tmp.path(),
+        raw_yaml,
+        &cfg,
+        &mut status,
+    );
+    let full_b64 = io_full.as_ref().unwrap().output_preview.as_ref().unwrap();
+    assert!(decode_config_base64(full_b64)
+        .unwrap()
+        .contains("SuperSecret123"));
 }

@@ -8,7 +8,7 @@ use ssh_manager::config::{
 };
 use ssh_manager::error::{AppError, VERSION};
 use ssh_manager::history::{default_history_path, record_connection};
-use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_str};
+use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
 use ssh_manager::ssh::{connect_node, default_known_hosts_path, exec_node_command, TtyPrompter};
 use std::fs;
 use std::path::PathBuf;
@@ -87,8 +87,7 @@ fn run() -> Result<i32, AppError> {
         }
         let raw_cfg = fs::read_to_string(&resolved.path)?;
         let existing = parse_config_str(&raw_cfg)?;
-        let raw_ssh = fs::read_to_string(&ssh_path)?;
-        let (imported, skipped) = import_ssh_config_str(&raw_ssh, &existing);
+        let (imported, skipped) = import_ssh_config_from_path(&ssh_path, &existing, &home)?;
 
         if !imported.is_empty() {
             backup_config(&resolved.path)?;

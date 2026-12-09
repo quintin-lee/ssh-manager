@@ -1,6 +1,7 @@
 use ssh_manager::config::model::{parse_config_str, validate_config, AuthType, ConfigFile, Node};
 use ssh_manager::import_export::{
-    decode_config_base64, encode_config_base64, export_ssh_config_str, import_ssh_config_str,
+    decode_config_base64, encode_config_base64, export_ssh_config_str, import_ssh_config_from_path,
+    import_ssh_config_str, redact_config_passwords_str,
 };
 use ssh_manager::ssh::jump::{parse_jump_list, resolve_jump_chain, validate_jump_graph, JumpSpec};
 
@@ -170,4 +171,94 @@ fn test_base64_roundtrip_and_invalid_input() {
     let decoded = decode_config_base64(&format!("  {encoded}\n")).unwrap();
     assert_eq!(decoded, raw);
     assert!(decode_config_base64("not valid base64!!!").is_err());
+}
+
+#[test]
+fn test_import_ssh_config_multi_alias_omitted_hostname_and_include() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let ssh_dir = tmp.path().join(".ssh");
+    let conf_d = ssh_dir.join("conf.d");
+    std::fs::create_dir_all(&conf_d).unwrap();
+
+    std::fs::write(
+        ssh_dir.join("config"),
+        "\
+Include conf.d/*.conf
+Include missing/*.conf
+
+Host web1 web2
+    HostName 10.0.1.10
+    User deploy
+
+Host app.internal *.ignored !excluded
+    Port 2222
+",
+    )
+    .unwrap();
+
+    // Mutual Include cycle between a.conf -> b.conf -> ../config should safely terminate
+    std::fs::write(
+        conf_d.join("a.conf"),
+        "\
+Include b.conf
+Host edge
+    HostName 192.0.2.1
+",
+    )
+    .unwrap();
+    std::fs::write(
+        conf_d.join("b.conf"),
+        "\
+Include a.conf
+Include ../config
+Host db-alias
+    User postgres
+",
+    )
+    .unwrap();
+
+    let existing = ConfigFile { nodes: Vec::new() };
+    let (imported, skipped) =
+        import_ssh_config_from_path(&ssh_dir.join("config"), &existing, tmp.path()).unwrap();
+    assert_eq!(skipped, 0);
+    let summary: Vec<(&str, &str, &str, u16)> = imported
+        .iter()
+        .map(|n| (n.name.as_str(), n.host.as_str(), n.user.as_str(), n.port))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("db-alias", "db-alias", "postgres", 22),
+            ("edge", "192.0.2.1", "root", 22),
+            ("web1", "10.0.1.10", "deploy", 22),
+            ("web2", "10.0.1.10", "deploy", 22),
+            ("app.internal", "app.internal", "root", 2222),
+        ]
+    );
+}
+
+#[test]
+fn test_redact_config_passwords_preserves_env_and_masks_plaintext() {
+    let mut n1 = mk_node("plain", "10.0.0.1", None);
+    n1.pass = "My$ecret!".to_string();
+    let mut n2 = mk_node("env1", "10.0.0.2", None);
+    n2.pass = "(env:PROD_PASS)".to_string();
+    let mut n3 = mk_node("env2", "10.0.0.3", None);
+    n3.pass = "${STAGE_PASS}".to_string();
+    let n4 = mk_node("keynode", "10.0.0.4", None);
+
+    let cfg = ConfigFile {
+        nodes: vec![n1, n2, n3, n4],
+    };
+    let redacted = redact_config_passwords_str(&cfg);
+    assert!(!redacted.contains("My$ecret!"));
+    assert!(redacted.contains("***REDACTED***"));
+    assert!(redacted.contains("(env:PROD_PASS)"));
+    assert!(redacted.contains("${STAGE_PASS}"));
+
+    let parsed = parse_config_str(&redacted).unwrap();
+    assert_eq!(parsed.nodes[0].pass, "***REDACTED***");
+    assert_eq!(parsed.nodes[1].pass, "(env:PROD_PASS)");
+    assert_eq!(parsed.nodes[2].pass, "${STAGE_PASS}");
+    assert_eq!(parsed.nodes[3].pass, "");
 }

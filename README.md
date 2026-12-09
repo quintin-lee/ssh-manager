@@ -74,18 +74,19 @@ sshm
 | 添加 / 编辑 / 克隆 | `a` / `e` / `c`（表单：`↑↓/Tab` 切字段，`←→/Enter` 切选项或编辑，`Ctrl+S` 保存） |
 | 删除 / 撤销删除 | `d`（`Enter` 确认，`ESC` 退出删除模式）/ `u` |
 | 预览 / 排序 / 探活 | `p` / `s`（按组→按名→按状态）/ `F5`（`Ctrl+R` 刷新探活） |
-| 导出 / 导入配置 | `x` / `i`（Base64 或 YAML 文件） |
+| 导出 / 导入配置 | `x`（完整/脱敏 Base64、YAML 文件、SSH Config）/ `i`（Base64 或 YAML 文件） |
 | 最近连接 / 主题 | `r`（支持选中重连）/ `t`（12 套 TrueColor 主题实时预览） |
 | 帮助 / 退出 | `h` / `q` |
 | 优雅重置 | `Ctrl+C`（清过滤、退出搜索与删除模式） |
 
 宽屏终端（≥90 列）默认采用 Xshell 风格双栏布局：左侧为可折叠分组会话树，右侧未连接时展示属性、跳板链路拓扑与最近连接，连接后支持多标签页终端与分屏操作。
 
-### 命令行直连
+### 命令行直连与远程执行
 
 ```bash
-sshm prod           # 搜索"prod"，单结果直接 SSH 连接
-sshm db-server      # 多结果列出选项
+sshm prod                  # 搜索"prod"，单结果直接 SSH 连接
+sshm prod -- uname -a      # 非交互执行远程命令（保留标准输出与退出码）
+sshm db-server             # 多结果列出选项
 ```
 
 ### CLI 选项
@@ -138,7 +139,7 @@ nodes:
 ### SSH config 互转
 
 ```bash
-# 导入 ~/.ssh/config 中的 Host 条目
+# 导入 ~/.ssh/config 中的 Host 条目（支持 Include、多别名 Host 与缺省 HostName）
 sshm --import-ssh-config ~/.ssh/config
 
 # 导出节点为 ~/.ssh/config 格式
