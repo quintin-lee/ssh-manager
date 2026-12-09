@@ -61,6 +61,7 @@ pub struct NodeFormState {
     pub reveal_pass: bool,
     pub values: [String; 11],
     pub preserved_keepalive_secs: Option<u64>,
+    pub preserved_forwards: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -86,6 +87,7 @@ impl NodeFormState {
                 String::new(),
             ],
             preserved_keepalive_secs: None,
+            preserved_forwards: Vec::new(),
             error: None,
         }
     }
@@ -113,6 +115,7 @@ impl NodeFormState {
                     .unwrap_or_default(),
             ],
             preserved_keepalive_secs: node.keepalive_secs,
+            preserved_forwards: node.forwards.clone(),
             error: None,
         }
     }
@@ -287,6 +290,7 @@ impl NodeFormState {
             jump,
             probe,
             keepalive_secs: self.preserved_keepalive_secs,
+            forwards: self.preserved_forwards.clone(),
         })
     }
 }

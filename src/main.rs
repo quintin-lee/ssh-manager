@@ -11,9 +11,10 @@ use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
 use ssh_manager::ssh::{
     default_known_hosts_path, download_path_from_node, exec_nodes_parallel, format_byte_size,
-    parse_dynamic_forward, parse_local_forward, run_node_with_forwards, run_sftp_shell,
-    upload_path_to_node, upload_path_to_nodes_parallel, ConnectOptions, ExecIo, ForwardConfig,
-    SessionIo, SftpClient, TransferProgress, TtyPrompter, TunnelSessionMode,
+    parse_dynamic_forward, parse_local_forward, parse_remote_forward, parse_tunnel_rule,
+    run_node_with_forwards, run_sftp_shell, upload_path_to_node, upload_path_to_nodes_parallel,
+    ConnectOptions, ExecIo, ForwardConfig, SessionIo, SftpClient, TransferProgress, TtyPrompter,
+    TunnelRule, TunnelSessionMode,
 };
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -207,16 +208,22 @@ fn run() -> Result<i32, AppError> {
         .iter()
         .map(|s| parse_dynamic_forward(s))
         .collect::<Result<Vec<_>, _>>()?;
+    let remote_forwards = args
+        .remote_forwards
+        .iter()
+        .map(|s| parse_remote_forward(s))
+        .collect::<Result<Vec<_>, _>>()?;
     if args.keyword.is_none()
         && (!local_forwards.is_empty()
             || !dynamic_forwards.is_empty()
+            || !remote_forwards.is_empty()
             || args.no_shell
             || args.sftp
             || args.put.is_some()
             || args.get.is_some())
     {
         return Err(AppError::Message(
-            "-L / -D / -N / --sftp / --put / --get 需要指定目标节点关键词".to_string(),
+            "-L / -D / -R / -N / --sftp / --put / --get 需要指定目标节点关键词".to_string(),
         ));
     }
 
@@ -383,10 +390,18 @@ fn run() -> Result<i32, AppError> {
                         io: ExecIo::Stdio,
                     }
                 };
-                let forwards = ForwardConfig {
+                let mut forwards = ForwardConfig {
                     locals: local_forwards,
                     dynamics: dynamic_forwards,
+                    remotes: remote_forwards,
                 };
+                for raw_rule in &node.forwards {
+                    match parse_tunnel_rule(raw_rule)? {
+                        TunnelRule::Local(s) => forwards.locals.push(s),
+                        TunnelRule::Dynamic(s) => forwards.dynamics.push(s),
+                        TunnelRule::Remote(s) => forwards.remotes.push(s),
+                    }
+                }
                 return rt.block_on(run_node_with_forwards(
                     &cfg,
                     node,

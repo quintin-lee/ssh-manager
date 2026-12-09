@@ -172,6 +172,8 @@ pub struct Node {
     pub probe: Option<ProbeMode>,
     #[serde(default, alias = "keepalive")]
     pub keepalive_secs: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub forwards: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +232,9 @@ pub fn validate_config(cfg: &ConfigFile) -> Result<(), AppError> {
                 "节点 '{}' 的端口无效: 0 (范围 1-65535)",
                 node.name
             )));
+        }
+        for rule in &node.forwards {
+            crate::ssh::parse_tunnel_rule(rule)?;
         }
     }
     crate::ssh::jump::validate_jump_graph(cfg)?;

@@ -94,6 +94,12 @@ fn render_node_block_with_layout(node: &Node, eol: &str, base_indent: usize) -> 
     if let Some(secs) = node.keepalive_secs {
         lines.push(format!("{field}keepalive: {secs}"));
     }
+    if !node.forwards.is_empty() {
+        lines.push(format!("{field}forwards:"));
+        for rule in &node.forwards {
+            lines.push(format!("{field}  - {}", format_yaml_scalar(rule)));
+        }
+    }
     lines.join(eol)
 }
 

@@ -27,7 +27,7 @@ use crate::import_export::{
 };
 use crate::probe::{resolve_probe_target, ProbeManager, ProbeStatus};
 use crate::ssh::jump::ConnectedChain;
-use crate::ssh::{default_known_hosts_path, InteractionPrompt};
+use crate::ssh::{default_known_hosts_path, parse_tunnel_rule, InteractionPrompt};
 use crate::tui::filter::{build_visible_nodes_in_group, cycle_group_filter, SortMode};
 use crate::tui::form::{FormField, NodeFormState};
 use crate::tui::input::{edit_string_with_cursor, insert_str_at_cursor, TextInput};
@@ -35,12 +35,12 @@ use crate::tui::render::{
     compute_sidebar_width, compute_terminal_pane_sizes, compute_workspace_layout, render_app,
     AppView, AuthPromptKind, AuthPromptModalState, CommandPaletteState, CommandSnippet,
     IoInputMode, IoPromptState, PaletteAction, RenderContext, SnippetAddDraft, SnippetsState,
-    ToastLevel, WorkspaceLayout, SIDEBAR_WIDTH_DEFAULT_PCT, SIDEBAR_WIDTH_MAX_PCT,
-    SIDEBAR_WIDTH_MIN_PCT,
+    ToastLevel, TunnelModalState, TunnelRow, WorkspaceLayout, SIDEBAR_WIDTH_DEFAULT_PCT,
+    SIDEBAR_WIDTH_MAX_PCT, SIDEBAR_WIDTH_MIN_PCT,
 };
 use crate::tui::session::{
-    spawn_tab_channel_task, SessionCmd, SessionManager, SftpReqTx, SplitMode, SplitPane, TabStatus,
-    WorkspaceFocus,
+    spawn_tab_channel_task, ActiveTunnelInfo, SessionCmd, SessionManager, SftpReqTx, SplitMode,
+    SplitPane, TabStatus, TunnelReq, TunnelReqTx, WorkspaceFocus,
 };
 use crate::tui::sftp::{
     handle_sftp_key, spawn_sftp_worker_connect, spawn_sftp_worker_from_tab, SftpModalState,
@@ -820,6 +820,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let mut snippets: Option<SnippetsState> = None;
     let mut palette: Option<CommandPaletteState> = None;
     let mut sftp_state: Option<SftpModalState> = None;
+    let mut tunnel_state: Option<TunnelModalState> = None;
     let mut active_auth: Option<ActiveAuthPrompt> = None;
     let mut history = load_recent_connections(&history_path, 10);
     let mut history_cursor: usize = 0;
@@ -992,6 +993,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 palette: palette.as_ref(),
                 sftp: sftp_state.as_ref(),
                 latencies: Some(&latencies),
+                tunnels: tunnel_state.as_ref(),
             };
             render_app(f, &ctx);
         })?;
@@ -1244,6 +1246,13 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                 }
+                AppView::Tunnels => {
+                    if let Some(ts) = tunnel_state.as_mut() {
+                        if let Some(input) = ts.adding.as_mut() {
+                            input.insert_str(cleaned);
+                        }
+                    }
+                }
                 AppView::List => match session_mgr.focus {
                     WorkspaceFocus::ComposeBar => {
                         session_mgr.compose_input.insert_str(cleaned);
@@ -1490,6 +1499,27 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 }
                 continue;
             }
+            AppView::Tunnels => {
+                if let Some(state) = tunnel_state.as_mut() {
+                    handle_tunnels_key(
+                        key,
+                        state,
+                        &mut view,
+                        &rt,
+                        &resolved,
+                        &mut raw_yaml,
+                        &mut cfg,
+                        &mut session_mgr,
+                        &mut status_message,
+                    );
+                    if view != AppView::Tunnels {
+                        tunnel_state = None;
+                    }
+                } else {
+                    view = AppView::List;
+                }
+                continue;
+            }
             AppView::CommandPalette => {
                 let action = if let Some(state) = palette.as_mut() {
                     handle_command_palette_key(key, state, &mut view)
@@ -1521,6 +1551,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     PaletteAction::OpenSnippets => {
                         snippets = Some(load_snippets_for_config(&resolved.path));
                         view = AppView::Snippets;
+                        None
+                    }
+                    PaletteAction::OpenTunnels => {
+                        open_tunnels_modal(
+                            &rt,
+                            &cfg,
+                            &session_mgr,
+                            &mut tunnel_state,
+                            &mut view,
+                            &mut status_message,
+                        );
                         None
                     }
                     PaletteAction::OpenSftp => {
@@ -1716,6 +1757,19 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 {
                     snippets = Some(load_snippets_for_config(&resolved.path));
                     view = AppView::Snippets;
+                    continue;
+                }
+                if key.modifiers.contains(KeyModifiers::ALT)
+                    && matches!(key.code, KeyCode::Char('t' | 'T'))
+                {
+                    open_tunnels_modal(
+                        &rt,
+                        &cfg,
+                        &session_mgr,
+                        &mut tunnel_state,
+                        &mut view,
+                        &mut status_message,
+                    );
                     continue;
                 }
                 if handle_workspace_global_key(
@@ -2696,24 +2750,398 @@ fn attach_tab_from_established(
 
     match channel_res {
         Ok(channel) => {
-            let (cmd_tx, sftp_tx) = spawn_tab_channel_task(
+            let (cmd_tx, sftp_tx, tunnel_tx) = spawn_tab_channel_task(
                 rt.handle(),
                 tab_id,
                 chain,
                 channel,
                 session_mgr.event_sender(),
             );
-            if session_mgr.attach_established_tab(tab_id, cmd_tx, Some(sftp_tx), (cols, rows)) {
-                *status_message = Some(format!(
-                    "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
-                    node.name
-                ));
+            if session_mgr.attach_established_tab(
+                tab_id,
+                cmd_tx,
+                Some(sftp_tx),
+                Some(tunnel_tx.clone()),
+                (cols, rows),
+            ) {
+                let mut started_cnt = 0usize;
+                let mut first_warn: Option<String> = None;
+                for raw_rule in &node.forwards {
+                    match parse_tunnel_rule(raw_rule) {
+                        Ok(rule) => {
+                            let (rtx, rrx) = tokio::sync::oneshot::channel();
+                            if tunnel_tx
+                                .send(TunnelReq::Start { rule, reply: rtx })
+                                .is_ok()
+                            {
+                                match rt.block_on(rrx) {
+                                    Ok(Ok(_)) => started_cnt += 1,
+                                    Ok(Err(e)) => {
+                                        if first_warn.is_none() {
+                                            first_warn = Some(e.to_string());
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if first_warn.is_none() {
+                                first_warn = Some(e.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(warn) = first_warn {
+                    *status_message = Some(format!(
+                        "标签页已打开 (已启动 {started_cnt} 条隧道，部分失败: {warn})"
+                    ));
+                } else if started_cnt > 0 {
+                    *status_message = Some(format!(
+                        "已打开标签页: {} (自动启动 {started_cnt} 条隧道 · Alt+T 管理)",
+                        node.name
+                    ));
+                } else {
+                    *status_message = Some(format!(
+                        "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
+                        node.name
+                    ));
+                }
             }
         }
         Err(err) => {
             session_mgr.mark_tab_error(tab_id, err.to_string());
             *status_message = Some(format!("打开会话通道失败: {err}"));
         }
+    }
+}
+
+fn query_tab_tunnels(rt: &tokio::runtime::Runtime, tx: &TunnelReqTx) -> Vec<ActiveTunnelInfo> {
+    let (rtx, rrx) = tokio::sync::oneshot::channel();
+    if tx.send(TunnelReq::List { reply: rtx }).is_ok() {
+        if let Ok(list) = rt.block_on(rrx) {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+pub fn open_tunnels_modal(
+    rt: &tokio::runtime::Runtime,
+    cfg: &ConfigFile,
+    session_mgr: &SessionManager,
+    tunnel_state: &mut Option<TunnelModalState>,
+    view: &mut AppView,
+    status_message: &mut Option<String>,
+) {
+    let Some(tab) = session_mgr.focused_tab() else {
+        *status_message = Some("请先打开至少一个活跃 SSH 会话再管理隧道 (Alt+T)".to_string());
+        return;
+    };
+    if tab.status != TabStatus::Active {
+        *status_message = Some("当前会话尚未就绪或已断开，无法管理隧道".to_string());
+        return;
+    }
+    let Some(tx) = tab.tunnel_req_tx.as_ref() else {
+        *status_message = Some("当前标签页不支持隧道管理".to_string());
+        return;
+    };
+    let active = query_tab_tunnels(rt, tx);
+    let node_ref = cfg
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(_, n)| {
+            n.name == tab.node.name && n.host == tab.node.host && n.port == tab.node.port
+        })
+        .map(|(i, n)| (i + 1, n));
+    let (orig_id, node_obj) = match node_ref {
+        Some((id, n)) => (Some(id), n),
+        None => (None, &tab.node),
+    };
+    *tunnel_state = Some(TunnelModalState::from_session(
+        tab.id,
+        node_obj,
+        orig_id,
+        &active,
+        &[],
+    ));
+    *view = AppView::Tunnels;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn handle_tunnels_key(
+    key: KeyEvent,
+    state: &mut TunnelModalState,
+    view: &mut AppView,
+    rt: &tokio::runtime::Runtime,
+    resolved: &ResolvedConfig,
+    raw_yaml: &mut String,
+    cfg: &mut ConfigFile,
+    session_mgr: &mut SessionManager,
+    status_message: &mut Option<String>,
+) {
+    let tab_opt = session_mgr.tabs.iter().find(|t| t.id == state.tab_id);
+    let tx_opt = tab_opt.and_then(|t| t.tunnel_req_tx.clone());
+    let tab_node = tab_opt.map(|t| t.node.clone());
+
+    if let Some(mut input) = state.adding.take() {
+        match key.code {
+            KeyCode::Esc => {
+                state.error = None;
+            }
+            KeyCode::Enter => {
+                let raw = input.as_str().trim().to_string();
+                match parse_tunnel_rule(&raw) {
+                    Ok(rule) => {
+                        state.error = None;
+                        if let Some(tx) = tx_opt.as_ref() {
+                            let (rtx, rrx) = tokio::sync::oneshot::channel();
+                            if tx
+                                .send(TunnelReq::Start {
+                                    rule: rule.clone(),
+                                    reply: rtx,
+                                })
+                                .is_ok()
+                            {
+                                match rt.block_on(rrx) {
+                                    Ok(Ok(info)) => {
+                                        *status_message = Some(format!(
+                                            "已启动隧道: {} → {}",
+                                            info.listen_display, info.target_display
+                                        ));
+                                    }
+                                    Ok(Err(e)) => {
+                                        state.error = Some(e.to_string());
+                                        state.adding = Some(input);
+                                        return;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            let active = query_tab_tunnels(rt, tx);
+                            let node_obj = state
+                                .original_node_id
+                                .and_then(|id| cfg.nodes.get(id.saturating_sub(1)))
+                                .or(tab_node.as_ref());
+                            if let Some(n) = node_obj {
+                                let prior = state.rows.clone();
+                                *state = TunnelModalState::from_session(
+                                    state.tab_id,
+                                    n,
+                                    state.original_node_id,
+                                    &active,
+                                    &prior,
+                                );
+                            }
+                        } else {
+                            let (_, listen_display, target_display) = rule.describe();
+                            state.rows.push(TunnelRow {
+                                raw_rule: rule.to_config_string(),
+                                rule,
+                                active_id: None,
+                                listen_display,
+                                target_display,
+                                in_config: false,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        state.error = Some(e.to_string());
+                        state.adding = Some(input);
+                    }
+                }
+            }
+            _ => {
+                input.handle_edit_key(key);
+                state.adding = Some(input);
+            }
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+            *view = AppView::List;
+        }
+        KeyCode::Up | KeyCode::Char('k' | 'K') => {
+            if state.cursor > 0 {
+                state.cursor -= 1;
+            }
+        }
+        KeyCode::Down | KeyCode::Char('j' | 'J') => {
+            if state.cursor + 1 < state.rows.len() {
+                state.cursor += 1;
+            }
+        }
+        KeyCode::Char('a' | 'A') => {
+            state.adding = Some(TextInput::default());
+            state.error = None;
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            state.error = None;
+            let Some(row) = state.rows.get(state.cursor).cloned() else {
+                return;
+            };
+            let Some(tx) = tx_opt.as_ref() else {
+                state.error = Some("当前会话已断开".to_string());
+                return;
+            };
+            if let Some(active_id) = row.active_id {
+                let (rtx, rrx) = tokio::sync::oneshot::channel();
+                if tx
+                    .send(TunnelReq::Stop {
+                        id: active_id,
+                        reply: rtx,
+                    })
+                    .is_ok()
+                {
+                    let _ = rt.block_on(rrx);
+                }
+                *status_message = Some(format!("已停止隧道: {}", row.listen_display));
+            } else {
+                let (rtx, rrx) = tokio::sync::oneshot::channel();
+                if tx
+                    .send(TunnelReq::Start {
+                        rule: row.rule.clone(),
+                        reply: rtx,
+                    })
+                    .is_ok()
+                {
+                    match rt.block_on(rrx) {
+                        Ok(Ok(info)) => {
+                            *status_message = Some(format!(
+                                "已启动隧道: {} → {}",
+                                info.listen_display, info.target_display
+                            ));
+                        }
+                        Ok(Err(e)) => {
+                            state.error = Some(e.to_string());
+                            return;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            let active = query_tab_tunnels(rt, tx);
+            let node_obj = state
+                .original_node_id
+                .and_then(|id| cfg.nodes.get(id.saturating_sub(1)))
+                .or(tab_node.as_ref());
+            if let Some(n) = node_obj {
+                let old_cursor = state.cursor;
+                let mut rebuilt = TunnelModalState::from_session(
+                    state.tab_id,
+                    n,
+                    state.original_node_id,
+                    &active,
+                    &state.rows,
+                );
+                rebuilt.cursor = old_cursor.min(rebuilt.rows.len().saturating_sub(1));
+                *state = rebuilt;
+            }
+        }
+        KeyCode::Char('s' | 'S') => {
+            state.error = None;
+            if resolved.read_only {
+                state.error = Some("只读配置无法持久化隧道".to_string());
+                return;
+            }
+            let Some(node_id) = state.original_node_id else {
+                state.error = Some("当前节点未绑定到可写配置".to_string());
+                return;
+            };
+            let Some(row) = state.rows.get_mut(state.cursor) else {
+                return;
+            };
+            let Some(mut updated_node) = cfg.nodes.get(node_id.saturating_sub(1)).cloned() else {
+                return;
+            };
+            if row.in_config {
+                updated_node
+                    .forwards
+                    .retain(|raw| parse_tunnel_rule(raw).ok().as_ref() != Some(&row.rule));
+            } else {
+                updated_node.forwards.push(row.rule.to_config_string());
+            }
+            match replace_node_preserving_comments(raw_yaml, node_id, &updated_node) {
+                Ok(next_yaml) => {
+                    if let Err(e) = backup_config(&resolved.path)
+                        .and_then(|_| fs::write(&resolved.path, &next_yaml).map_err(Into::into))
+                    {
+                        state.error = Some(format!("写入配置失败: {e}"));
+                        return;
+                    }
+                    let _ = enforce_permissions_600(&resolved.path);
+                    *raw_yaml = next_yaml;
+                    if let Ok(parsed) = parse_config_str(raw_yaml) {
+                        *cfg = parsed;
+                    }
+                    row.in_config = !row.in_config;
+                    if let Some(tab) = session_mgr.tabs.iter_mut().find(|t| t.id == state.tab_id) {
+                        tab.node.forwards = updated_node.forwards;
+                    }
+                    *status_message = Some(if row.in_config {
+                        format!("已保存隧道到配置: {}", row.listen_display)
+                    } else {
+                        format!("已从配置移除隧道: {}", row.listen_display)
+                    });
+                }
+                Err(e) => {
+                    state.error = Some(format!("更新配置失败: {e}"));
+                }
+            }
+        }
+        KeyCode::Char('d' | 'D') => {
+            state.error = None;
+            if state.rows.is_empty() {
+                return;
+            }
+            let row = state.rows.remove(state.cursor);
+            if let (Some(active_id), Some(tx)) = (row.active_id, tx_opt.as_ref()) {
+                let (rtx, rrx) = tokio::sync::oneshot::channel();
+                if tx
+                    .send(TunnelReq::Stop {
+                        id: active_id,
+                        reply: rtx,
+                    })
+                    .is_ok()
+                {
+                    let _ = rt.block_on(rrx);
+                }
+            }
+            if row.in_config && !resolved.read_only {
+                if let Some(node_id) = state.original_node_id {
+                    if let Some(mut updated_node) =
+                        cfg.nodes.get(node_id.saturating_sub(1)).cloned()
+                    {
+                        updated_node
+                            .forwards
+                            .retain(|raw| parse_tunnel_rule(raw).ok().as_ref() != Some(&row.rule));
+                        if let Ok(next_yaml) =
+                            replace_node_preserving_comments(raw_yaml, node_id, &updated_node)
+                        {
+                            if backup_config(&resolved.path).is_ok()
+                                && fs::write(&resolved.path, &next_yaml).is_ok()
+                            {
+                                let _ = enforce_permissions_600(&resolved.path);
+                                *raw_yaml = next_yaml;
+                                if let Ok(parsed) = parse_config_str(raw_yaml) {
+                                    *cfg = parsed;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !state.rows.is_empty() {
+                state.cursor = state.cursor.min(state.rows.len() - 1);
+            } else {
+                state.cursor = 0;
+            }
+            *status_message = Some(format!("已删除隧道: {}", row.listen_display));
+        }
+        _ => {}
     }
 }
 

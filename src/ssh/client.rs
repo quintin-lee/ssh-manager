@@ -1,9 +1,12 @@
 use crate::error::AppError;
+use crate::ssh::forward::{lookup_remote_forward, RemoteForwardRegistry};
 use async_trait::async_trait;
-use russh::client;
+use russh::client::{self, Msg};
+use russh::Channel;
 use russh_keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path};
 use ssh_key::{HashAlg, PublicKey};
 use std::path::{Path, PathBuf};
+use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 
 const SYSTEM_KNOWN_HOSTS_PATH: &str = "/etc/ssh/ssh_known_hosts";
@@ -21,6 +24,7 @@ pub struct SshClientHandler {
     pub port: u16,
     pub known_hosts_path: PathBuf,
     pub confirm_tx: Option<mpsc::Sender<HostKeyConfirmRequest>>,
+    pub remote_forwards: RemoteForwardRegistry,
 }
 
 impl SshClientHandler {
@@ -103,5 +107,30 @@ impl client::Handler for SshClientHandler {
             )));
         }
         Ok(true)
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let Ok(port) = u16::try_from(connected_port) else {
+            return Ok(());
+        };
+        if let Some((target_host, target_port)) =
+            lookup_remote_forward(&self.remote_forwards, connected_address, port)
+        {
+            tokio::spawn(async move {
+                if let Ok(mut tcp) = TcpStream::connect((target_host.as_str(), target_port)).await {
+                    let mut ssh_stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut ssh_stream).await;
+                }
+            });
+        }
+        Ok(())
     }
 }

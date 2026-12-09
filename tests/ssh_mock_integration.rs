@@ -11,10 +11,11 @@ use ssh_manager::error::AppError;
 use ssh_manager::ssh::{
     connect_node_with_options, download_file_from_node, download_path_from_node,
     establish_connection, exec_node_command_with_options, exec_nodes_parallel,
-    execute_sftp_shell_cmd, parse_dynamic_forward, parse_local_forward, parse_sftp_command,
-    sanitize_relative_component, shell_single_quote, start_forwards, upload_file_to_node,
-    upload_path_to_node, upload_path_to_nodes_parallel, ConnectOptions, ExecIo, InteractionPrompt,
-    SessionIo, SftpClient, SftpShellCmd, SftpShellState,
+    execute_sftp_shell_cmd, parse_dynamic_forward, parse_local_forward, parse_remote_forward,
+    parse_sftp_command, sanitize_relative_component, shell_single_quote, start_forwards,
+    start_remote_forward, stop_remote_forward, upload_file_to_node, upload_path_to_node,
+    upload_path_to_nodes_parallel, ConnectOptions, ExecIo, InteractionPrompt, SessionIo,
+    SftpClient, SftpShellCmd, SftpShellState,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -79,6 +80,7 @@ struct MockServerHandler {
     session_channels: Arc<Mutex<std::collections::HashSet<ChannelId>>>,
     uploaded_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     exec_uploads: PendingUploads,
+    reverse_listeners: Arc<Mutex<HashMap<(String, u16), tokio::task::AbortHandle>>>,
 }
 
 impl server::Server for MockSshServer {
@@ -98,6 +100,7 @@ impl server::Server for MockSshServer {
             session_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             uploaded_files: Arc::clone(&self.uploaded_files),
             exec_uploads: Arc::new(Mutex::new(HashMap::new())),
+            reverse_listeners: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -356,6 +359,74 @@ impl server::Handler for MockServerHandler {
             let mut stream = channel.into_stream();
             let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
         });
+        Ok(true)
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let bind_ip = if address.trim().is_empty() || address == "localhost" {
+            "127.0.0.1"
+        } else {
+            address
+        };
+        let Ok(listener) = TcpListener::bind((bind_ip, *port as u16)).await else {
+            return Ok(false);
+        };
+        let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+        if *port == 0 {
+            *port = u32::from(bound_port);
+        }
+        let srv_handle = session.handle();
+        let conn_addr = address.to_string();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, peer)) = listener.accept().await else {
+                    break;
+                };
+                let sh = srv_handle.clone();
+                let addr_c = conn_addr.clone();
+                tokio::spawn(async move {
+                    if let Ok(ch) = sh
+                        .channel_open_forwarded_tcpip(
+                            addr_c,
+                            u32::from(bound_port),
+                            peer.ip().to_string(),
+                            u32::from(peer.port()),
+                        )
+                        .await
+                    {
+                        let mut stream = ch.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+                    }
+                });
+            }
+        });
+        self.reverse_listeners
+            .lock()
+            .unwrap()
+            .insert((address.to_string(), bound_port), task.abort_handle());
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let p = port as u16;
+        if let Some(abort) = self
+            .reverse_listeners
+            .lock()
+            .unwrap()
+            .remove(&(address.to_string(), p))
+        {
+            abort.abort();
+        }
         Ok(true)
     }
 }
@@ -734,6 +805,7 @@ fn make_node(name: &str, addr: SocketAddr, auth_type: AuthType, pass: &str) -> N
         jump: None,
         probe: None,
         keepalive_secs: None,
+        forwards: Vec::new(),
     }
 }
 
@@ -1796,4 +1868,65 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn test_reverse_port_forwarding_via_mock_ssh() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let ssh_addr = spawn_mock_server(27, MockAuthMode::Password("pw".to_string()), true).await;
+    let node = make_node("rev-srv", ssh_addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+
+    // Local TCP echo service that remote connections should reach via -R
+    let local_echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_port = local_echo.local_addr().unwrap().port();
+    let echo_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = local_echo.accept().await {
+            let mut buf = [0u8; 64];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let mut out = b"REV:".to_vec();
+            out.extend_from_slice(&buf[..n]);
+            let _ = sock.write_all(&out).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let mut chain = establish_connection(
+        &cfg,
+        &node,
+        &known,
+        tmp.path(),
+        &ScriptedPrompter::new(""),
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let spec = parse_remote_forward(&format!("127.0.0.1:0:127.0.0.1:{local_port}")).unwrap();
+    let rg = start_remote_forward(&mut chain.target_handle, &chain.remote_forwards, &spec)
+        .await
+        .unwrap();
+    assert!(rg.bound_port > 0);
+
+    // Connect to the mock server's listening port -> bridged back to local_echo
+    let mut remote_client = tokio::net::TcpStream::connect(("127.0.0.1", rg.bound_port))
+        .await
+        .unwrap();
+    remote_client.write_all(b"hello-rev").await.unwrap();
+    let mut resp = Vec::new();
+    remote_client.read_to_end(&mut resp).await.unwrap();
+    assert_eq!(resp, b"REV:hello-rev");
+
+    stop_remote_forward(
+        &chain.target_handle,
+        &chain.remote_forwards,
+        &rg.bind_addr,
+        rg.bound_port,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    echo_task.abort();
 }

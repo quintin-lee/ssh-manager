@@ -49,6 +49,9 @@ pub struct CliArgs {
     #[arg(short = 'D', value_name = "[BIND:]PORT")]
     pub dynamic_forwards: Vec<String>,
 
+    #[arg(short = 'R', value_name = "[BIND:]RPORT:LHOST:LPORT")]
+    pub remote_forwards: Vec<String>,
+
     #[arg(short = 'N')]
     pub no_shell: bool,
 
@@ -98,6 +101,7 @@ Options:
   --parallel <n>        Max concurrent SSH exec tasks (default: 8)
   -L [bind:]lp:host:hp  Forward local port over SSH tunnel
   -D [bind:]port        Start local SOCKS5 dynamic proxy over SSH
+  -R [bind:]rp:lhost:lp Forward remote port back to local host over SSH tunnel
   -N                    Do not start remote shell/command (for tunnels)
   --put <local> <rem>   Upload file/dir via SFTP (supports #tag/@group parallel & -r)
   --get <rem> <local>   Download file/dir via SFTP (add -r for recursive dir)

@@ -1,4 +1,4 @@
-use crate::config::model::ConfigFile;
+use crate::config::model::{ConfigFile, Node};
 use crate::config::secret::is_secret_reference;
 use crate::error::VERSION;
 use crate::history::HistoryEntry;
@@ -69,6 +69,7 @@ pub enum AppView {
     Snippets,
     CommandPalette,
     Sftp,
+    Tunnels,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub enum PaletteAction {
     ConnectNewTabSelected,
     OpenSftp,
     OpenSnippets,
+    OpenTunnels,
     ToggleSplitMode,
     SwapSplitPanes,
     ToggleSidebar,
@@ -151,6 +153,12 @@ impl CommandPaletteState {
                     shortcut: "F9 / Alt+S",
                     keywords: "snippets commands template pianduan",
                     action: PaletteAction::OpenSnippets,
+                },
+                PaletteItem {
+                    label: "端口转发隧道管理 (L/D/R)",
+                    shortcut: "Alt+T",
+                    keywords: "tunnel forward port proxy socks suidao duankouzhuanfa",
+                    action: PaletteAction::OpenTunnels,
                 },
                 PaletteItem {
                     label: "切换分屏模式 (单屏/左右/上下)",
@@ -398,6 +406,98 @@ pub enum IoInputMode {
     ImportSshConfigPath,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelRow {
+    pub raw_rule: String,
+    pub rule: crate::ssh::TunnelRule,
+    pub active_id: Option<usize>,
+    pub listen_display: String,
+    pub target_display: String,
+    pub in_config: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TunnelModalState {
+    pub tab_id: usize,
+    pub node_name: String,
+    pub original_node_id: Option<usize>,
+    pub rows: Vec<TunnelRow>,
+    pub cursor: usize,
+    pub adding: Option<TextInput>,
+    pub error: Option<String>,
+}
+
+impl TunnelModalState {
+    pub fn from_session(
+        tab_id: usize,
+        node: &Node,
+        original_node_id: Option<usize>,
+        active: &[crate::tui::session::ActiveTunnelInfo],
+        prior_rows: &[TunnelRow],
+    ) -> Self {
+        let mut rows = Vec::new();
+        let mut seen_rules: Vec<crate::ssh::TunnelRule> = Vec::new();
+
+        for a in active {
+            let in_config = node
+                .forwards
+                .iter()
+                .filter_map(|raw| crate::ssh::parse_tunnel_rule(raw).ok())
+                .any(|r| r == a.rule);
+            rows.push(TunnelRow {
+                raw_rule: a.rule.to_config_string(),
+                rule: a.rule.clone(),
+                active_id: Some(a.id),
+                listen_display: a.listen_display.clone(),
+                target_display: a.target_display.clone(),
+                in_config,
+            });
+            seen_rules.push(a.rule.clone());
+        }
+
+        for raw in &node.forwards {
+            if let Ok(rule) = crate::ssh::parse_tunnel_rule(raw) {
+                if !seen_rules.iter().any(|r| r == &rule) {
+                    let (_, listen_display, target_display) = rule.describe();
+                    rows.push(TunnelRow {
+                        raw_rule: raw.to_string(),
+                        rule: rule.clone(),
+                        active_id: None,
+                        listen_display,
+                        target_display,
+                        in_config: true,
+                    });
+                    seen_rules.push(rule);
+                }
+            }
+        }
+
+        for old in prior_rows {
+            if !seen_rules.iter().any(|r| r == &old.rule) {
+                rows.push(TunnelRow {
+                    raw_rule: old.raw_rule.clone(),
+                    rule: old.rule.clone(),
+                    active_id: None,
+                    listen_display: old.listen_display.clone(),
+                    target_display: old.target_display.clone(),
+                    in_config: false,
+                });
+                seen_rules.push(old.rule.clone());
+            }
+        }
+
+        Self {
+            tab_id,
+            node_name: node.name.clone(),
+            original_node_id,
+            rows,
+            cursor: 0,
+            adding: None,
+            error: None,
+        }
+    }
+}
+
 pub struct RenderContext<'a> {
     pub view: AppView,
     pub visible: &'a [VisibleNode],
@@ -433,6 +533,7 @@ pub struct RenderContext<'a> {
     pub palette: Option<&'a CommandPaletteState>,
     pub sftp: Option<&'a crate::tui::sftp::SftpModalState>,
     pub latencies: Option<&'a HashMap<usize, u32>>,
+    pub tunnels: Option<&'a TunnelModalState>,
 }
 
 pub fn truncate_display_width(s: &str, max_width: usize) -> String {
@@ -852,7 +953,149 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
                 crate::tui::sftp::render_sftp_modal(frame, area, sftp, &theme);
             }
         }
+        AppView::Tunnels => render_tunnels_modal(frame, area, ctx, &theme),
     }
+}
+
+fn render_tunnels_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let popup = centered_rect_bounded(74, 72, 58, 92, 14, 24, area);
+    frame.render_widget(Clear, popup);
+
+    let Some(state) = ctx.tunnels else {
+        return;
+    };
+
+    let title = format!("端口转发隧道管理 — {}", state.node_name);
+    let block = modal_block(&title, theme);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let bottom_h = if state.adding.is_some() || state.error.is_some() {
+        4
+    } else {
+        2
+    };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(bottom_h)])
+        .split(inner);
+
+    let items: Vec<ListItem<'_>> = if state.rows.is_empty() {
+        vec![ListItem::new(Line::from(Span::styled(
+            "  当前会话暂无隧道，按 a 新增规则 (例如 L:8080:127.0.0.1:80 / D:1080 / R:9000:127.0.0.1:3000)",
+            Style::default().fg(theme.muted).bg(theme.surface),
+        )))]
+    } else {
+        state
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let selected = i == state.cursor;
+                let row_bg = if selected {
+                    theme.sel_bg
+                } else {
+                    theme.surface
+                };
+                let (kind_lbl, _, _) = row.rule.describe();
+                let (dot, dot_fg, status_lbl) = if row.active_id.is_some() {
+                    ("●", theme.green, "运行中")
+                } else {
+                    ("○", theme.muted, "已停止")
+                };
+                let origin_tag = if row.in_config {
+                    "[配置]"
+                } else {
+                    "[临时]"
+                };
+                let spans = vec![
+                    Span::styled(
+                        if selected { "▎ " } else { "  " },
+                        Style::default().fg(theme.accent).bg(row_bg),
+                    ),
+                    Span::styled(
+                        format!("{dot} {status_lbl} "),
+                        Style::default().fg(dot_fg).bg(row_bg),
+                    ),
+                    Span::styled(
+                        format!("{origin_tag} "),
+                        Style::default()
+                            .fg(if row.in_config {
+                                theme.cyan
+                            } else {
+                                theme.muted
+                            })
+                            .bg(row_bg),
+                    ),
+                    Span::styled(
+                        format!("[{kind_lbl}] "),
+                        Style::default()
+                            .fg(theme.yellow)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{} → {}", row.listen_display, row.target_display),
+                        Style::default()
+                            .fg(if selected { theme.bold } else { theme.white })
+                            .bg(row_bg),
+                    ),
+                ];
+                ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
+            })
+            .collect()
+    };
+
+    frame.render_widget(
+        List::new(items).style(Style::default().bg(theme.surface)),
+        chunks[0],
+    );
+
+    let mut bottom_lines = Vec::new();
+    if let Some(input) = &state.adding {
+        let mut add_spans = vec![Span::styled(
+            " 新增规则 (L/D/R): ",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )];
+        add_spans.extend(text_with_cursor_spans(
+            input.as_str(),
+            input.clamped_cursor(),
+            Style::default().fg(theme.bold),
+            theme.accent,
+            theme.bg,
+        ));
+        bottom_lines.push(Line::from(add_spans));
+    }
+    if let Some(err) = &state.error {
+        bottom_lines.push(Line::from(Span::styled(
+            format!(" ⚠ {err}"),
+            Style::default().fg(theme.red).add_modifier(Modifier::BOLD),
+        )));
+    }
+    let mut hint_spans = Vec::new();
+    if state.adding.is_some() {
+        hint_spans.extend(keycap_spans("Enter", "创建并启动", theme));
+        hint_spans.extend(keycap_spans("ESC", "取消输入", theme));
+    } else {
+        hint_spans.extend(keycap_spans("↑↓", "选择", theme));
+        hint_spans.extend(keycap_spans("Enter/Space", "启停", theme));
+        hint_spans.extend(keycap_spans("a", "新建", theme));
+        hint_spans.extend(keycap_spans("s", "存/删配置", theme));
+        hint_spans.extend(keycap_spans("d", "删除", theme));
+        hint_spans.extend(keycap_spans("ESC", "关闭", theme));
+    }
+    bottom_lines.push(Line::from(hint_spans));
+    frame.render_widget(
+        Paragraph::new(bottom_lines).style(Style::default().bg(theme.surface)),
+        chunks[1],
+    );
 }
 
 fn render_command_palette_modal(

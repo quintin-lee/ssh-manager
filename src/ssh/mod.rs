@@ -24,8 +24,11 @@ use tokio::task::JoinSet;
 
 pub use auth::{InteractionPrompt, TtyPrompter};
 pub use forward::{
-    parse_dynamic_forward, parse_local_forward, start_forwards, DynamicForwardSpec, ForwardConfig,
-    LocalForwardSpec, TunnelHandle,
+    parse_dynamic_forward, parse_local_forward, parse_remote_forward, parse_tunnel_rule,
+    start_forwards, start_remote_forward, start_single_dynamic_forward_rw,
+    start_single_local_forward_rw, stop_remote_forward, DynamicForwardSpec, ForwardConfig,
+    LocalForwardSpec, RemoteForwardRegistry, RemoteForwardSpec, RemoteTunnelHandle, TunnelHandle,
+    TunnelRule,
 };
 pub use pty::{ExecIo, SessionIo};
 pub use sftp::{
@@ -157,11 +160,31 @@ pub async fn run_node_with_forwards(
     mode: TunnelSessionMode,
     opts: ConnectOptions,
 ) -> Result<i32, AppError> {
-    let chain = connect_target_chain(cfg, node, known_hosts_path, prompter, opts).await?;
+    let mut chain = connect_target_chain(cfg, node, known_hosts_path, prompter, opts).await?;
+    let mut remote_guards = Vec::with_capacity(forwards.remotes.len());
+    for spec in &forwards.remotes {
+        match start_remote_forward(&mut chain.target_handle, &chain.remote_forwards, spec).await {
+            Ok(h) => remote_guards.push(h),
+            Err(e) => {
+                for rg in remote_guards {
+                    stop_remote_forward(
+                        &chain.target_handle,
+                        &chain.remote_forwards,
+                        &rg.bind_addr,
+                        rg.bound_port,
+                    )
+                    .await;
+                }
+                return Err(e);
+            }
+        }
+    }
+
     let target_handle = Arc::new(chain.target_handle);
+    let remote_registry = chain.remote_forwards;
     let _bastion_handles = chain._bastion_handles;
 
-    let _tunnels = if forwards.is_empty() {
+    let _tunnels = if forwards.locals.is_empty() && forwards.dynamics.is_empty() {
         Vec::new()
     } else {
         start_forwards(
@@ -172,9 +195,15 @@ pub async fn run_node_with_forwards(
         .await?
     };
 
-    if matches!(mode, TunnelSessionMode::NoCommand) && !_tunnels.is_empty() {
+    if matches!(mode, TunnelSessionMode::NoCommand) && (!forwards.is_empty()) {
         for t in &_tunnels {
             eprintln!("隧道监听中: {} (按 Ctrl+C 停止)", t.local_addr);
+        }
+        for rg in &remote_guards {
+            eprintln!(
+                "远程隧道监听中: {}:{} (按 Ctrl+C 停止)",
+                rg.bind_addr, rg.bound_port
+            );
         }
     }
 
@@ -194,6 +223,15 @@ pub async fn run_node_with_forwards(
     };
 
     drop(_tunnels);
+    for rg in remote_guards {
+        stop_remote_forward(
+            &target_handle,
+            &remote_registry,
+            &rg.bind_addr,
+            rg.bound_port,
+        )
+        .await;
+    }
     let _ = target_handle
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;

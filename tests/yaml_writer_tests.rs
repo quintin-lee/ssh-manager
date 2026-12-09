@@ -18,6 +18,7 @@ fn sample_node(name: &str) -> Node {
         jump: Some("bastion".to_string()),
         probe: Some(ProbeMode::Tcp),
         keepalive_secs: None,
+        forwards: Vec::new(),
     }
 }
 
@@ -116,6 +117,7 @@ fn test_special_chars_roundtrip_through_serde_yaml() {
         jump: None,
         probe: None,
         keepalive_secs: None,
+        forwards: Vec::new(),
     };
 
     let original = "# 中文注释\r\nnodes:\r\n  - name: old\r\n    host: 1.1.1.1\r\n";
@@ -164,4 +166,26 @@ fn test_format_yaml_scalar_pipes_hex_and_control_chars() {
         let parsed = parse_config_str(&yaml).unwrap();
         assert_eq!(parsed.nodes[0].pass, val, "roundtrip failed for {val:?}");
     }
+}
+
+#[test]
+fn test_forwards_yaml_roundtrip_and_validation() {
+    use ssh_manager::config::model::validate_config;
+
+    let mut node = sample_node("tun");
+    node.jump = None;
+    node.forwards = vec![
+        "L:8080:127.0.0.1:80".to_string(),
+        "D:1080".to_string(),
+        "R:9000:127.0.0.1:3000".to_string(),
+    ];
+    let yaml = append_node_preserving_comments("nodes:\n", &node);
+    assert!(yaml.contains("forwards:"), "yaml:\n{yaml}");
+    let parsed = parse_config_str(&yaml).unwrap();
+    assert_eq!(parsed.nodes[0].forwards, node.forwards);
+    assert!(validate_config(&parsed).is_ok());
+
+    let bad = "nodes:\n  - name: badtun\n    host: 10.0.0.1\n    forwards:\n      - Z:1234\n";
+    let bad_cfg = parse_config_str(bad).unwrap();
+    assert!(validate_config(&bad_cfg).is_err());
 }

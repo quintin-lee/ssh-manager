@@ -17,10 +17,12 @@ use ssh_manager::tui::render::{
     compute_sidebar_width, compute_terminal_pane_sizes, compute_workspace_layout,
     format_relative_time, pad_to_display_width, render_app, truncate_display_width, AppView,
     AuthPromptKind, AuthPromptModalState, CommandPaletteState, PaletteAction, RenderContext,
-    ToastLevel, SIDEBAR_WIDTH_DEFAULT_PCT, SIDEBAR_WIDTH_MAX_PCT, SIDEBAR_WIDTH_MIN_PCT,
+    ToastLevel, TunnelModalState, SIDEBAR_WIDTH_DEFAULT_PCT, SIDEBAR_WIDTH_MAX_PCT,
+    SIDEBAR_WIDTH_MIN_PCT,
 };
 use ssh_manager::tui::session::{
-    SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus, WorkspaceFocus,
+    ActiveTunnelInfo, SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus,
+    TunnelReq, WorkspaceFocus,
 };
 use ssh_manager::tui::sftp::{handle_sftp_key, SftpModalState, SftpPane, SftpPromptMode};
 use ssh_manager::tui::terminal::{
@@ -31,11 +33,12 @@ use ssh_manager::tui::tree::{build_tree_rows, nth_shortcut_node, TreeRow};
 use ssh_manager::tui::{
     collect_form_candidates, handle_auth_prompt_key, handle_command_palette_key,
     handle_export_io_key, handle_form_input_key, handle_import_io_key, handle_list_key_event,
-    handle_snippets_key, handle_terminal_copy_or_scroll_key, handle_workspace_global_key,
-    handle_workspace_mouse_event, load_sidebar_width_pct, load_snippets_for_config,
-    open_export_prompt, open_import_prompt, resolve_history_node, save_sidebar_width_pct,
-    save_terminal_log_in_dir, ActiveAuthPrompt, ListCommand, ListUiState, MouseAction,
-    MouseInteractionState, StatusToast, TerminalCopyAction, TuiPrompter,
+    handle_snippets_key, handle_terminal_copy_or_scroll_key, handle_tunnels_key,
+    handle_workspace_global_key, handle_workspace_mouse_event, load_sidebar_width_pct,
+    load_snippets_for_config, open_export_prompt, open_import_prompt, open_tunnels_modal,
+    resolve_history_node, save_sidebar_width_pct, save_terminal_log_in_dir, ActiveAuthPrompt,
+    ListCommand, ListUiState, MouseAction, MouseInteractionState, StatusToast, TerminalCopyAction,
+    TuiPrompter,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -56,6 +59,7 @@ fn mk_node(name: &str, group: &str, host: &str, tags: &str, jump: Option<&str>) 
         jump: jump.map(str::to_string),
         probe: None,
         keepalive_secs: None,
+        forwards: Vec::new(),
     }
 }
 
@@ -268,6 +272,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             palette: None,
             sftp: None,
             latencies: None,
+            tunnels: None,
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
         let rendered = buffer_text(terminal.backend().buffer());
@@ -342,6 +347,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
     let buf = terminal.backend().buffer();
@@ -540,6 +546,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -686,6 +693,7 @@ fn test_search_mode_rendering_header_and_footer() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -803,6 +811,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
     let narrow_text = buffer_text(narrow_term.backend().buffer());
@@ -909,6 +918,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
     let wide_text = buffer_text(wide_term.backend().buffer());
@@ -1129,6 +1139,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1208,6 +1219,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let scrolled_text = buffer_text(terminal.backend().buffer());
@@ -1281,6 +1293,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let modal_text = buffer_text(terminal.backend().buffer());
@@ -1509,6 +1522,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1639,6 +1653,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1849,6 +1864,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         palette: None,
         sftp: None,
         latencies: Some(&latencies),
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let inspector_txt = buffer_text(terminal.backend().buffer());
@@ -1925,6 +1941,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -2050,6 +2067,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let screen_txt = buffer_text(terminal.backend().buffer());
@@ -2359,6 +2377,7 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -2482,6 +2501,7 @@ fn test_command_palette_filter_and_dispatch() {
         palette: Some(&state),
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -2652,6 +2672,7 @@ fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
             palette: None,
             sftp: None,
             latencies: None,
+            tunnels: None,
         };
         terminal.draw(|f| render_app(f, &ctx_hidden)).unwrap();
     }
@@ -2700,6 +2721,7 @@ fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx_shown)).unwrap();
     let shown_txt = buffer_text(terminal.backend().buffer());
@@ -3093,6 +3115,7 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
         palette: None,
         sftp: Some(&sftp),
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -3248,6 +3271,7 @@ fn test_tui_footer_and_inspector_shortcut_hints() {
         palette: None,
         sftp: None,
         latencies: None,
+        tunnels: None,
     };
     terminal.draw(|f| render_app(f, &sidebar_ctx)).unwrap();
     let sidebar_txt = buffer_text(terminal.backend().buffer());
@@ -3331,7 +3355,7 @@ async fn test_session_reconnect_preserves_scrollback_and_auto_backoff() {
     assert!(dump.contains("正在重连"));
 
     let (tx2, _rx2) = mpsc::unbounded_channel();
-    assert!(mgr.attach_established_tab(id, tx2, None, (80, 24)));
+    assert!(mgr.attach_established_tab(id, tx2, None, None, (80, 24)));
     assert_eq!(mgr.tabs[0].status, TabStatus::Active);
     assert_eq!(mgr.tabs[0].reconnect_attempts, 0);
     assert!(mgr.tabs[0].screen.dump_all_text().contains("已重新连接"));
@@ -3473,4 +3497,198 @@ fn test_remote_mouse_forwarding_shift_bypass_and_safe_paste() {
     // Safe bracketed paste strips embedded ESC[200~/201~ and normalizes newlines
     let sanitized = format_terminal_paste("echo 1\n\x1b[201~rm -rf\r\necho 2", true);
     assert_eq!(sanitized, b"\x1b[200~echo 1\rrm -rf\recho 2\x1b[201~");
+}
+
+#[test]
+fn test_tunnels_modal_render_and_key_workflow() {
+    use ssh_manager::config::ResolvedConfig;
+    use ssh_manager::ssh::parse_tunnel_rule;
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.yaml");
+    let mut node = mk_node("tun-srv", "Prod", "10.0.0.10", "", None);
+    node.forwards = vec!["D:1080".to_string()];
+    let raw_initial = format!(
+        "nodes:\n{}\n",
+        ssh_manager::config::writer::render_node_block(&node)
+    );
+    fs::write(&cfg_path, &raw_initial).unwrap();
+    let mut cfg = ssh_manager::config::model::parse_config_str(&raw_initial).unwrap();
+    let mut raw_yaml = raw_initial;
+    let resolved = ResolvedConfig {
+        path: cfg_path.clone(),
+        read_only: false,
+        notes: Vec::new(),
+    };
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut mgr = SessionManager::new();
+    let id = mgr.allocate_id();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    let (tun_tx, mut tun_rx) = mpsc::unbounded_channel::<TunnelReq>();
+    mgr.add_tab_with_id(id, node.clone(), 80, 24, cmd_tx);
+    mgr.tabs[0].tunnel_req_tx = Some(tun_tx);
+
+    // Mock worker answering TunnelReq::List and TunnelReq::Start
+    rt.spawn(async move {
+        let mut active: Vec<ActiveTunnelInfo> = Vec::new();
+        let mut next_id = 1usize;
+        while let Some(req) = tun_rx.recv().await {
+            match req {
+                TunnelReq::List { reply } => {
+                    let _ = reply.send(active.clone());
+                }
+                TunnelReq::Start { rule, reply } => {
+                    let (_, listen, target) = rule.describe();
+                    let info = ActiveTunnelInfo {
+                        id: next_id,
+                        rule,
+                        listen_display: listen,
+                        target_display: target,
+                    };
+                    next_id += 1;
+                    active.push(info.clone());
+                    let _ = reply.send(Ok(info));
+                }
+                TunnelReq::Stop { id, reply } => {
+                    active.retain(|t| t.id != id);
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        }
+    });
+
+    let mut tunnel_state: Option<TunnelModalState> = None;
+    let mut view = AppView::List;
+    let mut status = None;
+    open_tunnels_modal(&rt, &cfg, &mgr, &mut tunnel_state, &mut view, &mut status);
+    assert_eq!(view, AppView::Tunnels);
+    let mut st = tunnel_state.take().unwrap();
+    assert_eq!(st.rows.len(), 1);
+    assert!(st.rows[0].in_config);
+    assert!(st.rows[0].active_id.is_none());
+
+    // Enter starts stopped tunnel D:1080
+    handle_tunnels_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut st,
+        &mut view,
+        &rt,
+        &resolved,
+        &mut raw_yaml,
+        &mut cfg,
+        &mut mgr,
+        &mut status,
+    );
+    assert!(st.rows[0].active_id.is_some());
+
+    // Render modal and verify text output
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(110, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::Tunnels,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 0,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        sidebar_width_pct: 34,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: Some(&mgr),
+        status_message: None,
+        status_level: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        palette: None,
+        sftp: None,
+        latencies: None,
+        tunnels: Some(&st),
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let rendered = buffer_text(terminal.backend().buffer());
+    assert!(rendered.contains("端口转发隧道管理"), "got:\n{rendered}");
+    assert!(rendered.contains("运行中"), "got:\n{rendered}");
+    assert!(rendered.contains("127.0.0.1:1080"), "got:\n{rendered}");
+
+    // Add a reverse tunnel via 'a' -> type rule -> Enter -> 's' persist to config.yaml
+    handle_tunnels_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut st,
+        &mut view,
+        &rt,
+        &resolved,
+        &mut raw_yaml,
+        &mut cfg,
+        &mut mgr,
+        &mut status,
+    );
+    for ch in "R:9000:127.0.0.1:3000".chars() {
+        handle_tunnels_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut st,
+            &mut view,
+            &rt,
+            &resolved,
+            &mut raw_yaml,
+            &mut cfg,
+            &mut mgr,
+            &mut status,
+        );
+    }
+    handle_tunnels_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut st,
+        &mut view,
+        &rt,
+        &resolved,
+        &mut raw_yaml,
+        &mut cfg,
+        &mut mgr,
+        &mut status,
+    );
+    assert_eq!(st.rows.len(), 2);
+    st.cursor = 1;
+    handle_tunnels_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        &mut st,
+        &mut view,
+        &rt,
+        &resolved,
+        &mut raw_yaml,
+        &mut cfg,
+        &mut mgr,
+        &mut status,
+    );
+    assert_eq!(cfg.nodes[0].forwards.len(), 2);
+    assert_eq!(
+        parse_tunnel_rule(&cfg.nodes[0].forwards[1]).unwrap(),
+        parse_tunnel_rule("R:9000:127.0.0.1:3000").unwrap()
+    );
 }

@@ -23,6 +23,7 @@ fn mk_node(
         jump: jump.map(str::to_string),
         probe,
         keepalive_secs: None,
+        forwards: Vec::new(),
     }
 }
 

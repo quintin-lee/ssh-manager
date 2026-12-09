@@ -5,6 +5,7 @@ use crate::ssh::auth::{
     InteractionPrompt,
 };
 use crate::ssh::client::{HostKeyConfirmRequest, SshClientHandler};
+use crate::ssh::forward::{new_remote_forward_registry, RemoteForwardRegistry};
 use russh::client::{self, Handle};
 use std::collections::HashSet;
 use std::io;
@@ -270,6 +271,7 @@ async fn connect_tcp_with_error(
 
 pub struct ConnectedChain {
     pub target_handle: Handle<SshClientHandler>,
+    pub remote_forwards: RemoteForwardRegistry,
     pub _bastion_handles: Vec<Handle<SshClientHandler>>,
 }
 
@@ -280,16 +282,18 @@ async fn connect_stream_with_hostkey<S>(
     target: &AuthTarget,
     prompter: &dyn InteractionPrompt,
     connect_timeout: Duration,
-) -> Result<Handle<SshClientHandler>, AppError>
+) -> Result<(Handle<SshClientHandler>, RemoteForwardRegistry), AppError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let (hk_tx, mut hk_rx) = mpsc::channel::<HostKeyConfirmRequest>(1);
+    let remote_forwards = new_remote_forward_registry();
     let handler = SshClientHandler {
         host: target.host.clone(),
         port: target.port,
         known_hosts_path: PathBuf::from(known_hosts_path),
         confirm_tx: Some(hk_tx),
+        remote_forwards: Arc::clone(&remote_forwards),
     };
 
     let mut connect_fut = Box::pin(client::connect_stream(russh_cfg, stream, handler));
@@ -298,7 +302,7 @@ where
 
     loop {
         tokio::select! {
-            res = &mut connect_fut => return res,
+            res = &mut connect_fut => return res.map(|h| (h, remote_forwards)),
             req_opt = hk_rx.recv() => {
                 if let Some(req) = req_opt {
                     let ans = prompter.confirm_host_key(
@@ -325,7 +329,7 @@ async fn open_hop_handle(
     prompter: &dyn InteractionPrompt,
     russh_cfg: Arc<client::Config>,
     connect_timeout: Duration,
-) -> Result<Handle<SshClientHandler>, AppError> {
+) -> Result<(Handle<SshClientHandler>, RemoteForwardRegistry), AppError> {
     if let Some(prev_handle) = prev {
         let channel = tokio::time::timeout(
             connect_timeout,
@@ -397,9 +401,10 @@ pub async fn connect_session_chain(
     });
 
     let mut handles: Vec<Handle<SshClientHandler>> = Vec::with_capacity(targets.len());
+    let mut target_remote_forwards = new_remote_forward_registry();
 
     for target in &targets {
-        let mut handle = open_hop_handle(
+        let (mut handle, mut rf) = open_hop_handle(
             handles.last(),
             target,
             known_hosts_path,
@@ -415,7 +420,7 @@ pub async fn connect_session_chain(
                 // russh 0.49 only tracks CurrentRequest::KeyboardInteractive cleanly when it is
                 // the first auth method on a connection; open a fresh handle for KBI/2FA.
                 drop(handle);
-                handle = open_hop_handle(
+                (handle, rf) = open_hop_handle(
                     handles.last(),
                     target,
                     known_hosts_path,
@@ -434,12 +439,14 @@ pub async fn connect_session_chain(
             }
         }
 
+        target_remote_forwards = rf;
         handles.push(handle);
     }
 
     let target_handle = handles.pop().expect("target handle exists");
     Ok(ConnectedChain {
         target_handle,
+        remote_forwards: target_remote_forwards,
         _bastion_handles: handles,
     })
 }

@@ -2,7 +2,11 @@ use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
 use crate::ssh::jump::{connect_session_chain, ConnectedChain};
 use crate::ssh::sftp::SftpClient;
-use crate::ssh::{ConnectOptions, InteractionPrompt};
+use crate::ssh::{
+    start_remote_forward, start_single_dynamic_forward_rw, start_single_local_forward_rw,
+    stop_remote_forward, ConnectOptions, InteractionPrompt, RemoteTunnelHandle, TunnelHandle,
+    TunnelRule,
+};
 use crate::tui::input::TextInput;
 use crate::tui::terminal::TermScreen;
 use russh::client as russh_client;
@@ -11,9 +15,33 @@ use russh::{Channel, ChannelMsg};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, RwLock};
 
 pub type SftpReqTx = mpsc::UnboundedSender<oneshot::Sender<Result<SftpClient, AppError>>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTunnelInfo {
+    pub id: usize,
+    pub rule: TunnelRule,
+    pub listen_display: String,
+    pub target_display: String,
+}
+
+pub enum TunnelReq {
+    Start {
+        rule: TunnelRule,
+        reply: oneshot::Sender<Result<ActiveTunnelInfo, AppError>>,
+    },
+    Stop {
+        id: usize,
+        reply: oneshot::Sender<Result<(), AppError>>,
+    },
+    List {
+        reply: oneshot::Sender<Vec<ActiveTunnelInfo>>,
+    },
+}
+
+pub type TunnelReqTx = mpsc::UnboundedSender<TunnelReq>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabStatus {
@@ -83,6 +111,7 @@ pub struct SessionTab {
     pub unread: bool,
     pub cmd_tx: mpsc::UnboundedSender<SessionCmd>,
     pub sftp_req_tx: Option<SftpReqTx>,
+    pub tunnel_req_tx: Option<TunnelReqTx>,
     pub connecting_since: Option<std::time::Instant>,
     pub cancel_handle: Option<tokio::task::AbortHandle>,
     pub auto_reconnect: bool,
@@ -170,6 +199,7 @@ impl SessionManager {
             unread: false,
             cmd_tx,
             sftp_req_tx: None,
+            tunnel_req_tx: None,
             connecting_since: None,
             cancel_handle: None,
             auto_reconnect: env_auto_reconnect_default(),
@@ -221,6 +251,7 @@ impl SessionManager {
             unread: false,
             cmd_tx: dummy_tx,
             sftp_req_tx: None,
+            tunnel_req_tx: None,
             connecting_since: Some(std::time::Instant::now()),
             cancel_handle: Some(cancel_handle),
             auto_reconnect: env_auto_reconnect_default(),
@@ -248,6 +279,7 @@ impl SessionManager {
         id: usize,
         cmd_tx: mpsc::UnboundedSender<SessionCmd>,
         sftp_req_tx: Option<SftpReqTx>,
+        tunnel_req_tx: Option<TunnelReqTx>,
         size: (u16, u16),
     ) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
@@ -258,6 +290,7 @@ impl SessionManager {
         }
         tab.cmd_tx = cmd_tx;
         tab.sftp_req_tx = sftp_req_tx;
+        tab.tunnel_req_tx = tunnel_req_tx;
         tab.status = TabStatus::Active;
         tab.connecting_since = None;
         tab.cancel_handle = None;
@@ -289,6 +322,7 @@ impl SessionManager {
             prev.abort();
         }
         tab.sftp_req_tx = None;
+        tab.tunnel_req_tx = None;
         tab.status = TabStatus::Connecting;
         tab.connecting_since = Some(std::time::Instant::now());
         tab.next_reconnect_at = None;
@@ -307,6 +341,7 @@ impl SessionManager {
         tab.connecting_since = None;
         tab.cancel_handle = None;
         tab.sftp_req_tx = None;
+        tab.tunnel_req_tx = None;
         if tab.auto_reconnect && tab.reconnect_attempts < 5 {
             let secs = 2u64.pow(tab.reconnect_attempts.min(4));
             tab.next_reconnect_at =
@@ -452,6 +487,7 @@ impl SessionManager {
                 SessionEvent::Exited { id, code } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.sftp_req_tx = None;
+                        tab.tunnel_req_tx = None;
                         tab.connecting_since = None;
                         tab.cancel_handle = None;
                         tab.last_exit_reason = Some(format!("退出码 {code}"));
@@ -690,19 +726,133 @@ pub fn spawn_tab_channel_task(
     chain: ConnectedChain,
     mut channel: Channel<Msg>,
     event_tx: mpsc::UnboundedSender<SessionEvent>,
-) -> (mpsc::UnboundedSender<SessionCmd>, SftpReqTx) {
+) -> (mpsc::UnboundedSender<SessionCmd>, SftpReqTx, TunnelReqTx) {
+    enum TunnelGuard {
+        Local(TunnelHandle),
+        Remote(RemoteTunnelHandle),
+    }
+    struct ActiveTunnel {
+        id: usize,
+        rule: TunnelRule,
+        listen_display: String,
+        target_display: String,
+        guard: TunnelGuard,
+    }
+
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCmd>();
     let (sftp_tx, mut sftp_rx) =
         mpsc::unbounded_channel::<oneshot::Sender<Result<SftpClient, AppError>>>();
+    let (tunnel_tx, mut tunnel_rx) = mpsc::unbounded_channel::<TunnelReq>();
+
+    let handle_rw = Arc::new(RwLock::new(chain.target_handle));
+    let remote_registry = chain.remote_forwards;
+    let _bastions = chain._bastion_handles;
+
     rt.spawn(async move {
-        let _chain = chain;
         let mut exit_code: i32 = 0;
+        let mut active_tunnels: Vec<ActiveTunnel> = Vec::new();
+        let mut next_tunnel_id: usize = 1;
 
         loop {
             tokio::select! {
                 Some(reply) = sftp_rx.recv() => {
-                    let res = SftpClient::from_handle(&_chain.target_handle).await;
+                    let guard = handle_rw.read().await;
+                    let res = SftpClient::from_handle(&guard).await;
                     let _ = reply.send(res);
+                }
+                Some(req) = tunnel_rx.recv() => {
+                    match req {
+                        TunnelReq::Start { rule, reply } => {
+                            let res = match &rule {
+                                TunnelRule::Local(spec) => {
+                                    start_single_local_forward_rw(Arc::clone(&handle_rw), spec)
+                                        .await
+                                        .map(|th| {
+                                            let listen = th.local_addr.to_string();
+                                            let (_, _, target) = rule.describe();
+                                            (listen, target, TunnelGuard::Local(th))
+                                        })
+                                }
+                                TunnelRule::Dynamic(spec) => {
+                                    start_single_dynamic_forward_rw(Arc::clone(&handle_rw), spec)
+                                        .await
+                                        .map(|th| {
+                                            let listen = th.local_addr.to_string();
+                                            let (_, _, target) = rule.describe();
+                                            (listen, target, TunnelGuard::Local(th))
+                                        })
+                                }
+                                TunnelRule::Remote(spec) => {
+                                    let mut guard = handle_rw.write().await;
+                                    start_remote_forward(&mut guard, &remote_registry, spec)
+                                        .await
+                                        .map(|rg| {
+                                            let listen = format!("{}:{}", rg.bind_addr, rg.bound_port);
+                                            let (_, _, target) = rule.describe();
+                                            (listen, target, TunnelGuard::Remote(rg))
+                                        })
+                                }
+                            };
+                            match res {
+                                Ok((listen_display, target_display, guard)) => {
+                                    let id = next_tunnel_id;
+                                    next_tunnel_id += 1;
+                                    let info = ActiveTunnelInfo {
+                                        id,
+                                        rule: rule.clone(),
+                                        listen_display: listen_display.clone(),
+                                        target_display: target_display.clone(),
+                                    };
+                                    active_tunnels.push(ActiveTunnel {
+                                        id,
+                                        rule,
+                                        listen_display,
+                                        target_display,
+                                        guard,
+                                    });
+                                    let _ = reply.send(Ok(info));
+                                }
+                                Err(e) => {
+                                    let _ = reply.send(Err(e));
+                                }
+                            }
+                        }
+                        TunnelReq::Stop { id, reply } => {
+                            if let Some(pos) = active_tunnels.iter().position(|t| t.id == id) {
+                                let removed = active_tunnels.remove(pos);
+                                match removed.guard {
+                                    TunnelGuard::Local(th) => drop(th),
+                                    TunnelGuard::Remote(rg) => {
+                                        let guard = handle_rw.read().await;
+                                        stop_remote_forward(
+                                            &guard,
+                                            &remote_registry,
+                                            &rg.bind_addr,
+                                            rg.bound_port,
+                                        )
+                                        .await;
+                                    }
+                                }
+                                let _ = reply.send(Ok(()));
+                            } else {
+                                let _ = reply.send(Err(AppError::Message(format!(
+                                    "未找到隧道 #{id}"
+                                ))));
+                            }
+                        }
+                        TunnelReq::List { reply } => {
+                            let list = active_tunnels
+                                .iter()
+                                .map(|t| ActiveTunnelInfo {
+                                    id: t.id,
+                                    rule: t.rule.clone(),
+                                    listen_display: t.listen_display.clone(),
+                                    target_display: t.target_display.clone(),
+                                })
+                                .collect();
+                            let _ = reply.send(list);
+                        }
+                    }
                 }
                 cmd = cmd_rx.recv() => {
                     match cmd {
@@ -746,8 +896,17 @@ pub fn spawn_tab_channel_task(
             }
         }
 
-        let _ = _chain
-            .target_handle
+        let guard = handle_rw.read().await;
+        for t in active_tunnels {
+            match t.guard {
+                TunnelGuard::Local(th) => drop(th),
+                TunnelGuard::Remote(rg) => {
+                    stop_remote_forward(&guard, &remote_registry, &rg.bind_addr, rg.bound_port)
+                        .await;
+                }
+            }
+        }
+        let _ = guard
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
         let _ = event_tx.send(SessionEvent::Exited {
@@ -756,5 +915,5 @@ pub fn spawn_tab_channel_task(
         });
     });
 
-    (cmd_tx, sftp_tx)
+    (cmd_tx, sftp_tx, tunnel_tx)
 }

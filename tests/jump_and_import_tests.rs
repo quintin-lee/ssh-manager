@@ -4,7 +4,9 @@ use ssh_manager::import_export::{
     import_ssh_config_str, redact_config_passwords_str,
 };
 use ssh_manager::ssh::jump::{parse_jump_list, resolve_jump_chain, validate_jump_graph, JumpSpec};
-use ssh_manager::ssh::{parse_dynamic_forward, parse_local_forward};
+use ssh_manager::ssh::{
+    parse_dynamic_forward, parse_local_forward, parse_remote_forward, parse_tunnel_rule, TunnelRule,
+};
 
 fn mk_node(name: &str, host: &str, jump: Option<&str>) -> Node {
     Node {
@@ -20,6 +22,7 @@ fn mk_node(name: &str, host: &str, jump: Option<&str>) -> Node {
         jump: jump.map(str::to_string),
         probe: None,
         keepalive_secs: None,
+        forwards: Vec::new(),
     }
 }
 
@@ -294,4 +297,32 @@ fn test_forward_spec_parsing_ipv4_ipv6_and_errors() {
     assert!(parse_local_forward("bad").is_err());
     assert!(parse_local_forward("8080:host:0").is_err());
     assert!(parse_dynamic_forward("0.0.0.0:notaport").is_err());
+
+    let r1 = parse_remote_forward("9000:127.0.0.1:3000").unwrap();
+    assert_eq!(r1.bind_addr, "127.0.0.1");
+    assert_eq!(r1.bind_port, 9000);
+    assert_eq!(r1.target_host, "127.0.0.1");
+    assert_eq!(r1.target_port, 3000);
+
+    let r2 = parse_remote_forward("[::1]:0:[2001:db8::2]:8080").unwrap();
+    assert_eq!(r2.bind_addr, "::1");
+    assert_eq!(r2.bind_port, 0);
+    assert_eq!(r2.target_host, "2001:db8::2");
+    assert_eq!(r2.target_port, 8080);
+
+    assert!(parse_remote_forward("9000:127.0.0.1:0").is_err());
+    assert!(parse_remote_forward("bad").is_err());
+
+    assert!(matches!(
+        parse_tunnel_rule("L:8080:127.0.0.1:80").unwrap(),
+        TunnelRule::Local(_)
+    ));
+    assert!(matches!(
+        parse_tunnel_rule("-D 1080").unwrap(),
+        TunnelRule::Dynamic(_)
+    ));
+    let r_rule = parse_tunnel_rule("R:9000:127.0.0.1:3000").unwrap();
+    assert!(matches!(r_rule, TunnelRule::Remote(_)));
+    assert_eq!(r_rule.to_config_string(), "R:127.0.0.1:9000:127.0.0.1:3000");
+    assert!(parse_tunnel_rule("X:80:127.0.0.1:80").is_err());
 }

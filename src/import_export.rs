@@ -283,6 +283,7 @@ pub fn import_ssh_config_str(ssh_cfg: &str, existing: &ConfigFile) -> (Vec<Node>
                 jump: jump.clone(),
                 probe: None,
                 keepalive_secs: None,
+                forwards: Vec::new(),
             });
         }
         *cur = PendingHost::default();
