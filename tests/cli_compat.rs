@@ -1,3 +1,5 @@
+use clap::Parser;
+use ssh_manager::cli::CliArgs;
 use ssh_manager::history::{load_recent_connections, record_connection};
 use std::fs;
 use std::process::Command;
@@ -253,4 +255,32 @@ fn test_history_deduplication_and_cap_20() {
     assert_eq!(recent.len(), 10);
     assert_eq!(recent[0].name, "node-1");
     assert_eq!(recent[0].ts, 2000);
+}
+
+#[test]
+fn test_cli_remote_exec_args_and_help() {
+    let parsed = CliArgs::try_parse_from(["sshm", "prod-web", "--", "ls", "-la", "/var/log"])
+        .expect("parse command with flags after --");
+    assert_eq!(parsed.keyword.as_deref(), Some("prod-web"));
+    assert_eq!(parsed.command, vec!["ls", "-la", "/var/log"]);
+
+    let out_h = Command::new(sshm_bin()).arg("--help").output().unwrap();
+    assert_eq!(out_h.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out_h.stdout).contains("sshm <keyword> -- cmd"));
+
+    let tmp = TempDir::new().unwrap();
+    let cfg = tmp.path().join("config.yaml");
+    fs::write(&cfg, "nodes:\n  - name: web-1\n    host: 127.0.0.1\n").unwrap();
+    let out_zero = Command::new(sshm_bin())
+        .args([
+            "--config",
+            cfg.to_str().unwrap(),
+            "missing",
+            "--",
+            "uname",
+            "-a",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_zero.status.code(), Some(1));
 }

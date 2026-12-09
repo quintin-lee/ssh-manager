@@ -42,6 +42,14 @@ pub struct CliArgs {
 
     #[arg(value_name = "KEYWORD")]
     pub keyword: Option<String>,
+
+    #[arg(
+        value_name = "COMMAND",
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        num_args = 0..
+    )]
+    pub command: Vec<String>,
 }
 
 pub fn print_help() {
@@ -51,6 +59,7 @@ SSH Manager v{VERSION} - SSH connection management tool
 
 Usage:
   sshm [keyword]        Search & connect directly
+  sshm <keyword> -- cmd Execute remote command without PTY
   sshm                  Interactive mode (arrow keys, real-time filter)
 
 Options:

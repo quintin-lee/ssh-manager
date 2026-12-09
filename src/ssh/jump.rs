@@ -201,7 +201,12 @@ fn expand_node_jumps(
 
 pub fn resolve_jump_chain(cfg: &ConfigFile, node: &Node) -> Result<Vec<ResolvedHop>, AppError> {
     let mut visiting = HashSet::new();
-    if let Some(start_idx) = cfg.nodes.iter().position(|n| n == node) {
+    if let Some(start_idx) = cfg
+        .nodes
+        .iter()
+        .position(|n| std::ptr::eq(n, node))
+        .or_else(|| cfg.nodes.iter().position(|n| n == node))
+    {
         visiting.insert(start_idx);
     }
     let mut hops = Vec::new();

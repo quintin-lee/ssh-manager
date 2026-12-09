@@ -5,7 +5,10 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{PrivateKey, PublicKey};
 use ssh_manager::config::model::{AuthType, ConfigFile, Node};
 use ssh_manager::error::AppError;
-use ssh_manager::ssh::{connect_node_with_options, ConnectOptions, InteractionPrompt, SessionIo};
+use ssh_manager::ssh::{
+    connect_node_with_options, exec_node_command_with_options, ConnectOptions, ExecIo,
+    InteractionPrompt, SessionIo,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
@@ -186,6 +189,33 @@ impl server::Handler for MockServerHandler {
         Ok(())
     }
 
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        let cmd = String::from_utf8_lossy(data);
+        if cmd == "uname -a" {
+            session.data(channel, b"Linux mock-host\n".to_vec().into())?;
+            session.extended_data(channel, 1, b"warn: mock\n".to_vec().into())?;
+            session.exit_status_request(channel, 0)?;
+        } else if let Some(code_str) = cmd.strip_prefix("exit ") {
+            let code = code_str.trim().parse::<u32>().unwrap_or(1);
+            session.extended_data(channel, 1, b"failing\n".to_vec().into())?;
+            session.exit_status_request(channel, code)?;
+        } else {
+            let mut reply = b"EXEC:".to_vec();
+            reply.extend_from_slice(data);
+            session.data(channel, reply.into())?;
+            session.exit_status_request(channel, 0)?;
+        }
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+
     async fn data(
         &mut self,
         channel: ChannelId,
@@ -298,13 +328,19 @@ fn make_node(name: &str, addr: SocketAddr, auth_type: AuthType, pass: &str) -> N
     }
 }
 
-fn piped_io(input: &[u8]) -> (SessionIo, Arc<Mutex<Vec<u8>>>) {
+type CapturedBytes = Arc<Mutex<Vec<u8>>>;
+
+fn spawn_input_pipe(input: &[u8]) -> tokio::io::DuplexStream {
     let (mut in_w, in_r) = tokio::io::duplex(4096);
     let bytes = input.to_vec();
     tokio::spawn(async move {
         let _ = in_w.write_all(&bytes).await;
         let _ = in_w.shutdown().await;
     });
+    in_r
+}
+
+fn spawn_capture_pipe() -> (tokio::io::DuplexStream, CapturedBytes) {
     let (out_w, mut out_r) = tokio::io::duplex(4096);
     let captured = Arc::new(Mutex::new(Vec::new()));
     let cap_clone = Arc::clone(&captured);
@@ -317,6 +353,12 @@ fn piped_io(input: &[u8]) -> (SessionIo, Arc<Mutex<Vec<u8>>>) {
             cap_clone.lock().unwrap().extend_from_slice(&buf[..n]);
         }
     });
+    (out_w, captured)
+}
+
+fn piped_io(input: &[u8]) -> (SessionIo, CapturedBytes) {
+    let in_r = spawn_input_pipe(input);
+    let (out_w, captured) = spawn_capture_pipe();
     (
         SessionIo::Piped {
             stdin: Box::new(in_r),
@@ -325,6 +367,21 @@ fn piped_io(input: &[u8]) -> (SessionIo, Arc<Mutex<Vec<u8>>>) {
             rows: 24,
         },
         captured,
+    )
+}
+
+fn piped_exec_io(input: &[u8]) -> (ExecIo, CapturedBytes, CapturedBytes) {
+    let in_r = spawn_input_pipe(input);
+    let (out_w, stdout_cap) = spawn_capture_pipe();
+    let (err_w, stderr_cap) = spawn_capture_pipe();
+    (
+        ExecIo::Piped {
+            stdin: Box::new(in_r),
+            stdout: Box::new(out_w),
+            stderr: Box::new(err_w),
+        },
+        stdout_cap,
+        stderr_cap,
     )
 }
 
@@ -742,4 +799,59 @@ async fn test_tofu_host_key_confirmation_reject_and_accept() {
     .unwrap();
     assert_eq!(code, 0);
     assert!(known.exists());
+}
+
+#[tokio::test]
+async fn test_exec_node_command_streams_and_exit_status() {
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let addr = spawn_mock_server(14, MockAuthMode::Password("pw".to_string()), false).await;
+    let node = make_node("srv-exec", addr, AuthType::Pass, "pw");
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("");
+
+    let (io_ok, out_ok, err_ok) = piped_exec_io(b"");
+    let code_ok = exec_node_command_with_options(
+        &cfg,
+        &node,
+        &known,
+        &prompter,
+        "uname -a",
+        io_ok,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code_ok, 0);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        String::from_utf8_lossy(&out_ok.lock().unwrap()),
+        "Linux mock-host\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&err_ok.lock().unwrap()),
+        "warn: mock\n"
+    );
+
+    let (io_fail, out_fail, err_fail) = piped_exec_io(b"");
+    let code_fail = exec_node_command_with_options(
+        &cfg,
+        &node,
+        &known,
+        &prompter,
+        "exit 42",
+        io_fail,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code_fail, 42);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(out_fail.lock().unwrap().is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&err_fail.lock().unwrap()),
+        "failing\n"
+    );
 }

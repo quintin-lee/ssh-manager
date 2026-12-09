@@ -18,6 +18,15 @@ pub enum SessionIo {
     },
 }
 
+pub enum ExecIo {
+    Stdio,
+    Piped {
+        stdin: Box<dyn AsyncRead + Unpin + Send>,
+        stdout: Box<dyn AsyncWrite + Unpin + Send>,
+        stderr: Box<dyn AsyncWrite + Unpin + Send>,
+    },
+}
+
 struct NonBlockingFd {
     fd: RawFd,
     orig_flags: i32,
@@ -271,5 +280,126 @@ pub async fn run_interactive_session(
     }
 
     let _ = stdout_writer.flush().await;
+    Ok(exit_code)
+}
+
+/// Run a non-PTY remote command over an already opened session channel (`exec` request).
+pub async fn run_exec_session(
+    mut channel: Channel<Msg>,
+    command: &str,
+    io: ExecIo,
+) -> Result<i32, AppError> {
+    let is_stdio = matches!(io, ExecIo::Stdio);
+    let (mut stdin_reader, mut stdout_writer, mut stderr_writer): (
+        Box<dyn AsyncRead + Unpin + Send>,
+        Box<dyn AsyncWrite + Unpin + Send>,
+        Box<dyn AsyncWrite + Unpin + Send>,
+    ) = match io {
+        ExecIo::Stdio => (
+            Box::new(tokio::io::stdin()),
+            Box::new(tokio::io::stdout()),
+            Box::new(tokio::io::stderr()),
+        ),
+        ExecIo::Piped {
+            stdin,
+            stdout,
+            stderr,
+        } => (stdin, stdout, stderr),
+    };
+
+    channel.exec(true, command.as_bytes()).await?;
+
+    let mut sigterm = if is_stdio {
+        Some(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate(),
+        )?)
+    } else {
+        None
+    };
+    let mut sighup = if is_stdio {
+        Some(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::hangup(),
+        )?)
+    } else {
+        None
+    };
+
+    let mut stdin_buf = [0u8; 4096];
+    let mut stdin_closed = false;
+    let mut exit_code: i32 = 0;
+
+    loop {
+        tokio::select! {
+            read_res = stdin_reader.read(&mut stdin_buf), if !stdin_closed => {
+                match read_res {
+                    Ok(0) => {
+                        stdin_closed = true;
+                        let _ = channel.eof().await;
+                    }
+                    Ok(n) => {
+                        if channel.data(&stdin_buf[..n]).await.is_err() {
+                            stdin_closed = true;
+                        }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            msg = channel.wait() => {
+                match msg {
+                    Some(ChannelMsg::Data { data }) => {
+                        stdout_writer.write_all(&data).await?;
+                        stdout_writer.flush().await?;
+                    }
+                    Some(ChannelMsg::ExtendedData { data, ext }) => {
+                        if ext == 1 {
+                            stderr_writer.write_all(&data).await?;
+                            stderr_writer.flush().await?;
+                        } else {
+                            stdout_writer.write_all(&data).await?;
+                            stdout_writer.flush().await?;
+                        }
+                    }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        exit_code = exit_status as i32;
+                    }
+                    Some(ChannelMsg::ExitSignal { .. }) => {
+                        if exit_code == 0 {
+                            exit_code = 128;
+                        }
+                    }
+                    Some(ChannelMsg::Eof) => {}
+                    Some(ChannelMsg::Close) | None => {
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            _ = async {
+                if let Some(ref mut sig) = sigterm {
+                    sig.recv().await
+                } else {
+                    std::future::pending::<Option<()>>().await
+                }
+            } => {
+                let _ = channel.close().await;
+                exit_code = 143;
+                break;
+            }
+            _ = async {
+                if let Some(ref mut sig) = sighup {
+                    sig.recv().await
+                } else {
+                    std::future::pending::<Option<()>>().await
+                }
+            } => {
+                let _ = channel.close().await;
+                exit_code = 129;
+                break;
+            }
+        }
+    }
+
+    let _ = stdout_writer.flush().await;
+    let _ = stderr_writer.flush().await;
     Ok(exit_code)
 }

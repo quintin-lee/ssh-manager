@@ -9,7 +9,7 @@ use ssh_manager::config::{
 use ssh_manager::error::{AppError, VERSION};
 use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_str};
-use ssh_manager::ssh::{connect_node, default_known_hosts_path, TtyPrompter};
+use ssh_manager::ssh::{connect_node, default_known_hosts_path, exec_node_command, TtyPrompter};
 use std::fs;
 use std::path::PathBuf;
 use std::process;
@@ -199,7 +199,6 @@ fn run() -> Result<i32, AppError> {
             0 => return Err(AppError::Message(format!("无匹配节点: {keyword}"))),
             1 => {
                 let (_idx, node) = matches[0];
-                println!("连接: {} ({}:{})", node.name, node.host, node.port);
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
@@ -207,7 +206,18 @@ fn run() -> Result<i32, AppError> {
                 let _ = record_connection(&default_history_path(&home), &node.name, &node.host, ts);
                 let known_hosts = default_known_hosts_path(&home);
                 let rt = tokio::runtime::Runtime::new()?;
-                return rt.block_on(connect_node(&cfg, node, &known_hosts, &TtyPrompter));
+                if args.command.is_empty() {
+                    println!("连接: {} ({}:{})", node.name, node.host, node.port);
+                    return rt.block_on(connect_node(&cfg, node, &known_hosts, &TtyPrompter));
+                }
+                let command = args.command.join(" ");
+                return rt.block_on(exec_node_command(
+                    &cfg,
+                    node,
+                    &known_hosts,
+                    &TtyPrompter,
+                    &command,
+                ));
             }
             count => {
                 println!("找到 {count} 个匹配节点:");
