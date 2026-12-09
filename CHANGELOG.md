@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
+### Added
+- Xshell-style workspace TUI: collapsible group tree, node inspector panel, embedded VT100 multi-tab terminal sessions, vertical/horizontal split panes (`Alt+S`/`Alt+V`/`Alt+X`), command broadcast (`Alt+B`), and active tab badges (`[T{n}]`)
+- Native SFTP support powered by `russh-sftp`: embedded dual-pane Xftp-style TUI file manager (`F11`/`Alt+F`) with active-tab session reuse, interactive `--sftp` CLI shell, recursive `-r` transfers, and parallel multi-node `--put`/`--get` with exec fallback
+- Embedded terminal scrollback viewing, `/`-search, mouse wheel navigation, drag-to-copy selection, and session log export
+- Non-blocking cancellable (`ESC`) tab connection with in-TUI password/2FA/TOFU host-key confirmation modal and flicker-free session opening
+- Fuzzy Command Palette (`Ctrl+P`/`Alt+K`), quick command snippets with `/` search and in-TUI editing, and leveled TTL toast notifications
+- SSH port forwarding (`-L`/`-D`/`-N`), non-interactive single/parallel remote execution (`sshm "#tag" -- <cmd>`), `(cmd:...)` external secret commands, and probe RTT display
+- Enhanced `~/.ssh/config` import (CLI & TUI modal) and redacted/SSH config export menu
+- Resizable sidebar width (`<`/`>`/`0`, `Alt+-`/`=`, and mouse drag on the divider) with ultrawide 15%–65% scaling and persistent `.sidebar_width` storage
+
+### Changed
+- Isolated search mode from single-key shortcuts, streamlined node form editing (`Ctrl+T` reveal, candidate cycling), and surfaced SFTP / Command Palette shortcut hints in the footer and inspector
+- Improved `ProxyJump` exact node matching, connection history reconnect, and group tab/badge display
+
 ## [1.0.0] - 2026-12-08
 
 ### Added
