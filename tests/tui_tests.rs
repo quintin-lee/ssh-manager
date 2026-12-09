@@ -3107,3 +3107,91 @@ fn test_sftp_modal_prompts_mkdir_rename_chmod_delete_and_transfer_commands() {
         ssh_manager::tui::sftp::SftpWorkerCmd::Download { .. }
     ));
 }
+
+#[test]
+fn test_tui_footer_and_inspector_shortcut_hints() {
+    let node = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    // 1. Sidebar focus: Inspector & Footer both surface SFTP (Alt+F) and Command Palette (Ctrl+P)
+    let sidebar_ctx = RenderContext {
+        view: AppView::List,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        sidebar_width_pct: 34,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        status_level: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        palette: None,
+        sftp: None,
+        latencies: None,
+    };
+    terminal.draw(|f| render_app(f, &sidebar_ctx)).unwrap();
+    let sidebar_txt = buffer_text(terminal.backend().buffer());
+    assert!(
+        sidebar_txt.contains("Alt+F"),
+        "missing Alt+F:\n{sidebar_txt}"
+    );
+    assert!(sidebar_txt.contains("SFTP"), "missing SFTP:\n{sidebar_txt}");
+    assert!(
+        sidebar_txt.contains("Ctrl+P"),
+        "missing Ctrl+P:\n{sidebar_txt}"
+    );
+
+    // 2. Terminal focus: Footer shows Alt+F/F11 SFTP and Alt+K Command Palette
+    let mut mgr = SessionManager::new();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_tab(node, 60, 20, tx);
+    let term_ctx = RenderContext {
+        sessions: Some(&mgr),
+        ..sidebar_ctx
+    };
+    terminal.draw(|f| render_app(f, &term_ctx)).unwrap();
+    let term_txt = buffer_text(terminal.backend().buffer());
+    assert!(
+        term_txt.contains("Alt+F/F11"),
+        "missing Alt+F/F11:\n{term_txt}"
+    );
+    assert!(
+        term_txt.contains("SFTP"),
+        "missing SFTP in term footer:\n{term_txt}"
+    );
+    assert!(term_txt.contains("Alt+K"), "missing Alt+K:\n{term_txt}");
+}

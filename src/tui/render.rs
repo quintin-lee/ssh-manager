@@ -2396,6 +2396,8 @@ fn render_inspector(
 
             lines.push(Line::from(""));
             let mut action_hints = keycap_spans("Enter", "SSH 连接", theme);
+            action_hints.extend(keycap_spans("Alt+F", "SFTP", theme));
+            action_hints.extend(keycap_spans("Ctrl+P", "命令面板", theme));
             action_hints.extend(keycap_spans("e", "编辑", theme));
             action_hints.extend(keycap_spans("c", "克隆", theme));
             action_hints.extend(keycap_spans("d", "删除", theme));
@@ -2577,73 +2579,63 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             ("←→/Ctrl+U", "编辑"),
             ("ESC", "清除退出"),
         ];
-        let mut cur_w = 0usize;
-        for (idx, (key, label)) in hints.iter().enumerate() {
-            let item_w = UnicodeWidthStr::width(*key) + 2 + UnicodeWidthStr::width(*label) + 2;
-            if idx > 0 && cur_w + item_w > avail {
-                if cur_w + 2 <= avail {
-                    spans.push(Span::styled("…", Style::default().fg(theme.muted)));
-                }
-                break;
-            }
-            spans.extend(keycap_spans(key, label, theme));
-            cur_w += item_w;
-        }
+        append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
     } else if is_terminal_focus {
         let hints = [
-            ("F2/Ctrl+B", "侧边栏"),
-            ("Alt+1-9/←→", "切Tab"),
-            ("F3", "分屏"),
+            ("F2/Ctrl+B", "侧栏"),
+            ("Alt+F/F11", "SFTP"),
+            ("Alt+K", "命令面板"),
+            ("Alt+1-9", "切Tab"),
+            ("F3/Alt+X", "分屏"),
             ("F7/Alt+/", "搜索"),
-            ("F8/Alt+V", "选区复制"),
+            ("F8/Alt+V", "复制"),
+            ("F9/Alt+S", "片段"),
             ("F6", "广播"),
+            ("Alt+M", "鼠标"),
             ("Ctrl+W", "关Tab"),
             ("Alt+0", "详情"),
         ];
-        let mut cur_w = 0usize;
-        for (idx, (key, label)) in hints.iter().enumerate() {
-            let item_w = UnicodeWidthStr::width(*key) + 2 + UnicodeWidthStr::width(*label) + 2;
-            if idx > 0 && cur_w + item_w > avail {
-                if cur_w + 2 <= avail {
-                    spans.push(Span::styled("…", Style::default().fg(theme.muted)));
-                }
-                break;
-            }
-            spans.extend(keycap_spans(key, label, theme));
-            cur_w += item_w;
-        }
+        append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
     } else {
         let hints = [
+            ("Enter", "连接"),
+            ("Alt+F", "SFTP"),
+            ("Ctrl+P", "命令"),
             ("/", "搜索"),
             ("Tab/[]", "分组"),
-            ("Enter", "连接"),
+            ("a/e/c/d", "增改克隆删"),
             ("o", "原生PTY"),
-            ("a", "添加"),
-            ("e", "编辑"),
-            ("c", "克隆"),
-            ("d", "删除"),
             ("s", "排序"),
             ("r", "历史"),
-            ("F5", "探活"),
             ("t", "主题"),
+            ("F5", "探活"),
             ("h", "帮助"),
             ("q", "退出"),
         ];
-        let mut cur_w = 0usize;
-        for (idx, (key, label)) in hints.iter().enumerate() {
-            let item_w = UnicodeWidthStr::width(*key) + 2 + UnicodeWidthStr::width(*label) + 2;
-            if idx > 0 && cur_w + item_w > avail {
-                if cur_w + 2 <= avail {
-                    spans.push(Span::styled("…", Style::default().fg(theme.muted)));
-                }
-                break;
-            }
-            spans.extend(keycap_spans(key, label, theme));
-            cur_w += item_w;
-        }
+        append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
+}
+
+fn append_fitted_keycap_hints<'a>(
+    spans: &mut Vec<Span<'a>>,
+    hints: &[(&str, &str)],
+    avail: usize,
+    theme: &ThemePalette,
+) {
+    let mut cur_w = 0usize;
+    for (idx, (key, label)) in hints.iter().enumerate() {
+        let item_w = UnicodeWidthStr::width(*key) + 2 + UnicodeWidthStr::width(*label) + 2;
+        if idx > 0 && cur_w + item_w > avail {
+            if cur_w + 2 <= avail {
+                spans.push(Span::styled("…", Style::default().fg(theme.muted)));
+            }
+            break;
+        }
+        spans.extend(keycap_spans(key, label, theme));
+        cur_w += item_w;
+    }
 }
 
 fn kv_line<'a>(label: &str, value: &str, value_color: Color, theme: &ThemePalette) -> Line<'a> {
