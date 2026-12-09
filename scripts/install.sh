@@ -28,7 +28,7 @@ else
     SRC_ROOT="$(pwd)"
 fi
 
-VERSION=$(cat "${SRC_ROOT}/VERSION" 2>/dev/null || echo "1.1.0")
+VERSION=$(cat "${SRC_ROOT}/VERSION" 2>/dev/null || echo "1.2.0")
 PKG_NAME="ssh-manager"
 
 BIN_PATH="${INSTALL_PATH:-/usr/local/bin/sshm}"

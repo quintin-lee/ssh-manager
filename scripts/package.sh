@@ -18,7 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 APP_NAME="ssh-manager"
-APP_VERSION=$(cat "${PROJECT_ROOT}/VERSION" 2>/dev/null || echo "1.1.0")
+APP_VERSION=$(cat "${PROJECT_ROOT}/VERSION" 2>/dev/null || echo "1.2.0")
 RELEASE="1"
 DESCRIPTION="Interactive SSH connection manager with pure-Rust SSH, jump hosts, and TCP probing"
 LICENSE="MIT"

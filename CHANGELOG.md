@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- SSH keepalive & resilient reconnect: per-node `keepalive` interval (`SSHM_KEEPALIVE_SECS` fallback), one-key reconnect (`Enter`/`r`/`Alt+R`) preserving terminal scrollback, and exponential-backoff auto-reconnect toggle in the Command Palette
+- Embedded terminal upgrades: configurable scrollback buffer (`SSHM_SCROLLBACK`, default `5000`), CJK-safe resize line reflow, remote mouse-event forwarding (hold `Shift` to bypass for local drag-copy), and Bracketed Paste control-sequence filtering
+- Complete port forwarding & tunnel manager: `-R` reverse forwarding, persistent per-node `forwards` rules (`L:`/`D:`/`R:`), and in-TUI tunnel management modal (`Alt+T`) to start/stop/persist active tunnels
+- SFTP transfer queue & remote quick-edit: queued transfers with live speed, ETA, and progress gauge, `R` resume transfer (`.sshm.part` + remote offset), `S` incremental sync (size/mtime), `X` job cancel, and `e` quick-edit remote files via `$VISUAL`/`$EDITOR` with automatic upload on save
+- SFTP directory switching & navigation: TUI shortcuts (`Enter`/`l` enter dir/symlink, `Backspace`/`h` parent dir with cursor focus restoration, `~` home, `-` previous dir toggle, `g` path jump modal with `~`/`-`/`..`/relative resolution, `Tab` completion & `↑`/`↓` MRU history), per-pane quick-nav toolbar & mouse double-click/wheel support, plus CLI `--sftp` `cd -`, `lcd`, `lcd ~`, and `lcd -`
+
 ## [1.1.0] - 2026-12-09
 
 ### Added
