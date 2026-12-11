@@ -34,6 +34,11 @@ pub use model::{
     TunnelRow, VisibleNode,
 };
 
+/// 显示宽度（CJK 记 2 列），用于在裁剪前做宽度预算。
+pub fn display_width(s: &str) -> usize {
+    UnicodeWidthStr::width(s)
+}
+
 pub fn truncate_display_width(s: &str, max_width: usize) -> String {
     if UnicodeWidthStr::width(s) <= max_width {
         return s.to_string();

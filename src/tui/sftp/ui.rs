@@ -13,6 +13,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem,
 use ratatui::Frame;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthChar;
 
 /// Handle key navigation, filtering, file management, and transfer triggers inside `AppView::Sftp`.
 pub fn handle_sftp_key(
@@ -412,6 +413,40 @@ pub fn compute_sftp_layout(
     }
 }
 
+/// 把路径压缩到指定列宽内：超长时保留尾部（文件名/远端目录更有辨识度），
+/// 头部用 `…` 折叠，例如 `/var/folders/xx/…/.tmpAbC`。
+pub(crate) fn truncate_path_to_width(path: &str, max_width: usize) -> String {
+    let total = crate::tui::render::display_width(path);
+    if total <= max_width {
+        return path.to_string();
+    }
+    // 需要为省略号留出位置；空间不够时退化为按显示宽度平价截断。
+    if max_width == 0 {
+        return String::new();
+    }
+    if max_width == 1 {
+        return "…".to_string();
+    }
+    let keep = max_width - 1;
+    let tail: String = path
+        .chars()
+        .rev()
+        .scan(0usize, |w, ch| {
+            let cw = ch.width().unwrap_or(0);
+            if *w + cw > keep {
+                None
+            } else {
+                *w += cw;
+                Some(ch)
+            }
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("…{tail}")
+}
+
 fn pane_inner_parts(pane_rect: Rect) -> (Rect, Rect) {
     let list = Rect {
         x: pane_rect.x,
@@ -520,6 +555,21 @@ pub fn render_sftp_modal(
         "就绪"
     };
     let reuse_tag = if state.reused_tab { "复用会话" } else { "" };
+    // Path 长度随平台差异极大（macOS 临时目录可达 /var/folders/...），
+    // 若不预留状态尾部的宽度，尾部的「就绪 / 复用会话」会被一律裁掉。
+    // 因此按可用宽度给 local/remote 路径分配预算，多余部分截断加省略号。
+    let header_inner = rects.header.width.saturating_sub(2) as usize;
+    let node_tag_width =
+        crate::tui::render::display_width(&format!(" {} ↔ {} ", state.node_name, state.node_addr));
+    let tail_width = crate::tui::render::display_width(&format!(
+        "   Local: {}   Remote: {}   {} {}",
+        "", "", status_text, reuse_tag
+    ));
+    let path_budget = header_inner
+        .saturating_sub(node_tag_width)
+        .saturating_sub(tail_width);
+    let local_txt = truncate_path_to_width(&state.local_dir.display().to_string(), path_budget / 2);
+    let remote_txt = truncate_path_to_width(&state.remote_cwd, path_budget / 2);
     let header_lines = vec![Line::from(vec![
         Span::styled(
             format!(" {} ↔ {} ", state.node_name, state.node_addr),
@@ -529,10 +579,7 @@ pub fn render_sftp_modal(
         ),
         Span::raw(format!(
             "   Local: {}   Remote: {}   {} {}",
-            state.local_dir.display(),
-            state.remote_cwd,
-            status_text,
-            reuse_tag
+            local_txt, remote_txt, status_text, reuse_tag
         )),
     ])];
     frame.render_widget(

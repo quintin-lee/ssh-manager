@@ -3132,6 +3132,138 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
     assert!(txt.contains("index.html"), "missing remote item:\n{txt}");
 }
 
+/// 平台无关的回归守卫：macOS 的 TMPDIR 长达 59+ 字符
+/// (/var/folders/xx/T/.tmpXXX)，若 header 不做宽度预算，
+/// 「复用会话」标记会被一律裁掉。此处在 Linux 上模拟 macOS 长度路径。
+#[test]
+fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
+    // 与 macOS runner 上实际观察到的临时目录长度一致的合成路径。
+    let long_local = "/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/.tmpVmL5up";
+    assert!(long_local.len() > 55);
+
+    let node = mk_node("app-1", "Prod", "10.0.0.1", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, std::path::PathBuf::from(long_local), true);
+    sftp.connecting = false;
+    sftp.local_dir = std::path::PathBuf::from(long_local);
+    sftp.local_entries = vec![
+        ssh_manager::tui::sftp::FileItem {
+            name: "alpha_dir".to_string(),
+            is_dir: true,
+            is_symlink: false,
+            size: 4096,
+            permissions: 0o755,
+        },
+        ssh_manager::tui::sftp::FileItem {
+            name: "beta.txt".to_string(),
+            is_dir: false,
+            is_symlink: false,
+            size: 5,
+            permissions: 0o644,
+        },
+    ];
+    sftp.remote_cwd = "/var/www".to_string();
+    sftp.remote_entries = vec![ssh_manager::tui::sftp::FileItem {
+        name: "index.html".to_string(),
+        is_dir: false,
+        is_symlink: false,
+        size: 1024,
+        permissions: 0o644,
+    }];
+
+    let cfg = ConfigFile {
+        nodes: vec![node.clone()],
+    };
+    let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
+    let tree_rows = build_tree_rows(
+        &visible,
+        &HashMap::new(),
+        &HashSet::new(),
+        SortMode::Group,
+        false,
+    );
+    let theme = ThemePalette::by_name("dark").unwrap();
+    let statuses = HashMap::new();
+    let backend = TestBackend::new(120, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let ctx = RenderContext {
+        view: AppView::Sftp,
+        visible: &visible,
+        tree_rows: &tree_rows,
+        selected_idx: 1,
+        scroll_offset: 0,
+        sidebar_visible: true,
+        sidebar_width_pct: 34,
+        filter_key: "",
+        filter_cursor: 0,
+        group_filter: None,
+        searching: false,
+        delete_mode: false,
+        sort_mode: SortMode::Group,
+        theme: &theme,
+        statuses: &statuses,
+        history: &[],
+        history_cursor: 0,
+        now_ts: 1_700_000_000,
+        theme_cursor: 0,
+        form: None,
+        io_prompt: None,
+        sessions: None,
+        status_message: None,
+        status_level: None,
+        total_nodes: 1,
+        config_path: "~/.config/ssh-manager/config.yaml",
+        cfg: &cfg,
+        connecting: None,
+        auth_prompt: None,
+        snippets: None,
+        palette: None,
+        sftp: Some(&sftp),
+        latencies: None,
+        tunnels: None,
+    };
+    terminal.draw(|f| render_app(f, &ctx)).unwrap();
+    let txt = buffer_text(terminal.backend().buffer());
+    assert!(txt.contains("SFTP 文件管理"), "missing title:\n{txt}");
+    assert!(
+        txt.contains("复用会话"),
+        "reuse tag must survive a long local path:\n{txt}"
+    );
+    assert!(
+        txt.contains("就绪"),
+        "status must survive a long path:\n{txt}"
+    );
+    assert!(
+        txt.contains("beta.txt"),
+        "local entries must survive a long path:\n{txt}"
+    );
+    assert!(
+        txt.contains("index.html"),
+        "remote entries must survive a long path:\n{txt}"
+    );
+    // Header 布局不得溢出视口：逐行统计显示宽度，任一行不得超过 120 列。
+    let buf = terminal.backend().buffer();
+    let area = buf.area;
+    for y in 0..area.height {
+        let mut w = 0usize;
+        let mut line = String::new();
+        let mut skip_next = false;
+        for x in 0..area.width {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            let sym = buf[(x, y)].symbol();
+            let cw = unicode_width::UnicodeWidthStr::width(sym);
+            w += cw;
+            line.push_str(sym);
+            if cw >= 2 {
+                skip_next = true;
+            }
+        }
+        assert!(w <= area.width as usize, "row {y} overflows: {w}\n{line}");
+    }
+}
+
 #[test]
 fn test_sftp_modal_prompts_mkdir_rename_chmod_delete_and_transfer_commands() {
     let tmp = TempDir::new().unwrap();
