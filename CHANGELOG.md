@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.2.1] - 2026-12-11
 
+### Changed
+- SFTP header: keep status/reuse tag visible when local path is long
+- Refactor CLI `run()` into focused sub-functions (`handle_validate` / `handle_list` / `dispatch_matched_nodes` …) and split the 17-branch `ListCommand` match into three semantic dispatch groups, with a shared `connect_ctx` helper — behavior unchanged
 
 ## [1.2.0] - 2026-12-09
 
