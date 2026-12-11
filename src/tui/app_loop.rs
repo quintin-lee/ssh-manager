@@ -60,6 +60,25 @@ use crate::tui::app_ui::{
 
 pub(crate) use crate::tui::app_state::ConnectResultMsg;
 
+/// 构造 `ConnectCtx`(在主循环 8 处重复,现统一收敛)。
+fn connect_ctx<'a>(
+    rt: &'a tokio::runtime::Runtime,
+    conn_tx: &'a std::sync::mpsc::Sender<crate::tui::app_state::ConnectResultMsg>,
+    auth_tx: &'a std::sync::mpsc::Sender<crate::tui::app_state::AuthPromptRequest>,
+    cfg: &'a ConfigFile,
+    known_hosts_path: &'a std::path::Path,
+    home: &'a std::path::Path,
+) -> crate::tui::app_state::ConnectCtx<'a> {
+    crate::tui::app_state::ConnectCtx {
+        rt,
+        conn_tx,
+        auth_tx,
+        cfg,
+        known_hosts_path,
+        home,
+    }
+}
+
 /// 主循环：TUI 事件驱动的主入口点。
 pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let rt = tokio::runtime::Runtime::new()?;
@@ -140,14 +159,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         }
         session_mgr.poll_events();
         for (tab_id, node) in session_mgr.due_reconnect_tabs(std::time::Instant::now()) {
-            let cctx = crate::tui::app_state::ConnectCtx {
-                rt: &rt,
-                conn_tx: &conn_tx,
-                auth_tx: &auth_tx,
-                cfg: &cfg,
-                known_hosts_path: &known_hosts_path,
-                home: &home,
-            };
+            let cctx = connect_ctx(&rt, &conn_tx, &auth_tx, &cfg, &known_hosts_path, &home);
             reconnect_tab_by_id(&cctx, tab_id, &node, &mut session_mgr, &mut status_message);
         }
         screen.sync_mouse_capture(list_state.mouse_enabled);
@@ -465,14 +477,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     MouseAction::ConnectSelected => {
                         if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                            let cctx = crate::tui::app_state::ConnectCtx {
-                                rt: &rt,
-                                conn_tx: &conn_tx,
-                                auth_tx: &auth_tx,
-                                cfg: &cfg,
-                                known_hosts_path: &known_hosts_path,
-                                home: &home,
-                            };
+                            let cctx = connect_ctx(
+                                &rt,
+                                &conn_tx,
+                                &auth_tx,
+                                &cfg,
+                                &known_hosts_path,
+                                &home,
+                            );
                             connect_or_focus_node(
                                 &cctx,
                                 &v.node,
@@ -645,14 +657,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 KeyCode::Enter => {
                     if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
                         view = AppView::List;
-                        let cctx = crate::tui::app_state::ConnectCtx {
-                            rt: &rt,
-                            conn_tx: &conn_tx,
-                            auth_tx: &auth_tx,
-                            cfg: &cfg,
-                            known_hosts_path: &known_hosts_path,
-                            home: &home,
-                        };
+                        let cctx =
+                            connect_ctx(&rt, &conn_tx, &auth_tx, &cfg, &known_hosts_path, &home);
                         start_ssh_connect(
                             &cctx,
                             &v.node,
@@ -706,14 +712,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if let Some(entry) = history.get(history_cursor).cloned() {
                         if let Some(target_node) = resolve_history_node(&cfg, &entry).cloned() {
                             view = AppView::List;
-                            let cctx = crate::tui::app_state::ConnectCtx {
-                                rt: &rt,
-                                conn_tx: &conn_tx,
-                                auth_tx: &auth_tx,
-                                cfg: &cfg,
-                                known_hosts_path: &known_hosts_path,
-                                home: &home,
-                            };
+                            let cctx = connect_ctx(
+                                &rt,
+                                &conn_tx,
+                                &auth_tx,
+                                &cfg,
+                                &known_hosts_path,
+                                &home,
+                            );
                             start_ssh_connect(
                                 &cctx,
                                 &target_node,
@@ -893,14 +899,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         None
                     }
                     PaletteAction::OpenSftp => {
-                        let cctx = crate::tui::app_state::ConnectCtx {
-                            rt: &rt,
-                            conn_tx: &conn_tx,
-                            auth_tx: &auth_tx,
-                            cfg: &cfg,
-                            known_hosts_path: &known_hosts_path,
-                            home: &home,
-                        };
+                        let cctx =
+                            connect_ctx(&rt, &conn_tx, &auth_tx, &cfg, &known_hosts_path, &home);
                         let sel_node = visible_node_at_row(&tree_rows, list_state.selected_idx)
                             .map(|v| &v.node);
                         open_sftp_workspace(
@@ -1002,14 +1002,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 if is_active {
                                     let _ = tab.cmd_tx.send(SessionCmd::Close);
                                 }
-                                let cctx = crate::tui::app_state::ConnectCtx {
-                                    rt: &rt,
-                                    conn_tx: &conn_tx,
-                                    auth_tx: &auth_tx,
-                                    cfg: &cfg,
-                                    known_hosts_path: &known_hosts_path,
-                                    home: &home,
-                                };
+                                let cctx = connect_ctx(
+                                    &rt,
+                                    &conn_tx,
+                                    &auth_tx,
+                                    &cfg,
+                                    &known_hosts_path,
+                                    &home,
+                                );
                                 reconnect_tab_by_id(
                                     &cctx,
                                     tab_id,
@@ -1059,14 +1059,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     || (key.modifiers.contains(KeyModifiers::ALT)
                         && matches!(key.code, KeyCode::Char('f' | 'F')))
                 {
-                    let cctx = crate::tui::app_state::ConnectCtx {
-                        rt: &rt,
-                        conn_tx: &conn_tx,
-                        auth_tx: &auth_tx,
-                        cfg: &cfg,
-                        known_hosts_path: &known_hosts_path,
-                        home: &home,
-                    };
+                    let cctx = connect_ctx(&rt, &conn_tx, &auth_tx, &cfg, &known_hosts_path, &home);
                     let sel_node =
                         visible_node_at_row(&tree_rows, list_state.selected_idx).map(|v| &v.node);
                     open_sftp_workspace(
@@ -1192,14 +1185,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 }
                                 TabStatus::Active => {
                                     let _ = tab.cmd_tx.send(SessionCmd::Close);
-                                    let cctx = crate::tui::app_state::ConnectCtx {
-                                        rt: &rt,
-                                        conn_tx: &conn_tx,
-                                        auth_tx: &auth_tx,
-                                        cfg: &cfg,
-                                        known_hosts_path: &known_hosts_path,
-                                        home: &home,
-                                    };
+                                    let cctx = connect_ctx(
+                                        &rt,
+                                        &conn_tx,
+                                        &auth_tx,
+                                        &cfg,
+                                        &known_hosts_path,
+                                        &home,
+                                    );
                                     reconnect_tab_by_id(
                                         &cctx,
                                         tab_id,
@@ -1209,14 +1202,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                     );
                                 }
                                 TabStatus::Exited(_) | TabStatus::Error(_) => {
-                                    let cctx = crate::tui::app_state::ConnectCtx {
-                                        rt: &rt,
-                                        conn_tx: &conn_tx,
-                                        auth_tx: &auth_tx,
-                                        cfg: &cfg,
-                                        known_hosts_path: &known_hosts_path,
-                                        home: &home,
-                                    };
+                                    let cctx = connect_ctx(
+                                        &rt,
+                                        &conn_tx,
+                                        &auth_tx,
+                                        &cfg,
+                                        &known_hosts_path,
+                                        &home,
+                                    );
                                     reconnect_tab_by_id(
                                         &cctx,
                                         tab_id,
@@ -1257,14 +1250,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         Some((tab_id, node, TabStatus::Exited(_) | TabStatus::Error(_), _)) => {
                             match key.code {
                                 KeyCode::Enter | KeyCode::Char('r' | 'R') => {
-                                    let cctx = crate::tui::app_state::ConnectCtx {
-                                        rt: &rt,
-                                        conn_tx: &conn_tx,
-                                        auth_tx: &auth_tx,
-                                        cfg: &cfg,
-                                        known_hosts_path: &known_hosts_path,
-                                        home: &home,
-                                    };
+                                    let cctx = connect_ctx(
+                                        &rt,
+                                        &conn_tx,
+                                        &auth_tx,
+                                        &cfg,
+                                        &known_hosts_path,
+                                        &home,
+                                    );
                                     reconnect_tab_by_id(
                                         &cctx,
                                         tab_id,
@@ -1319,187 +1312,268 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         None => "显示全部分组".to_string(),
                     });
                 }
-                ListCommand::ConnectSelected => {
-                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                        let cctx = crate::tui::app_state::ConnectCtx {
-                            rt: &rt,
-                            conn_tx: &conn_tx,
-                            auth_tx: &auth_tx,
-                            cfg: &cfg,
-                            known_hosts_path: &known_hosts_path,
-                            home: &home,
-                        };
-                        connect_or_focus_node(
-                            &cctx,
-                            &v.node,
-                            term_area,
-                            false,
-                            false,
-                            &mut list_state,
-                            &mut session_mgr,
-                            &mut status_message,
-                        );
-                    }
+                ListCommand::ConnectSelected
+                | ListCommand::ConnectNewTabSelected
+                | ListCommand::ConnectNativeSelected
+                | ListCommand::ConnectIndex(_) => {
+                    dispatch_connect_cmd(
+                        cmd,
+                        &rt,
+                        &conn_tx,
+                        &auth_tx,
+                        &cfg,
+                        &known_hosts_path,
+                        &home,
+                        &tree_rows,
+                        &term_area,
+                        &mut list_state,
+                        &mut session_mgr,
+                        &mut status_message,
+                    );
                 }
-                ListCommand::ConnectNewTabSelected => {
-                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                        let cctx = crate::tui::app_state::ConnectCtx {
-                            rt: &rt,
-                            conn_tx: &conn_tx,
-                            auth_tx: &auth_tx,
-                            cfg: &cfg,
-                            known_hosts_path: &known_hosts_path,
-                            home: &home,
-                        };
-                        connect_or_focus_node(
-                            &cctx,
-                            &v.node,
-                            term_area,
-                            false,
-                            true,
-                            &mut list_state,
-                            &mut session_mgr,
-                            &mut status_message,
-                        );
-                    }
+                ListCommand::DeleteSelected | ListCommand::UndoDelete => {
+                    dispatch_mutation_cmd(
+                        cmd,
+                        &resolved,
+                        &tree_rows,
+                        &mut list_state,
+                        &mut raw_yaml,
+                        &mut cfg,
+                        &mut probe_mgr,
+                        &mut mutation_state,
+                        &mut status_message,
+                    );
                 }
-                ListCommand::ConnectNativeSelected => {
-                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                        let cctx = crate::tui::app_state::ConnectCtx {
-                            rt: &rt,
-                            conn_tx: &conn_tx,
-                            auth_tx: &auth_tx,
-                            cfg: &cfg,
-                            known_hosts_path: &known_hosts_path,
-                            home: &home,
-                        };
-                        connect_or_focus_node(
-                            &cctx,
-                            &v.node,
-                            term_area,
-                            true,
-                            true,
-                            &mut list_state,
-                            &mut session_mgr,
-                            &mut status_message,
-                        );
-                    }
-                }
-                ListCommand::ConnectIndex(idx) => {
-                    if let Some(v) = nth_shortcut_node(&tree_rows, idx) {
-                        let cctx = crate::tui::app_state::ConnectCtx {
-                            rt: &rt,
-                            conn_tx: &conn_tx,
-                            auth_tx: &auth_tx,
-                            cfg: &cfg,
-                            known_hosts_path: &known_hosts_path,
-                            home: &home,
-                        };
-                        connect_or_focus_node(
-                            &cctx,
-                            &v.node,
-                            term_area,
-                            false,
-                            true,
-                            &mut list_state,
-                            &mut session_mgr,
-                            &mut status_message,
-                        );
-                    }
-                }
-                ListCommand::DeleteSelected => {
-                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                        let id = v.original_id;
-                        mutation_state.record_delete_snapshot(raw_yaml.clone());
-                        if let Ok(next_yaml) = delete_node_preserving_comments(&raw_yaml, id) {
-                            if backup_config(&resolved.path).is_ok()
-                                && fs::write(&resolved.path, &next_yaml).is_ok()
-                            {
-                                let _ = enforce_permissions_600(&resolved.path);
-                                raw_yaml = next_yaml;
-                                if let Ok(parsed) = parse_config_str(&raw_yaml) {
-                                    cfg = parsed;
-                                    probe_mgr.clear();
-                                }
-                                status_message =
-                                    Some(format!("已删除节点: {} (u 撤销)", v.node.name));
-                                list_state.selected_idx = list_state
-                                    .selected_idx
-                                    .min(cfg.nodes.len().saturating_sub(1));
-                            } else {
-                                status_message = Some("删除写入失败".to_string());
-                            }
-                        }
-                    }
-                }
-                ListCommand::UndoDelete => {
-                    if let Some(yaml) = mutation_state.take_undo() {
-                        if let Ok(parsed) = parse_config_str(&yaml) {
-                            if backup_config(&resolved.path).is_ok()
-                                && fs::write(&resolved.path, &yaml).is_ok()
-                            {
-                                let _ = enforce_permissions_600(&resolved.path);
-                                raw_yaml = yaml;
-                                cfg = parsed;
-                                probe_mgr.clear();
-                                status_message = Some("已撤销删除".to_string());
-                            }
-                        }
-                    } else {
-                        status_message = Some("没有可撤销的操作".to_string());
-                    }
-                }
-                ListCommand::OpenAdd => {
-                    if resolved.read_only {
-                        status_message = Some("只读配置无法添加".to_string());
-                    } else {
-                        form = Some(NodeFormState::new_add());
-                        view = AppView::Form;
-                    }
-                }
-                ListCommand::OpenEdit => {
-                    if resolved.read_only {
-                        status_message = Some("只读配置无法编辑".to_string());
-                    } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
-                    {
-                        form = Some(NodeFormState::from_node(v.original_id, &v.node));
-                        view = AppView::Form;
-                    }
-                }
-                ListCommand::OpenClone => {
-                    if resolved.read_only {
-                        status_message = Some("只读配置无法添加".to_string());
-                    } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
-                    {
-                        form = Some(NodeFormState::new_clone(&v.node));
-                        view = AppView::Form;
-                    }
-                }
-                ListCommand::OpenPreview => {
-                    if let Some(_v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                        view = AppView::Preview;
-                    }
-                }
-                ListCommand::OpenHistory => {
-                    view = AppView::History;
-                    history_cursor = 0;
-                }
-                ListCommand::OpenThemePicker => {
-                    view = AppView::ThemePicker;
-                    theme_cursor = theme.index();
-                }
-                ListCommand::OpenHelp => {
-                    view = AppView::Help;
-                }
-                ListCommand::OpenExport => {
-                    io_prompt = Some(open_export_prompt());
-                    view = AppView::ExportMenu;
-                }
-                ListCommand::OpenImport => {
-                    io_prompt = Some(open_import_prompt());
-                    view = AppView::ImportMenu;
+                ListCommand::OpenAdd
+                | ListCommand::OpenEdit
+                | ListCommand::OpenClone
+                | ListCommand::OpenPreview
+                | ListCommand::OpenHistory
+                | ListCommand::OpenThemePicker
+                | ListCommand::OpenHelp
+                | ListCommand::OpenExport
+                | ListCommand::OpenImport => {
+                    dispatch_modal_cmd(
+                        cmd,
+                        &resolved,
+                        &tree_rows,
+                        &mut list_state,
+                        &mut form,
+                        &mut view,
+                        &mut history_cursor,
+                        &mut theme_cursor,
+                        &theme,
+                        &mut io_prompt,
+                        &mut status_message,
+                    );
                 }
             }
         }
+    }
+}
+
+/// 节点连接命令分发:ConnectSelected / ConnectNewTabSelected / ConnectNativeSelected / ConnectIndex。
+#[allow(clippy::too_many_arguments)]
+fn dispatch_connect_cmd(
+    cmd: ListCommand,
+    rt: &tokio::runtime::Runtime,
+    conn_tx: &std::sync::mpsc::Sender<crate::tui::app_state::ConnectResultMsg>,
+    auth_tx: &std::sync::mpsc::Sender<crate::tui::app_state::AuthPromptRequest>,
+    cfg: &ConfigFile,
+    known_hosts_path: &std::path::Path,
+    home: &std::path::Path,
+    tree_rows: &[crate::tui::tree::TreeRow],
+    term_area: &Rect,
+    list_state: &mut ListUiState,
+    session_mgr: &mut SessionManager,
+    status_message: &mut Option<String>,
+) {
+    let cctx = connect_ctx(rt, conn_tx, auth_tx, cfg, known_hosts_path, home);
+    match cmd {
+        ListCommand::ConnectSelected => {
+            if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
+                connect_or_focus_node(
+                    &cctx,
+                    &v.node,
+                    *term_area,
+                    false,
+                    false,
+                    list_state,
+                    session_mgr,
+                    status_message,
+                );
+            }
+        }
+        ListCommand::ConnectNewTabSelected => {
+            if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
+                connect_or_focus_node(
+                    &cctx,
+                    &v.node,
+                    *term_area,
+                    false,
+                    true,
+                    list_state,
+                    session_mgr,
+                    status_message,
+                );
+            }
+        }
+        ListCommand::ConnectNativeSelected => {
+            if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
+                connect_or_focus_node(
+                    &cctx,
+                    &v.node,
+                    *term_area,
+                    true,
+                    true,
+                    list_state,
+                    session_mgr,
+                    status_message,
+                );
+            }
+        }
+        ListCommand::ConnectIndex(idx) => {
+            if let Some(v) = nth_shortcut_node(tree_rows, idx) {
+                connect_or_focus_node(
+                    &cctx,
+                    &v.node,
+                    *term_area,
+                    false,
+                    true,
+                    list_state,
+                    session_mgr,
+                    status_message,
+                );
+            }
+        }
+        _ => unreachable!("dispatch_connect_cmd only handles Connect* variants"),
+    }
+}
+
+/// 节点增删改命令分发:DeleteSelected / UndoDelete。
+#[allow(clippy::too_many_arguments)]
+fn dispatch_mutation_cmd(
+    cmd: ListCommand,
+    resolved: &ResolvedConfig,
+    tree_rows: &[crate::tui::tree::TreeRow],
+    list_state: &mut ListUiState,
+    raw_yaml: &mut String,
+    cfg: &mut ConfigFile,
+    probe_mgr: &mut ProbeManager,
+    mutation_state: &mut TuiMutationState,
+    status_message: &mut Option<String>,
+) {
+    match cmd {
+        ListCommand::DeleteSelected => {
+            if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
+                let id = v.original_id;
+                mutation_state.record_delete_snapshot(raw_yaml.clone());
+                if let Ok(next_yaml) = delete_node_preserving_comments(&raw_yaml.clone(), id) {
+                    if backup_config(&resolved.path).is_ok()
+                        && fs::write(&resolved.path, &next_yaml).is_ok()
+                    {
+                        let _ = enforce_permissions_600(&resolved.path);
+                        *raw_yaml = next_yaml;
+                        if let Ok(parsed) = parse_config_str(raw_yaml) {
+                            *cfg = parsed;
+                            probe_mgr.clear();
+                        }
+                        *status_message = Some(format!("已删除节点: {} (u 撤销)", v.node.name));
+                        list_state.selected_idx = list_state
+                            .selected_idx
+                            .min(cfg.nodes.len().saturating_sub(1));
+                    } else {
+                        *status_message = Some("删除写入失败".to_string());
+                    }
+                }
+            }
+        }
+        ListCommand::UndoDelete => {
+            if let Some(yaml) = mutation_state.take_undo() {
+                if let Ok(parsed) = parse_config_str(&yaml) {
+                    if backup_config(&resolved.path).is_ok()
+                        && fs::write(&resolved.path, &yaml).is_ok()
+                    {
+                        let _ = enforce_permissions_600(&resolved.path);
+                        *raw_yaml = yaml;
+                        *cfg = parsed;
+                        probe_mgr.clear();
+                        *status_message = Some("已撤销删除".to_string());
+                    }
+                }
+            } else {
+                *status_message = Some("没有可撤销的操作".to_string());
+            }
+        }
+        _ => unreachable!("dispatch_mutation_cmd only handles Delete/Undo"),
+    }
+}
+
+/// 模态打开命令分发:OpenAdd / OpenEdit / OpenClone / OpenPreview / OpenHistory /
+/// OpenThemePicker / OpenHelp / OpenExport / OpenImport。
+#[allow(clippy::too_many_arguments)]
+fn dispatch_modal_cmd(
+    cmd: ListCommand,
+    resolved: &ResolvedConfig,
+    tree_rows: &[crate::tui::tree::TreeRow],
+    list_state: &mut ListUiState,
+    form: &mut Option<NodeFormState>,
+    view: &mut AppView,
+    history_cursor: &mut usize,
+    theme_cursor: &mut usize,
+    theme: &ThemePalette,
+    io_prompt: &mut Option<IoPromptState>,
+    status_message: &mut Option<String>,
+) {
+    match cmd {
+        ListCommand::OpenAdd => {
+            if resolved.read_only {
+                *status_message = Some("只读配置无法添加".to_string());
+            } else {
+                *form = Some(NodeFormState::new_add());
+                *view = AppView::Form;
+            }
+        }
+        ListCommand::OpenEdit => {
+            if resolved.read_only {
+                *status_message = Some("只读配置无法编辑".to_string());
+            } else if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
+                *form = Some(NodeFormState::from_node(v.original_id, &v.node));
+                *view = AppView::Form;
+            }
+        }
+        ListCommand::OpenClone => {
+            if resolved.read_only {
+                *status_message = Some("只读配置无法添加".to_string());
+            } else if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
+                *form = Some(NodeFormState::new_clone(&v.node));
+                *view = AppView::Form;
+            }
+        }
+        ListCommand::OpenPreview => {
+            if let Some(_v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
+                *view = AppView::Preview;
+            }
+        }
+        ListCommand::OpenHistory => {
+            *view = AppView::History;
+            *history_cursor = 0;
+        }
+        ListCommand::OpenThemePicker => {
+            *view = AppView::ThemePicker;
+            *theme_cursor = theme.index();
+        }
+        ListCommand::OpenHelp => {
+            *view = AppView::Help;
+        }
+        ListCommand::OpenExport => {
+            *io_prompt = Some(open_export_prompt());
+            *view = AppView::ExportMenu;
+        }
+        ListCommand::OpenImport => {
+            *io_prompt = Some(open_import_prompt());
+            *view = AppView::ImportMenu;
+        }
+        _ => unreachable!("dispatch_modal_cmd only handles Open* variants"),
     }
 }

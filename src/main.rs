@@ -1,7 +1,9 @@
 use clap::Parser;
 use serde::Serialize;
 use ssh_manager::cli::{print_help, CliArgs, OutputFormat};
-use ssh_manager::config::model::{node_matches_filter, parse_config_str, validate_config_str};
+use ssh_manager::config::model::{
+    node_matches_filter, parse_config_str, validate_config_str, ConfigFile, Node,
+};
 use ssh_manager::config::writer::append_node_preserving_comments;
 use ssh_manager::config::{
     backup_config, enforce_permissions_600, init_config, resolve_existing_config,
@@ -23,6 +25,30 @@ use std::process;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Shared context for the CLI branches that run before TUI: args + home + env.
+struct CliCtx<'a> {
+    args: &'a CliArgs,
+    home: &'a PathBuf,
+    cwd: &'a PathBuf,
+    env_conf: &'a Option<String>,
+}
+
+impl<'a> CliCtx<'a> {
+    fn new(
+        args: &'a CliArgs,
+        home: &'a PathBuf,
+        cwd: &'a PathBuf,
+        env_conf: &'a Option<String>,
+    ) -> Self {
+        Self {
+            args,
+            home,
+            cwd,
+            env_conf,
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct JsonNodeItem<'a> {
@@ -70,132 +96,19 @@ fn run() -> Result<i32, AppError> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let env_conf = std::env::var("SSH_MANAGER_CONFIG").ok();
+    let ctx = CliCtx::new(&args, &home, &cwd, &env_conf);
 
     if args.validate {
-        let target =
-            resolve_existing_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd);
-        let Some(path) = target.as_ref().filter(|p| p.is_file()).cloned() else {
-            let shown = target
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "~/.config/ssh-manager/config.yaml".to_string());
-            return Err(AppError::ConfigNotFound(shown));
-        };
-        let raw = fs::read_to_string(&path)
-            .map_err(|_| AppError::ConfigUnreadable(path.display().to_string()))?;
-        let cfg = validate_config_str(&raw)?;
-        println!("配置有效: {} 个节点", cfg.nodes.len());
-        return Ok(0);
+        return handle_validate(&ctx);
     }
-
-    if let Some(ssh_path_raw) = args.import_ssh_config {
-        let ssh_path = if ssh_path_raw.trim().is_empty() {
-            home.join(".ssh").join("config")
-        } else {
-            PathBuf::from(ssh_path_raw)
-        };
-        if !ssh_path.is_file() {
-            return Err(AppError::Message(format!(
-                "SSH config not found: {}",
-                ssh_path.display()
-            )));
-        }
-
-        let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
-        for note in &resolved.notes {
-            eprintln!("{note}");
-        }
-        let raw_cfg = fs::read_to_string(&resolved.path)?;
-        let existing = parse_config_str(&raw_cfg)?;
-        let (imported, skipped) = import_ssh_config_from_path(&ssh_path, &existing, &home)?;
-
-        if !imported.is_empty() {
-            backup_config(&resolved.path)?;
-            let mut updated = raw_cfg;
-            for node in &imported {
-                updated = append_node_preserving_comments(&updated, node);
-            }
-            fs::write(&resolved.path, updated)?;
-            let _ = enforce_permissions_600(&resolved.path);
-            let skipped_note = if skipped > 0 {
-                format!(" (跳过 {skipped} 个重复项)")
-            } else {
-                String::new()
-            };
-            println!(
-                "从 {} 导入了 {} 个主机{skipped_note}",
-                ssh_path.display(),
-                imported.len()
-            );
-        } else if skipped > 0 {
-            println!("所有 {skipped} 个主机均已存在，未重复导入");
-        } else {
-            println!("未找到可导入的主机条目");
-        }
-        return Ok(0);
+    if args.import_ssh_config.is_some() {
+        return handle_import_ssh_config(&ctx);
     }
-
     if args.export_ssh_config {
-        let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
-        let raw = fs::read_to_string(&resolved.path)?;
-        let cfg = parse_config_str(&raw)?;
-        print!("{}", export_ssh_config_str(&cfg));
-        return Ok(0);
+        return handle_export_ssh_config(&ctx);
     }
-
     if args.list {
-        let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
-        let raw = fs::read_to_string(&resolved.path)?;
-        let cfg = parse_config_str(&raw)?;
-        match args.format {
-            OutputFormat::Json => {
-                println!("[");
-                for (idx, node) in cfg.nodes.iter().enumerate() {
-                    let item = JsonNodeItem {
-                        id: idx + 1,
-                        name: &node.name,
-                        group: &node.group,
-                        host: &node.host,
-                        port: node.port,
-                        auth_type: node.auth_type.as_str(),
-                        tags: &node.tags,
-                        jump: node.jump.as_deref(),
-                    };
-                    let line = serde_json::to_string(&item)
-                        .map_err(|e| AppError::Message(e.to_string()))?;
-                    if idx + 1 < cfg.nodes.len() {
-                        println!("  {line},");
-                    } else {
-                        println!("  {line}");
-                    }
-                }
-                println!("]");
-            }
-            OutputFormat::Text => {
-                for (idx, node) in cfg.nodes.iter().enumerate() {
-                    let id = idx + 1;
-                    let tags_suffix = if node.tags.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [tags:{}]", node.tags)
-                    };
-                    let jump_suffix = node
-                        .jump
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .map(|j| format!(" [jump:{j}]"))
-                        .unwrap_or_default();
-                    println!(
-                        "[{id}] {} ({}:{}) [{}] [{}]{tags_suffix}{jump_suffix}",
-                        node.name,
-                        node.host,
-                        node.port,
-                        node.group,
-                        node.auth_type.as_str()
-                    );
-                }
-            }
-        }
-        return Ok(0);
+        return handle_list(&ctx);
     }
 
     let local_forwards = args
@@ -213,15 +126,15 @@ fn run() -> Result<i32, AppError> {
         .iter()
         .map(|s| parse_remote_forward(s))
         .collect::<Result<Vec<_>, _>>()?;
-    if args.keyword.is_none()
-        && (!local_forwards.is_empty()
-            || !dynamic_forwards.is_empty()
-            || !remote_forwards.is_empty()
-            || args.no_shell
-            || args.sftp
-            || args.put.is_some()
-            || args.get.is_some())
-    {
+    let has_tunnel_or_ops = !local_forwards.is_empty()
+        || !dynamic_forwards.is_empty()
+        || !remote_forwards.is_empty()
+        || args.no_shell
+        || args.sftp
+        || args.put.is_some()
+        || args.get.is_some();
+
+    if args.keyword.is_none() && has_tunnel_or_ops {
         return Err(AppError::Message(
             "-L / -D / -R / -N / --sftp / --put / --get 需要指定目标节点关键词".to_string(),
         ));
@@ -229,259 +142,500 @@ fn run() -> Result<i32, AppError> {
 
     let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
 
-    if let Some(keyword) = args.keyword {
+    if let Some(keyword) = &args.keyword {
         for note in &resolved.notes {
             eprintln!("{note}");
         }
         let raw = fs::read_to_string(&resolved.path)?;
         let cfg = parse_config_str(&raw)?;
-        let matches: Vec<(usize, &_)> = cfg
+        let matches: Vec<(usize, &Node)> = cfg
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| node_matches_filter(n, &keyword, None))
+            .filter(|(_, n)| node_matches_filter(n, keyword, None))
             .collect();
+        return dispatch_matched_nodes(&matches, &args, &cfg, &home);
+    }
 
-        match matches.len() {
-            0 => return Err(AppError::Message(format!("无匹配节点: {keyword}"))),
-            _ if args.put.is_some() => {
-                let put_args = args.put.unwrap();
-                let local = PathBuf::from(&put_args[0]);
-                let remote = &put_args[1];
-                let known_hosts = default_known_hosts_path(&home);
-                let rt = tokio::runtime::Runtime::new()?;
-                if matches.len() == 1 {
-                    let (_idx, node) = matches[0];
-                    let cancel = AtomicBool::new(false);
-                    let is_tty = io::stderr().is_terminal();
-                    let mut progress_cb = make_tty_progress_cb("上传", &node.name);
-                    let summary = rt.block_on(upload_path_to_node(
-                        &cfg,
-                        node,
-                        &known_hosts,
-                        &TtyPrompter,
-                        &local,
-                        remote,
-                        args.recursive,
-                        ConnectOptions::for_node(node),
-                        &cancel,
-                        is_tty.then_some(&mut progress_cb),
-                    ))?;
-                    if is_tty {
-                        eprintln!();
-                    }
-                    println!(
-                        "已上传 {} -> {}:{remote} ({} 文件, {} 字节)",
-                        local.display(),
-                        node.name,
-                        summary.files,
-                        summary.bytes
-                    );
-                    return Ok(0);
-                }
+    ssh_manager::tui::run_tui(resolved)
+}
 
-                let target_nodes: Vec<_> = matches.iter().map(|(_, n)| (*n).clone()).collect();
-                let outcomes = rt.block_on(upload_path_to_nodes_parallel(
-                    &cfg,
-                    &target_nodes,
-                    &known_hosts,
-                    Arc::new(TtyPrompter),
-                    &local,
-                    remote,
-                    args.recursive,
-                    args.parallel,
-                    ConnectOptions::default(),
-                ));
-                match args.format {
-                    OutputFormat::Json => {
-                        let json = serde_json::to_string_pretty(&outcomes)
-                            .map_err(|e| AppError::Message(e.to_string()))?;
-                        println!("{json}");
-                    }
-                    OutputFormat::Text => {
-                        for o in &outcomes {
-                            if o.ok {
-                                println!("[{}] 已上传 {} 文件 ({} 字节)", o.node, o.files, o.bytes);
-                            } else if let Some(err) = &o.error {
-                                eprintln!("[{}] 上传失败: {err}", o.node);
-                            }
-                        }
-                    }
-                }
-                let all_ok = outcomes.iter().all(|o| o.ok);
-                return Ok(if all_ok { 0 } else { 1 });
-            }
-            1 if args.get.is_some() => {
-                let (_idx, node) = matches[0];
-                let get_args = args.get.unwrap();
-                let remote = &get_args[0];
-                let local = PathBuf::from(&get_args[1]);
-                let known_hosts = default_known_hosts_path(&home);
-                let rt = tokio::runtime::Runtime::new()?;
-                let cancel = AtomicBool::new(false);
-                let is_tty = io::stderr().is_terminal();
-                let mut progress_cb = make_tty_progress_cb("下载", &node.name);
-                let summary = rt.block_on(download_path_from_node(
-                    &cfg,
-                    node,
-                    &known_hosts,
-                    &TtyPrompter,
-                    remote,
-                    &local,
-                    args.recursive,
-                    ConnectOptions::for_node(node),
-                    &cancel,
-                    is_tty.then_some(&mut progress_cb),
-                ))?;
-                if is_tty {
-                    eprintln!();
-                }
-                println!(
-                    "已下载 {}:{remote} -> {} ({} 文件, {} 字节)",
-                    node.name,
-                    local.display(),
-                    summary.files,
-                    summary.bytes
-                );
-                return Ok(0);
-            }
-            count if args.get.is_some() => {
-                return Err(AppError::Message(format!(
-                    "--get 下载需要唯一匹配节点（当前匹配 {count} 个），请使用更精确的关键词"
-                )));
-            }
-            1 if args.sftp => {
-                let (_idx, node) = matches[0];
-                let known_hosts = default_known_hosts_path(&home);
-                let rt = tokio::runtime::Runtime::new()?;
-                let client = rt.block_on(SftpClient::connect_node(
-                    &cfg,
-                    node,
-                    &known_hosts,
-                    &home,
-                    &TtyPrompter,
-                    ConnectOptions::for_node(node),
-                ))?;
-                return rt.block_on(run_sftp_shell(client, &node.name));
-            }
-            count if args.sftp => {
-                return Err(AppError::Message(format!(
-                    "--sftp 交互模式需要唯一匹配节点（当前匹配 {count} 个），请使用更精确的关键词"
-                )));
-            }
-            1 if args.command.is_empty() || args.format == OutputFormat::Text => {
-                let (_idx, node) = matches[0];
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                let _ = record_connection(&default_history_path(&home), &node.name, &node.host, ts);
-                let known_hosts = default_known_hosts_path(&home);
-                let rt = tokio::runtime::Runtime::new()?;
-                let mode = if args.no_shell && args.command.is_empty() {
-                    eprintln!("建立隧道连接: {} ({}:{})", node.name, node.host, node.port);
-                    TunnelSessionMode::NoCommand
-                } else if args.command.is_empty() {
-                    println!("连接: {} ({}:{})", node.name, node.host, node.port);
-                    TunnelSessionMode::Interactive(SessionIo::Stdio)
+/// `--validate`: 仅校验已存在的配置文件,不自动创建。
+fn handle_validate(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
+    let target = resolve_existing_config(
+        ctx.args.config.as_deref(),
+        ctx.env_conf.as_deref(),
+        ctx.home,
+        ctx.cwd,
+    );
+    let Some(path) = target.as_ref().filter(|p| p.is_file()).cloned() else {
+        let shown = target
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "~/.config/ssh-manager/config.yaml".to_string());
+        return Err(AppError::ConfigNotFound(shown));
+    };
+    let raw = fs::read_to_string(&path)
+        .map_err(|_| AppError::ConfigUnreadable(path.display().to_string()))?;
+    let cfg = validate_config_str(&raw)?;
+    println!("配置有效: {} 个节点", cfg.nodes.len());
+    Ok(0)
+}
+
+/// `--import-ssh-config [file]`: 导入 `~/.ssh/config` 的 Host 条目,备份后写回。
+fn handle_import_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
+    let raw = ctx.args.import_ssh_config.as_deref().unwrap();
+    let ssh_path = if raw.trim().is_empty() {
+        ctx.home.join(".ssh").join("config")
+    } else {
+        PathBuf::from(raw)
+    };
+    if !ssh_path.is_file() {
+        return Err(AppError::Message(format!(
+            "SSH config not found: {}",
+            ssh_path.display()
+        )));
+    }
+
+    let resolved = init_config(
+        ctx.args.config.as_deref(),
+        ctx.env_conf.as_deref(),
+        ctx.home,
+        ctx.cwd,
+    )?;
+    for note in &resolved.notes {
+        eprintln!("{note}");
+    }
+    let raw_cfg = fs::read_to_string(&resolved.path)?;
+    let existing = parse_config_str(&raw_cfg)?;
+    let (imported, skipped) = import_ssh_config_from_path(&ssh_path, &existing, ctx.home)?;
+
+    if !imported.is_empty() {
+        backup_config(&resolved.path)?;
+        let mut updated = raw_cfg;
+        for node in &imported {
+            updated = append_node_preserving_comments(&updated, node);
+        }
+        fs::write(&resolved.path, updated)?;
+        let _ = enforce_permissions_600(&resolved.path);
+        let skipped_note = if skipped > 0 {
+            format!(" (跳过 {skipped} 个重复项)")
+        } else {
+            String::new()
+        };
+        println!(
+            "从 {} 导入了 {} 个主机{skipped_note}",
+            ssh_path.display(),
+            imported.len()
+        );
+    } else if skipped > 0 {
+        println!("所有 {skipped} 个主机均已存在,未重复导入");
+    } else {
+        println!("未找到可导入的主机条目");
+    }
+    Ok(0)
+}
+
+/// `--export-ssh-config`: 将节点导出为 `~/.ssh/config` 格式。
+fn handle_export_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
+    let resolved = init_config(
+        ctx.args.config.as_deref(),
+        ctx.env_conf.as_deref(),
+        ctx.home,
+        ctx.cwd,
+    )?;
+    let raw = fs::read_to_string(&resolved.path)?;
+    let cfg = parse_config_str(&raw)?;
+    print!("{}", export_ssh_config_str(&cfg));
+    Ok(0)
+}
+
+/// `--list [--format text|json]`: 列出节点。
+fn handle_list(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
+    let resolved = init_config(
+        ctx.args.config.as_deref(),
+        ctx.env_conf.as_deref(),
+        ctx.home,
+        ctx.cwd,
+    )?;
+    let raw = fs::read_to_string(&resolved.path)?;
+    let cfg = parse_config_str(&raw)?;
+    match ctx.args.format {
+        OutputFormat::Json => {
+            render_list_json(&cfg)?;
+        }
+        OutputFormat::Text => {
+            for (idx, node) in cfg.nodes.iter().enumerate() {
+                let id = idx + 1;
+                let tags_suffix = if node.tags.is_empty() {
+                    String::new()
                 } else {
-                    TunnelSessionMode::Exec {
-                        command: args.command.join(" "),
-                        io: ExecIo::Stdio,
-                    }
+                    format!(" [tags:{}]", node.tags)
                 };
-                let mut forwards = ForwardConfig {
-                    locals: local_forwards,
-                    dynamics: dynamic_forwards,
-                    remotes: remote_forwards,
-                };
-                for raw_rule in &node.forwards {
-                    match parse_tunnel_rule(raw_rule)? {
-                        TunnelRule::Local(s) => forwards.locals.push(s),
-                        TunnelRule::Dynamic(s) => forwards.dynamics.push(s),
-                        TunnelRule::Remote(s) => forwards.remotes.push(s),
-                    }
-                }
-                return rt.block_on(run_node_with_forwards(
-                    &cfg,
-                    node,
-                    &known_hosts,
-                    &TtyPrompter,
-                    &forwards,
-                    mode,
-                    ConnectOptions::for_node(node),
-                ));
+                let jump_suffix = node
+                    .jump
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|j| format!(" [jump:{j}]"))
+                    .unwrap_or_default();
+                println!(
+                    "[{id}] {} ({}:{}) [{}] [{}]{tags_suffix}{jump_suffix}",
+                    node.name,
+                    node.host,
+                    node.port,
+                    node.group,
+                    node.auth_type.as_str()
+                );
             }
-            _ if !args.command.is_empty() => {
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                let history_path = default_history_path(&home);
-                let target_nodes: Vec<_> = matches
-                    .iter()
-                    .map(|(_, node)| {
-                        let _ = record_connection(&history_path, &node.name, &node.host, ts);
-                        (*node).clone()
-                    })
-                    .collect();
-                let known_hosts = default_known_hosts_path(&home);
-                let command = args.command.join(" ");
-                let rt = tokio::runtime::Runtime::new()?;
-                let outcomes = rt.block_on(exec_nodes_parallel(
-                    &cfg,
-                    &target_nodes,
-                    &known_hosts,
-                    Arc::new(TtyPrompter),
-                    &command,
-                    args.parallel,
-                    ConnectOptions::default(),
-                ));
+        }
+    }
+    Ok(0)
+}
 
-                match args.format {
-                    OutputFormat::Json => {
-                        let json = serde_json::to_string_pretty(&outcomes)
-                            .map_err(|e| AppError::Message(e.to_string()))?;
-                        println!("{json}");
-                    }
-                    OutputFormat::Text => {
-                        for outcome in &outcomes {
-                            print_prefixed_output(&outcome.name, &outcome.stdout, false);
-                            print_prefixed_output(&outcome.name, &outcome.stderr, true);
-                            if let Some(err) = &outcome.error {
-                                eprintln!("[{}] 错误: {err}", outcome.name);
-                            } else if outcome.exit_code != 0 && outcome.stderr.trim().is_empty() {
-                                eprintln!("[{}] 退出码: {}", outcome.name, outcome.exit_code);
-                            }
-                        }
-                    }
+fn render_list_json(cfg: &ConfigFile) -> Result<(), AppError> {
+    println!("[");
+    for (idx, node) in cfg.nodes.iter().enumerate() {
+        let item = JsonNodeItem {
+            id: idx + 1,
+            name: &node.name,
+            group: &node.group,
+            host: &node.host,
+            port: node.port,
+            auth_type: node.auth_type.as_str(),
+            tags: &node.tags,
+            jump: node.jump.as_deref(),
+        };
+        let line = serde_json::to_string(&item).map_err(|e| AppError::Message(e.to_string()))?;
+        if idx + 1 < cfg.nodes.len() {
+            println!("  {line},");
+        } else {
+            println!("  {line}");
+        }
+    }
+    println!("]");
+    Ok(())
+}
+
+/// 按 keyword 匹配到的节点数 + 当前 CLI 选项,分发到 put/get/sftp/exec/默认交互。
+/// 各子函数共享同一份解析好的 forward 与 home/known_hosts。
+fn dispatch_matched_nodes(
+    matches: &[(usize, &Node)],
+    args: &CliArgs,
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+) -> Result<i32, AppError> {
+    if matches.is_empty() {
+        return Err(AppError::Message("无匹配节点".to_string()));
+    }
+    if args.put.is_some() {
+        return handle_put_matched(matches, args, cfg, home);
+    }
+    if args.get.is_some() {
+        return handle_get_matched(matches, args, cfg, home);
+    }
+    if args.sftp {
+        return handle_sftp_matched(matches, args, cfg, home);
+    }
+    if !args.command.is_empty() {
+        return handle_exec_matched(matches, args, cfg, home);
+    }
+    handle_interactive_matched(matches, args, cfg, home)
+}
+
+fn handle_put_matched(
+    matches: &[(usize, &Node)],
+    args: &CliArgs,
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+) -> Result<i32, AppError> {
+    let put_args = args.put.as_ref().unwrap();
+    let local = PathBuf::from(&put_args[0]);
+    let remote = &put_args[1];
+    let known_hosts = default_known_hosts_path(home);
+    let rt = tokio::runtime::Runtime::new()?;
+
+    if matches.len() == 1 {
+        let (_idx, node) = matches[0];
+        let cancel = AtomicBool::new(false);
+        let is_tty = io::stderr().is_terminal();
+        let mut progress_cb = make_tty_progress_cb("上传", &node.name);
+        let summary = rt.block_on(upload_path_to_node(
+            cfg,
+            node,
+            &known_hosts,
+            &TtyPrompter,
+            &local,
+            remote,
+            args.recursive,
+            ConnectOptions::for_node(node),
+            &cancel,
+            is_tty.then_some(&mut progress_cb),
+        ))?;
+        if is_tty {
+            eprintln!();
+        }
+        println!(
+            "已上传 {} -> {}:{remote} ({} 文件, {} 字节)",
+            local.display(),
+            node.name,
+            summary.files,
+            summary.bytes
+        );
+        return Ok(0);
+    }
+
+    let target_nodes: Vec<_> = matches.iter().map(|(_, n)| (*n).clone()).collect();
+    let outcomes = rt.block_on(upload_path_to_nodes_parallel(
+        cfg,
+        &target_nodes,
+        &known_hosts,
+        Arc::new(TtyPrompter),
+        &local,
+        remote,
+        args.recursive,
+        args.parallel,
+        ConnectOptions::default(),
+    ));
+    match args.format {
+        OutputFormat::Json => {
+            let json = serde_json::to_string_pretty(&outcomes)
+                .map_err(|e| AppError::Message(e.to_string()))?;
+            println!("{json}");
+        }
+        OutputFormat::Text => {
+            for o in &outcomes {
+                if o.ok {
+                    println!("[{}] 已上传 {} 文件 ({} 字节)", o.node, o.files, o.bytes);
+                } else if let Some(err) = &o.error {
+                    eprintln!("[{}] 上传失败: {err}", o.node);
                 }
-
-                let fail_code = outcomes
-                    .iter()
-                    .find(|o| o.error.is_some() || o.exit_code != 0)
-                    .map(|o| if o.exit_code != 0 { o.exit_code } else { 1 });
-                return Ok(fail_code.unwrap_or(0));
             }
-            count => {
-                println!("找到 {count} 个匹配节点:");
-                for (idx, node) in matches {
-                    println!(
-                        "  [{}] {} ({}:{}) [{}]",
-                        idx + 1,
-                        node.name,
-                        node.host,
-                        node.port,
-                        node.group
-                    );
+        }
+    }
+    let all_ok = outcomes.iter().all(|o| o.ok);
+    Ok(if all_ok { 0 } else { 1 })
+}
+
+fn handle_get_matched(
+    matches: &[(usize, &Node)],
+    args: &CliArgs,
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+) -> Result<i32, AppError> {
+    let count = matches.len();
+    if count != 1 {
+        return Err(AppError::Message(format!(
+            "--get 下载需要唯一匹配节点(当前匹配 {count} 个),请使用更精确的关键词"
+        )));
+    }
+    let (_idx, node) = matches[0];
+    let get_args = args.get.as_ref().unwrap();
+    let remote = &get_args[0];
+    let local = PathBuf::from(&get_args[1]);
+    let known_hosts = default_known_hosts_path(home);
+    let rt = tokio::runtime::Runtime::new()?;
+    let cancel = AtomicBool::new(false);
+    let is_tty = io::stderr().is_terminal();
+    let mut progress_cb = make_tty_progress_cb("下载", &node.name);
+    let summary = rt.block_on(download_path_from_node(
+        cfg,
+        node,
+        &known_hosts,
+        &TtyPrompter,
+        remote,
+        &local,
+        args.recursive,
+        ConnectOptions::for_node(node),
+        &cancel,
+        is_tty.then_some(&mut progress_cb),
+    ))?;
+    if is_tty {
+        eprintln!();
+    }
+    println!(
+        "已下载 {}:{remote} -> {} ({} 文件, {} 字节)",
+        node.name,
+        local.display(),
+        summary.files,
+        summary.bytes
+    );
+    Ok(0)
+}
+
+fn handle_sftp_matched(
+    matches: &[(usize, &Node)],
+    args: &CliArgs,
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+) -> Result<i32, AppError> {
+    let count = matches.len();
+    if count != 1 {
+        return Err(AppError::Message(format!(
+            "--sftp 交互模式需要唯一匹配节点(当前匹配 {count} 个),请使用更精确的关键词"
+        )));
+    }
+    let (_idx, node) = matches[0];
+    let known_hosts = default_known_hosts_path(home);
+    let rt = tokio::runtime::Runtime::new()?;
+    let client = rt.block_on(SftpClient::connect_node(
+        cfg,
+        node,
+        &known_hosts,
+        home,
+        &TtyPrompter,
+        ConnectOptions::for_node(node),
+    ))?;
+    let _ = args; // 保留参数以便未来扩展 --sftp 的选项
+    rt.block_on(run_sftp_shell(client, &node.name))
+}
+
+/// 多节点并行 exec:记录连接历史 + 捕获结果 + 按退出码归口。
+fn handle_exec_matched(
+    matches: &[(usize, &Node)],
+    args: &CliArgs,
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+) -> Result<i32, AppError> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let history_path = default_history_path(home);
+    let target_nodes: Vec<_> = matches
+        .iter()
+        .map(|(_, node)| {
+            let _ = record_connection(&history_path, &node.name, &node.host, ts);
+            (*node).clone()
+        })
+        .collect();
+    let known_hosts = default_known_hosts_path(home);
+    let command = args.command.join(" ");
+    let rt = tokio::runtime::Runtime::new()?;
+    let outcomes = rt.block_on(exec_nodes_parallel(
+        cfg,
+        &target_nodes,
+        &known_hosts,
+        Arc::new(TtyPrompter),
+        &command,
+        args.parallel,
+        ConnectOptions::default(),
+    ));
+
+    match args.format {
+        OutputFormat::Json => {
+            let json = serde_json::to_string_pretty(&outcomes)
+                .map_err(|e| AppError::Message(e.to_string()))?;
+            println!("{json}");
+        }
+        OutputFormat::Text => {
+            for outcome in &outcomes {
+                print_prefixed_output(&outcome.name, &outcome.stdout, false);
+                print_prefixed_output(&outcome.name, &outcome.stderr, true);
+                if let Some(err) = &outcome.error {
+                    eprintln!("[{}] 错误: {err}", outcome.name);
+                } else if outcome.exit_code != 0 && outcome.stderr.trim().is_empty() {
+                    eprintln!("[{}] 退出码: {}", outcome.name, outcome.exit_code);
                 }
-                println!("\n请运行 sshm 进入交互界面选择，或输入更精确的关键词");
-                return Ok(1);
             }
         }
     }
 
-    ssh_manager::tui::run_tui(resolved)
+    let fail_code = outcomes
+        .iter()
+        .find(|o| o.error.is_some() || o.exit_code != 0)
+        .map(|o| if o.exit_code != 0 { o.exit_code } else { 1 });
+    Ok(fail_code.unwrap_or(0))
+}
+
+/// 默认交互路径:
+/// - 单匹配 + 无命令 + text 格式 → 打开交互式 PTY(支持 `-L`/`-D`/`-R`/`-N` 隧道)
+/// - 多匹配 → 列出选项
+fn handle_interactive_matched(
+    matches: &[(usize, &Node)],
+    args: &CliArgs,
+    cfg: &ConfigFile,
+    home: &std::path::Path,
+) -> Result<i32, AppError> {
+    let count = matches.len();
+    if count > 1 && (args.command.is_empty() || args.format == OutputFormat::Text) {
+        println!("找到 {count} 个匹配节点:");
+        for (idx, node) in matches {
+            println!(
+                "  [{}] {} ({}:{}) [{}]",
+                idx + 1,
+                node.name,
+                node.host,
+                node.port,
+                node.group
+            );
+        }
+        println!("\n请运行 sshm 进入交互界面选择,或输入更精确的关键词");
+        return Ok(1);
+    }
+
+    let (_idx, node) = matches[0];
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let _ = record_connection(&default_history_path(home), &node.name, &node.host, ts);
+    let known_hosts = default_known_hosts_path(home);
+    let rt = tokio::runtime::Runtime::new()?;
+
+    let mode = if args.no_shell && args.command.is_empty() {
+        eprintln!("建立隧道连接: {} ({}:{})", node.name, node.host, node.port);
+        TunnelSessionMode::NoCommand
+    } else if args.command.is_empty() {
+        println!("连接: {} ({}:{})", node.name, node.host, node.port);
+        TunnelSessionMode::Interactive(SessionIo::Stdio)
+    } else {
+        TunnelSessionMode::Exec {
+            command: args.command.join(" "),
+            io: ExecIo::Stdio,
+        }
+    };
+
+    let forwards = collect_forwards_from_args_and_node(args, node)?;
+    rt.block_on(run_node_with_forwards(
+        cfg,
+        node,
+        &known_hosts,
+        &TtyPrompter,
+        &forwards,
+        mode,
+        ConnectOptions::for_node(node),
+    ))
+}
+
+/// 把 CLI 的 `-L` / `-D` / `-R` 参数与节点 `forwards` 配置合并成 `ForwardConfig`。
+fn collect_forwards_from_args_and_node(
+    args: &CliArgs,
+    node: &Node,
+) -> Result<ForwardConfig, AppError> {
+    let mut forwards = ForwardConfig {
+        locals: args
+            .local_forwards
+            .iter()
+            .map(|s| parse_local_forward(s))
+            .collect::<Result<Vec<_>, _>>()?,
+        dynamics: args
+            .dynamic_forwards
+            .iter()
+            .map(|s| parse_dynamic_forward(s))
+            .collect::<Result<Vec<_>, _>>()?,
+        remotes: args
+            .remote_forwards
+            .iter()
+            .map(|s| parse_remote_forward(s))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    for raw_rule in &node.forwards {
+        match parse_tunnel_rule(raw_rule)? {
+            TunnelRule::Local(s) => forwards.locals.push(s),
+            TunnelRule::Dynamic(s) => forwards.dynamics.push(s),
+            TunnelRule::Remote(s) => forwards.remotes.push(s),
+        }
+    }
+    Ok(forwards)
 }
 
 fn make_tty_progress_cb<'a>(
