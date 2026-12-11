@@ -363,6 +363,8 @@ pub struct SnippetsState {
     pub adding: Option<SnippetAddDraft>,
     pub filter: TextInput,
     pub searching: bool,
+    pub local_cursor: usize,
+    pub remote_cursor: usize,
     pub config_dir: std::path::PathBuf,
 }
 
