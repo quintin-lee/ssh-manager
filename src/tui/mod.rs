@@ -1,6 +1,7 @@
 pub mod app_loop;
 pub mod app_state;
 pub mod app_ui;
+pub mod connect;
 pub mod events;
 pub mod filter;
 pub mod form;
@@ -12,11 +13,10 @@ pub mod terminal;
 pub mod theme;
 pub mod tree;
 pub mod ui_helpers;
+pub mod workspace;
 
 /// 由子模块重新导出，供 TUI 主循环与外部调用者直接使用（保持与原扁平 `mod.rs` 的公共 API 兼容）。
-pub use crate::tui::app_loop::{
-    handle_tunnels_key, handle_workspace_global_key, open_tunnels_modal, run_tui,
-};
+pub use crate::tui::app_loop::run_tui;
 pub use crate::tui::app_state::sanitize_base64_paste;
 pub use crate::tui::app_state::{
     handle_list_key_event, ActiveAuthPrompt, AuthPromptReply, AuthPromptRequest, ConnectingInfo,
@@ -29,10 +29,16 @@ pub use crate::tui::app_ui::{
     handle_terminal_copy_or_scroll_key, load_snippets_for_config, open_export_prompt,
     open_import_prompt, TerminalCopyAction,
 };
+pub use crate::tui::connect::{handle_tunnels_key, open_tunnels_modal};
 pub use crate::tui::events::{
     current_unix_ts, handle_auth_prompt_key, handle_workspace_mouse_event, resolve_history_node,
 };
 pub use crate::tui::ui_helpers::{
     load_sidebar_width_pct, save_sidebar_width_pct, save_terminal_log_in_dir,
     write_suspend_sequence,
+};
+pub use crate::tui::workspace::{
+    handle_workspace_global_key, workspace_resize_sidebar, workspace_swap_panes,
+    workspace_toggle_compose, workspace_toggle_mouse, workspace_toggle_sidebar,
+    workspace_toggle_split,
 };
