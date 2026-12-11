@@ -32,7 +32,7 @@ EOF
 
 sshm --config "${TMP_DIR}/test-config.yaml" --validate
 json_out=$(sshm --config "${TMP_DIR}/test-config.yaml" --list --format json)
-echo "$json_out" | grep -q '"name":"web-1"'
+grep -q '"name":"web-1"' <<< "$json_out"
 if command -v python3 >/dev/null 2>&1; then
     printf '%s\n' "$json_out" | python3 -m json.tool >/dev/null
 fi
@@ -45,7 +45,8 @@ Host demo
 EOF
 echo "nodes:" > "${TMP_DIR}/imported.yaml"
 sshm --config "${TMP_DIR}/imported.yaml" --import-ssh-config "${TMP_DIR}/ssh_config"
-sshm --config "${TMP_DIR}/imported.yaml" --export-ssh-config | grep -q "User tester"
+sshm --config "${TMP_DIR}/imported.yaml" --export-ssh-config > "${TMP_DIR}/exported"
+grep -q "User tester" "${TMP_DIR}/exported"
 echo "CLI checks: OK"
 
 echo "=== Verifying completions & manpage ==="

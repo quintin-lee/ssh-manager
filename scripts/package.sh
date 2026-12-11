@@ -122,7 +122,7 @@ build_deb() {
         echo "Building .deb package (${DEB_ARCH})..."
         DEB_DIR="${BUILD_DIR}/deb"
         mkdir -p "${DEB_DIR}/DEBIAN"
-        cp -r "${STAGING_DIR}/"* "${DEB_DIR}/"
+        cp -R "${STAGING_DIR}/"* "${DEB_DIR}/"
         cat > "${DEB_DIR}/DEBIAN/control" << EOF
 Package: ${APP_NAME}
 Version: ${APP_VERSION}-${RELEASE}
@@ -146,7 +146,7 @@ build_rpm() {
         mkdir -p "${RPM_ROOT}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
         TAR_NAME="${APP_NAME}-${APP_VERSION}"
         mkdir -p "${RPM_ROOT}/BUILD/${TAR_NAME}"
-        cp -r "${STAGING_DIR}/"* "${RPM_ROOT}/BUILD/${TAR_NAME}/"
+        cp -R "${STAGING_DIR}/"* "${RPM_ROOT}/BUILD/${TAR_NAME}/"
 
         cat > "${RPM_ROOT}/SPECS/${APP_NAME}.spec" << EOF
 Name:       ${APP_NAME}

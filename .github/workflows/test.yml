@@ -26,15 +26,26 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install tools (macOS)
+      - name: Install shellcheck (macOS)
         if: runner.os == 'macOS'
-        run: brew install shellcheck bats-core
+        run: |
+          SC_VER=0.12.0
+          case "$(uname -m)" in
+            arm64|aarch64) SC_ARCH=aarch64 ;;
+            *)              SC_ARCH=x86_64 ;;
+          esac
+          curl -sSL --fail -o /tmp/sc.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SC_VER}/shellcheck-v${SC_VER}.darwin.${SC_ARCH}.tar.xz"
+          mkdir -p /tmp/sc && tar -xJf /tmp/sc.tar.xz -C /tmp/sc
+          echo "/tmp/sc/shellcheck-v${SC_VER}" >> "$GITHUB_PATH"
+          brew install bats-core
 
-      - name: Install tools (Linux)
+      - name: Install shellcheck (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq || true
-          sudo apt-get install -y -qq shellcheck
+          SC_VER=0.12.0
+          curl -sSL --fail -o /tmp/sc.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SC_VER}/shellcheck-v${SC_VER}.linux.x86_64.tar.xz"
+          mkdir -p /tmp/sc && tar -xJf /tmp/sc.tar.xz -C /tmp/sc
+          echo "/tmp/sc/shellcheck-v${SC_VER}" >> "$GITHUB_PATH"
           git clone --depth 1 https://github.com/bats-core/bats-core.git /tmp/bats-core
           cd /tmp/bats-core && sudo ./install.sh /usr/local
 
