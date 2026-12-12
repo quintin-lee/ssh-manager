@@ -8,6 +8,8 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 
+[English](./README.en.md) | [中文](./README.md)
+
 ## 项目状态
 
 - **稳定性**：纯 Rust 单二进制重构完成，零外部运行时依赖（无需 `bash 4.2+`、`expect`、`ssh` 或 `ping`），覆盖完整的 Rust 单元测试、内嵌 Mock SSH 集成测试、TUI 渲染测试及 CLI 黑盒测试
