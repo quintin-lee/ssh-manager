@@ -54,6 +54,7 @@ impl I18n {
     }
 
     fn load_locale(locale: &str) -> Result<Value, Box<dyn std::error::Error>> {
+        // 1. 优先尝试外部文件（允许用户自定义覆盖）
         let mut candidates: Vec<PathBuf> = vec![
             PathBuf::from(format!("locales/{locale}.json")),
             PathBuf::from(format!("./locales/{locale}.json")),
@@ -65,18 +66,25 @@ impl I18n {
             }
         }
 
-        let mut last_err = None;
-        for path in candidates {
+        for path in &candidates {
             if path.is_file() {
-                match std::fs::read_to_string(&path) {
-                    Ok(content) => return serde_json::from_str(&content).map_err(Into::into),
-                    Err(e) => last_err = Some(e),
+                if let Ok(content) = std::fs::read_to_string(path) {
+                    if let Ok(v) = serde_json::from_str(&content) {
+                        return Ok(v);
+                    }
                 }
             }
         }
-        Err(last_err
-            .map(|e| format!("failed to load locale {locale}: {e}").into())
-            .unwrap_or_else(|| format!("locale file not found for {locale}").into()))
+
+        // 2. 回退到编译时嵌入的语言包（打包安装后也能正常工作）
+        let embedded = match locale {
+            "zh-CN" | "zh" => Some(include_str!("../locales/zh-CN.json")),
+            _ => Some(include_str!("../locales/en-US.json")),
+        };
+        if let Some(content) = embedded {
+            return serde_json::from_str(content).map_err(Into::into);
+        }
+        Err(format!("locale not found for {locale}").into())
     }
 }
 
