@@ -373,7 +373,8 @@ fn handle_put_matched(
         let (_idx, node) = matches[0];
         let cancel = AtomicBool::new(false);
         let is_tty = io::stderr().is_terminal();
-        let mut progress_cb = make_tty_progress_cb(t!("cli.progress_upload").as_str(), &node.name);
+        let progress_label = t!("cli.progress_upload");
+        let mut progress_cb = make_tty_progress_cb(progress_label.as_str(), &node.name);
         let summary = rt.block_on(upload_path_to_node(
             cfg,
             node,
@@ -454,7 +455,8 @@ fn handle_get_matched(
     let rt = tokio::runtime::Runtime::new()?;
     let cancel = AtomicBool::new(false);
     let is_tty = io::stderr().is_terminal();
-    let mut progress_cb = make_tty_progress_cb(t!("cli.progress_download").as_str(), &node.name);
+    let progress_label = t!("cli.progress_download");
+    let mut progress_cb = make_tty_progress_cb(progress_label.as_str(), &node.name);
     let summary = rt.block_on(download_path_from_node(
         cfg,
         node,

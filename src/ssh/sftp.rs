@@ -1,5 +1,6 @@
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
+use crate::t;
 use crate::ssh::client::SshClientHandler;
 use crate::ssh::jump::ConnectedChain;
 use crate::ssh::{establish_connection, ConnectOptions, InteractionPrompt};
@@ -214,14 +215,14 @@ impl SftpClient {
         let channel = handle
             .channel_open_session()
             .await
-            .map_err(|e| AppError::Message(format!("打开 SFTP 会话通道失败: {e}")))?;
+            .map_err(|e| AppError::Message(t!("sftp.open_channel_failed", "e", &e.to_string())))?;
         channel
             .request_subsystem(true, "sftp")
             .await
-            .map_err(|e| AppError::Message(format!("请求 SFTP 子系统失败: {e}")))?;
+            .map_err(|e| AppError::Message(t!("sftp.request_subsystem_failed", "e", &e.to_string())))?;
         let session = SftpSession::new(channel.into_stream())
             .await
-            .map_err(|e| AppError::Message(format!("初始化 SFTP 会话失败: {e}")))?;
+            .map_err(|e| AppError::Message(t!("sftp.init_session_failed", "e", &e.to_string())))?;
         session.set_timeout(30);
         Ok(Self {
             session,
@@ -253,14 +254,14 @@ impl SftpClient {
         self.session
             .canonicalize(path)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 解析路径失败 ({path}): {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.parse_path_failed", "path", &path, "e", &e.to_string())))
     }
 
     pub async fn stat(&self, path: &str) -> Result<FileAttributes, AppError> {
         self.session
             .metadata(path)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 读取属性失败 ({path}): {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.read_attrs_failed", "path", &path, "e", &e.to_string())))
     }
 
     pub async fn is_dir(&self, path: &str) -> bool {
@@ -274,7 +275,7 @@ impl SftpClient {
         self.session
             .try_exists(path)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 检查路径失败 ({path}): {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.check_path_failed", "path", &path, "e", &e.to_string())))
     }
 
     /// Read directory entries (excluding `.` and `..`), sorted with directories first.
@@ -283,7 +284,7 @@ impl SftpClient {
             .session
             .read_dir(path)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 读取目录失败 ({path}): {e}")))?;
+            .map_err(|e| AppError::Message(t!("sftp.read_dir_failed", "path", &path, "e", &e.to_string())))?;
         let mut entries = Vec::new();
         for entry in read_dir {
             let name = entry.file_name();
@@ -309,7 +310,7 @@ impl SftpClient {
         self.session
             .create_dir(path)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 创建目录失败 ({path}): {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.create_dir_failed", "path", &path, "e", &e.to_string())))
     }
 
     /// Create remote directory components if they do not already exist.
@@ -349,14 +350,14 @@ impl SftpClient {
         self.session
             .remove_file(path)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 删除文件失败 ({path}): {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.delete_file_failed", "path", &path, "e", &e.to_string())))
     }
 
     pub async fn remove_dir(&self, path: &str) -> Result<(), AppError> {
         self.session
             .remove_dir(path)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 删除目录失败 ({path}): {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.delete_dir_failed", "path", &path, "e", &e.to_string())))
     }
 
     /// Recursively remove a remote file or directory tree without async recursion boxing.
@@ -387,7 +388,7 @@ impl SftpClient {
 
     pub async fn rename(&self, old_path: &str, new_path: &str) -> Result<(), AppError> {
         self.session.rename(old_path, new_path).await.map_err(|e| {
-            AppError::Message(format!("SFTP 重命名失败 ({old_path} -> {new_path}): {e}"))
+            AppError::Message(t!("sftp.rename_failed", "old_path", &old_path, "new_path", &new_path, "e", &e.to_string()))
         })
     }
 
@@ -399,14 +400,14 @@ impl SftpClient {
         self.session
             .set_metadata(path, attrs)
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 修改权限失败 ({path}): {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.chmod_failed", "path", &path, "e", &e.to_string())))
     }
 
     pub async fn close(&self) -> Result<(), AppError> {
         self.session
             .close()
             .await
-            .map_err(|e| AppError::Message(format!("关闭 SFTP 会话失败: {e}")))
+            .map_err(|e| AppError::Message(t!("sftp.close_session_failed", "e", &e.to_string())))
     }
 
     /// Stream a local file to `remote`, reporting byte progress in 64KB chunks and respecting `cancel`.
@@ -451,13 +452,12 @@ impl SftpClient {
         on_progress: &mut (dyn FnMut(u64, u64) + Send),
     ) -> Result<(u64, bool), AppError> {
         if !local.is_file() {
-            return Err(AppError::Message(format!(
-                "待上传本地文件不存在或不是普通文件: {}",
-                local.display()
-            )));
+            return Err(AppError::Message(
+                t!("sftp.local_file_not_found", "path", local.display().to_string())
+            ));
         }
         if remote.trim().is_empty() {
-            return Err(AppError::Message("远程目标路径不能为空".to_string()));
+            return Err(AppError::Message(t!("sftp.remote_path_empty").to_string()));
         }
         if cancel.load(Ordering::Relaxed) {
             return Err(AppError::Message("Transfer cancelled".to_string()));
@@ -507,7 +507,7 @@ impl SftpClient {
             self.session
                 .create(remote)
                 .await
-                .map_err(|e| AppError::Message(format!("SFTP 打开远端写入失败 ({remote}): {e}")))?
+                .map_err(|e| AppError::Message(t!("sftp.open_write_failed", "remote", &remote, "e", &e.to_string())))?
         };
 
         let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
@@ -528,14 +528,14 @@ impl SftpClient {
             remote_file
                 .write_all(&buf[..n])
                 .await
-                .map_err(|e| AppError::Message(format!("SFTP 写入失败 ({remote}): {e}")))?;
+                .map_err(|e| AppError::Message(t!("sftp.write_failed", "remote", &remote, "e", &e.to_string())))?;
             sent += n as u64;
             on_progress(sent, total);
         }
         remote_file
             .shutdown()
             .await
-            .map_err(|e| AppError::Message(format!("SFTP 关闭远端文件失败 ({remote}): {e}")))?;
+            .map_err(|e| AppError::Message(t!("sftp.close_remote_failed", "remote", &remote, "e", &e.to_string())))?;
 
         #[cfg(unix)]
         {
@@ -591,7 +591,7 @@ impl SftpClient {
         on_progress: &mut (dyn FnMut(u64, u64) + Send),
     ) -> Result<(u64, bool), AppError> {
         if remote.trim().is_empty() {
-            return Err(AppError::Message("远程源路径不能为空".to_string()));
+            return Err(AppError::Message(t!("sftp.source_path_empty").to_string()));
         }
         if cancel.load(Ordering::Relaxed) {
             return Err(AppError::Message("Transfer cancelled".to_string()));
@@ -668,9 +668,9 @@ impl SftpClient {
                 if !opts.resume {
                     let _ = fs::remove_file(&tmp_path);
                 }
-                return Err(AppError::Message(format!(
-                    "SFTP 打开远端读取失败 ({remote}): {e}"
-                )));
+                return Err(AppError::Message(
+                    t!("sftp.open_read_failed", "remote", &remote, "e", &e.to_string())
+                ));
             }
         };
 
@@ -703,7 +703,7 @@ impl SftpClient {
                     if !opts.resume {
                         let _ = fs::remove_file(&tmp_path);
                     }
-                    return Err(AppError::Message(format!("SFTP 读取失败 ({remote}): {e}")));
+                    return Err(AppError::Message(t!("sftp.read_failed", "remote", &remote, "e", &e.to_string())));
                 }
             }
         }
@@ -730,10 +730,7 @@ impl SftpClient {
         on_progress: &mut (dyn FnMut(TransferProgress) + Send),
     ) -> Result<TransferSummary, AppError> {
         if !local.exists() {
-            return Err(AppError::Message(format!(
-                "待上传本地路径不存在: {}",
-                local.display()
-            )));
+            return Err(AppError::Message(t!("sftp.local_path_not_found", "path", local.display().to_string())));
         }
 
         if local.is_file() {
@@ -741,7 +738,7 @@ impl SftpClient {
                 let name = local
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .ok_or_else(|| AppError::Message("无法提取本地文件名".to_string()))?;
+                    .ok_or_else(|| AppError::Message(t!("sftp.cannot_extract_filename").to_string()))?;
                 remote_join(remote, name)
             } else {
                 remote.to_string()
@@ -766,23 +763,17 @@ impl SftpClient {
         }
 
         if !local.is_dir() {
-            return Err(AppError::Message(format!(
-                "不支持的本地路径类型: {}",
-                local.display()
-            )));
+            return Err(AppError::Message(t!("sftp.unsupported_local_path", "path", local.display().to_string())));
         }
         if !recursive {
-            return Err(AppError::Message(format!(
-                "本地路径是目录，请添加 -r/--recursive 上传: {}",
-                local.display()
-            )));
+            return Err(AppError::Message(t!("sftp.local_path_is_dir", "path", local.display().to_string())));
         }
 
         let remote_root = if remote.ends_with('/') {
             let dir_name = local
                 .file_name()
                 .and_then(|s| s.to_str())
-                .ok_or_else(|| AppError::Message("无法提取本地目录名".to_string()))?;
+                .ok_or_else(|| AppError::Message(t!("sftp.cannot_extract_filename").to_string()))?;
             remote_join(remote, dir_name)
         } else {
             remote.to_string()
@@ -865,9 +856,7 @@ impl SftpClient {
         }
 
         if !recursive {
-            return Err(AppError::Message(format!(
-                "远程路径是目录，请添加 -r/--recursive 下载: {remote}"
-            )));
+            return Err(AppError::Message(t!("sftp.remote_path_is_dir", "remote", remote)));
         }
 
         let local_root = if local.exists() && local.is_dir() && remote != "/" {
@@ -945,17 +934,14 @@ impl SftpClient {
                 .await;
         }
         if !local.exists() {
-            return Err(AppError::Message(format!(
-                "待上传本地路径不存在: {}",
-                local.display()
-            )));
+            return Err(AppError::Message(t!("sftp.local_path_not_found", "path", local.display().to_string())));
         }
         if local.is_file() {
             let target = if remote.ends_with('/') || self.is_dir(remote).await {
                 let name = local
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .ok_or_else(|| AppError::Message("无法提取本地文件名".to_string()))?;
+                    .ok_or_else(|| AppError::Message(t!("sftp.cannot_extract_filename").to_string()))?;
                 remote_join(remote, name)
             } else {
                 remote.to_string()
@@ -979,22 +965,16 @@ impl SftpClient {
             });
         }
         if !local.is_dir() {
-            return Err(AppError::Message(format!(
-                "不支持的本地路径类型: {}",
-                local.display()
-            )));
+            return Err(AppError::Message(t!("sftp.unsupported_local_path", "path", local.display().to_string())));
         }
         if !recursive {
-            return Err(AppError::Message(format!(
-                "本地路径是目录，请添加 -r/--recursive 上传: {}",
-                local.display()
-            )));
+            return Err(AppError::Message(t!("sftp.local_path_is_dir", "path", local.display().to_string())));
         }
         let remote_root = if remote.ends_with('/') {
             let dir_name = local
                 .file_name()
                 .and_then(|s| s.to_str())
-                .ok_or_else(|| AppError::Message("无法提取本地目录名".to_string()))?;
+                .ok_or_else(|| AppError::Message(t!("sftp.cannot_extract_filename").to_string()))?;
             remote_join(remote, dir_name)
         } else {
             remote.to_string()
@@ -1050,9 +1030,7 @@ impl SftpClient {
             });
         }
         if !recursive {
-            return Err(AppError::Message(format!(
-                "远程路径是目录，请添加 -r/--recursive 下载: {remote}"
-            )));
+            return Err(AppError::Message(t!("sftp.remote_path_is_dir", "remote", remote)));
         }
         let local_root = if local.exists() && local.is_dir() && remote != "/" {
             local.join(remote_basename(remote)?)

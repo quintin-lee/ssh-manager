@@ -1,5 +1,6 @@
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
+use crate::t;
 use crate::ssh::sftp::{
     temp_download_path, NodeTransferOutcome, SftpClient, TransferProgress, TransferSummary,
 };
@@ -116,12 +117,12 @@ pub async fn upload_path_to_node(
 ) -> Result<TransferSummary, AppError> {
     if !local_path.exists() {
         return Err(AppError::Message(format!(
-            "待上传本地路径不存在: {}",
-            local_path.display()
+            "{}",
+            t!("transfer.local_path_not_found", "0", local_path.display().to_string())
         )));
     }
     if remote_path.trim().is_empty() {
-        return Err(AppError::Message("远程目标路径不能为空".to_string()));
+        return Err(AppError::Message(t!("transfer.remote_path_empty").to_string()));
     }
 
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -178,8 +179,8 @@ async fn exec_upload_file_fallback(
 ) -> Result<u64, AppError> {
     if !local_path.is_file() {
         return Err(AppError::Message(format!(
-            "待上传本地文件不存在或不是普通文件: {}",
-            local_path.display()
+            "{}",
+            t!("transfer.local_file_not_found", "0", local_path.display().to_string())
         )));
     }
     let meta = fs::metadata(local_path)?;
@@ -203,9 +204,9 @@ async fn exec_upload_file_fallback(
             .trim()
             .to_string();
         return Err(AppError::Message(if stderr.is_empty() {
-            format!("远程上传失败 (exit {code})")
+            t!("transfer.remote_upload_failed", "code", code.to_string()).to_string()
         } else {
-            format!("远程上传失败 (exit {code}): {stderr}")
+            t!("transfer.remote_upload_failed_stderr", "code", code.to_string(), "stderr", stderr)
         }));
     }
 
@@ -255,7 +256,7 @@ pub async fn download_path_from_node(
     on_progress: Option<&mut (dyn FnMut(TransferProgress) + Send)>,
 ) -> Result<TransferSummary, AppError> {
     if remote_path.trim().is_empty() {
-        return Err(AppError::Message("远程源路径不能为空".to_string()));
+        return Err(AppError::Message(t!("transfer.remote_source_empty").to_string()));
     }
 
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -337,9 +338,9 @@ async fn exec_download_file_fallback(
                 .trim()
                 .to_string();
             Err(AppError::Message(if stderr.is_empty() {
-                format!("远程下载失败 (exit {code})")
+                t!("transfer.remote_download_failed", "code", code.to_string()).to_string()
             } else {
-                format!("远程下载失败 (exit {code}): {stderr}")
+                t!("transfer.remote_download_failed_stderr", "code", code.to_string(), "stderr", stderr)
             }))
         }
         Err(err) => {
@@ -351,9 +352,9 @@ async fn exec_download_file_fallback(
 
 fn is_sftp_subsystem_unavailable(err: &AppError) -> bool {
     let msg = err.to_string();
-    msg.contains("请求 SFTP 子系统失败")
-        || msg.contains("初始化 SFTP 会话失败")
-        || msg.contains("打开 SFTP 会话通道失败")
+    msg.contains(&t!("transfer.sftp_subsystem_failed"))
+        || msg.contains(&t!("transfer.sftp_session_init_failed"))
+        || msg.contains(&t!("transfer.sftp_channel_open_failed"))
 }
 
 /// Upload `local_path` to multiple nodes concurrently, bounded by `max_parallel`.
