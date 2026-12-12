@@ -1,5 +1,6 @@
 use crate::config::secret::is_secret_reference;
 use crate::error::VERSION;
+use crate::t;
 use crate::probe::resolve_probe_target;
 use crate::ssh::jump::resolve_jump_chain;
 use crate::tui::filter::{collect_group_counts, highlight_byte_ranges};
@@ -179,7 +180,8 @@ pub(crate) fn centered_rect_bounded(
     Rect::new(x, y, w, h)
 }
 
-pub(crate) fn modal_block<'a>(title: &'a str, theme: &ThemePalette) -> Block<'a> {
+pub(crate) fn modal_block<'a>(title: impl AsRef<str> + 'a, theme: &ThemePalette) -> Block<'a> {
+    let title = title.as_ref();
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -195,7 +197,8 @@ pub(crate) fn modal_block<'a>(title: &'a str, theme: &ThemePalette) -> Block<'a>
         ))
 }
 
-pub(crate) fn keycap_spans<'a>(key: &str, label: &str, theme: &ThemePalette) -> Vec<Span<'a>> {
+pub(crate) fn keycap_spans<'a>(key: &str, label: impl AsRef<str>, theme: &ThemePalette) -> Vec<Span<'a>> {
+    let label = label.as_ref();
     let mut out = vec![Span::styled(
         format!(" {key} "),
         Style::default()
@@ -218,8 +221,8 @@ fn format_probe_status_text(status: ProbeStatus, latency_ms: Option<u32>) -> Str
             Some(ms) => format!("Online (Up · {ms}ms)"),
             None => "Online (Up)".to_string(),
         },
-        ProbeStatus::Down => "不可达 (Down)".to_string(),
-        ProbeStatus::Checking => "探测中...".to_string(),
+        ProbeStatus::Down => t!("ui.status.down").to_string(),
+        ProbeStatus::Checking => t!("ui.status.checking").to_string(),
         ProbeStatus::Disabled => "Probe disabled".to_string(),
     }
 }
@@ -332,7 +335,7 @@ fn render_tunnels_modal(
 
     let items: Vec<ListItem<'_>> = if state.rows.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
-            "  当前会话暂无隧道，按 a 新增规则 (例如 L:8080:127.0.0.1:80 / D:1080 / R:9000:127.0.0.1:3000)",
+            t!("ui.tunnel.no_tunnels"),
             Style::default().fg(theme.muted).bg(theme.surface),
         )))]
     } else {
@@ -354,9 +357,9 @@ fn render_tunnels_modal(
                     ("○", theme.muted, "Stopped")
                 };
                 let origin_tag = if row.in_config {
-                    "[配置]"
+                    t!("ui.tunnel.configured").to_string()
                 } else {
-                    "[临时]"
+                    t!("ui.tunnel.temporary").to_string()
                 };
                 let spans = vec![
                     Span::styled(
@@ -404,7 +407,7 @@ fn render_tunnels_modal(
     let mut bottom_lines = Vec::new();
     if let Some(input) = &state.adding {
         let mut add_spans = vec![Span::styled(
-            " 新增规则 (L/D/R): ",
+            t!("ui.tunnel.add_rule"),
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
@@ -426,15 +429,15 @@ fn render_tunnels_modal(
     }
     let mut hint_spans = Vec::new();
     if state.adding.is_some() {
-        hint_spans.extend(keycap_spans("Enter", "创建并启动", theme));
-        hint_spans.extend(keycap_spans("ESC", "取消输入", theme));
+        hint_spans.extend(keycap_spans("Enter", t!("ui.tunnel.create_start"), theme));
+        hint_spans.extend(keycap_spans("ESC", t!("ui.tunnel.cancel_input"), theme));
     } else {
-        hint_spans.extend(keycap_spans("↑↓", "选择", theme));
-        hint_spans.extend(keycap_spans("Enter/Space", "启停", theme));
-        hint_spans.extend(keycap_spans("a", "新建", theme));
-        hint_spans.extend(keycap_spans("s", "存/删配置", theme));
-        hint_spans.extend(keycap_spans("d", "删除", theme));
-        hint_spans.extend(keycap_spans("ESC", "关闭", theme));
+        hint_spans.extend(keycap_spans("↑↓", t!("ui.tunnel.select"), theme));
+        hint_spans.extend(keycap_spans("Enter/Space", t!("ui.tunnel.start_stop"), theme));
+        hint_spans.extend(keycap_spans("a", t!("ui.tunnel.new"), theme));
+        hint_spans.extend(keycap_spans("s", t!("ui.tunnel.save_delete"), theme));
+        hint_spans.extend(keycap_spans("d", t!("ui.tunnel.delete"), theme));
+        hint_spans.extend(keycap_spans("ESC", t!("ui.tunnel.close"), theme));
     }
     bottom_lines.push(Line::from(hint_spans));
     frame.render_widget(
@@ -484,7 +487,7 @@ fn render_command_palette_modal(
             theme.bg,
         ));
         search_spans.push(Span::styled(
-            " 输入关键字检索操作 (如 split / snippet / width)...",
+            t!("ui.tunnel.search_hint"),
             Style::default().fg(theme.muted),
         ));
     } else {
@@ -560,9 +563,9 @@ fn render_command_palette_modal(
         chunks[1],
     );
 
-    let mut hints = keycap_spans("↑↓", "选择", theme);
-    hints.extend(keycap_spans("Enter", "执行", theme));
-    hints.extend(keycap_spans("ESC", "关闭", theme));
+    let mut hints = keycap_spans("↑↓", t!("ui.tunnel.select"), theme);
+    hints.extend(keycap_spans("Enter", t!("ui.tunnel.search"), theme));
+    hints.extend(keycap_spans("ESC", t!("ui.tunnel.close"), theme));
     frame.render_widget(
         Paragraph::new(vec![Line::from(""), Line::from(hints)])
             .style(Style::default().bg(theme.surface)),
@@ -609,9 +612,9 @@ fn render_snippets_modal(
                     let row_bg = if is_sel { theme.sel_bg } else { theme.surface };
                     let marker = if is_sel { "▎ " } else { "  " };
                     let tag = if snip.builtin {
-                        "[内置] "
+                        t!("ui.tunnel.builtin").to_string()
                     } else {
-                        "[自定] "
+                        t!("ui.tunnel.custom").to_string()
                     };
                     let tag_color = if snip.builtin {
                         theme.muted
@@ -667,7 +670,7 @@ fn render_snippets_modal(
     if show_search {
         if let Some(state) = ctx.snippets {
             let mut spans = vec![Span::styled(
-                " / 过滤: ",
+                t!("ui.tunnel.filter"),
                 Style::default()
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
@@ -752,22 +755,22 @@ fn render_snippets_modal(
         }
         lines.push(Line::from(cmd_spans));
         lines.push(Line::from(""));
-        let mut hints = keycap_spans("Tab", "切字段", theme);
-        hints.extend(keycap_spans("Enter", "Next / Save", theme));
-        hints.extend(keycap_spans("ESC", "取消", theme));
+        let mut hints = keycap_spans("Tab", t!("ui.tunnel.switch_field"), theme);
+        hints.extend(keycap_spans("Enter", t!("ui.tunnel.search"), theme));
+        hints.extend(keycap_spans("ESC", t!("ui.tunnel.cancel"), theme));
         lines.push(Line::from(hints));
         frame.render_widget(
             Paragraph::new(lines).style(Style::default().bg(theme.surface)),
             chunks[2],
         );
     } else {
-        let mut hints = keycap_spans("↑↓", "选择", theme);
-        hints.extend(keycap_spans("/", "搜索", theme));
-        hints.extend(keycap_spans("Enter", "发Tab", theme));
-        hints.extend(keycap_spans("b", "广播", theme));
-        hints.extend(keycap_spans("Tab", "广播栏", theme));
-        hints.extend(keycap_spans("a/d", "增删", theme));
-        hints.extend(keycap_spans("ESC", "关闭", theme));
+        let mut hints = keycap_spans("↑↓", t!("ui.tunnel.select"), theme);
+        hints.extend(keycap_spans("/", t!("ui.tunnel.search"), theme));
+        hints.extend(keycap_spans("Enter", t!("ui.tunnel.send_tab"), theme));
+        hints.extend(keycap_spans("b", t!("ui.tunnel.broadcast"), theme));
+        hints.extend(keycap_spans("Tab", t!("ui.tunnel.broadcast_bar"), theme));
+        hints.extend(keycap_spans("a/d", t!("ui.tunnel.add_delete"), theme));
+        hints.extend(keycap_spans("ESC", t!("ui.tunnel.close"), theme));
         frame.render_widget(
             Paragraph::new(vec![Line::from(""), Line::from(hints)])
                 .style(Style::default().bg(theme.surface)),
@@ -802,20 +805,20 @@ fn render_auth_prompt_modal(
             key_type,
             fingerprint,
         } => {
-            let mut hints = keycap_spans("y/Enter", "信任并保存", theme);
-            hints.extend(keycap_spans("n/ESC", "拒绝断开", theme));
+            let mut hints = keycap_spans("y/Enter", t!("ui.trust_save"), theme);
+            hints.extend(keycap_spans("n/ESC", t!("ui.trust_reject_disconnect"), theme));
             (
-                "主机密钥确认 (TOFU)",
+                t!("ui.tofu.title"),
                 vec![
                     Line::from(Span::styled(
-                        format!("首次连接到 {host}:{port}，无法自动验证服务器真实性。"),
+                        t!("ui.tofu.first_connect", "host", host, "port", &port.to_string()),
                         Style::default()
                             .fg(theme.yellow)
                             .add_modifier(Modifier::BOLD),
                     )),
                     Line::from(""),
-                    kv_line("密钥类型", key_type, theme.cyan, theme),
-                    kv_line("SHA256 指纹", fingerprint, theme.bold, theme),
+                    kv_line(t!("ui.label.key_type"), key_type, theme.cyan, theme),
+                    kv_line(t!("ui.label.sha256_fingerprint"), fingerprint, theme.bold, theme),
                     Line::from(""),
                     Line::from(hints),
                 ],
@@ -851,26 +854,26 @@ fn render_auth_prompt_modal(
             ));
             input_spans.push(Span::styled(" ", Style::default().bg(theme.badge_bg)));
 
-            let mut hints = keycap_spans("Enter", "提交", theme);
+            let mut hints = keycap_spans("Enter", t!("ui.submit"), theme);
             if is_secret {
                 hints.extend(keycap_spans(
                     "Ctrl+T",
                     if prompt_state.reveal_secret {
-                        "Hide"
+                        t!("ui.hide")
                     } else {
-                        "显示"
+                        t!("ui.show")
                     },
                     theme,
                 ));
             }
-            hints.extend(keycap_spans("Ctrl+U", "清空", theme));
-            hints.extend(keycap_spans("ESC", "取消", theme));
+            hints.extend(keycap_spans("Ctrl+U", t!("ui.clear"), theme));
+            hints.extend(keycap_spans("ESC", t!("ui.cancel"), theme));
 
             (
                 if is_secret {
-                    "SSH 凭据输入"
+                    t!("ui.ssh_credential_input")
                 } else {
-                    "SSH 交互认证"
+                    t!("ui.ssh_interactive_auth")
                 },
                 vec![
                     Line::from(Span::styled(
@@ -906,14 +909,11 @@ fn render_connecting_modal(
 ) {
     let (title, spin, elapsed_secs) = match ctx.connecting {
         Some(c) => (
-            format!(
-                "正在连接: {} ({}:{})",
-                c.node.name, c.node.host, c.node.port
-            ),
+            t!("ui.connecting_node_title", "host", &c.node.name, "addr", &c.node.host, "port", &c.node.port.to_string()),
             spinner_for(c.started_at),
             c.started_at.elapsed().as_secs(),
         ),
-        None => ("正在连接...".to_string(), SPINNER_FRAMES[0], 0),
+        None => (t!("ui.connecting").to_string(), SPINNER_FRAMES[0], 0),
     };
     let text = vec![
         ratatui::text::Line::from(""),
@@ -923,14 +923,14 @@ fn render_connecting_modal(
         )),
         ratatui::text::Line::from(""),
         ratatui::text::Line::from(Span::styled(
-            format!("正在建立 SSH 连接并完成认证 ({elapsed_secs}s)…"),
+            t!("ui.connecting_detail", "elapsed_secs", &elapsed_secs.to_string()),
             Style::default().fg(theme.muted),
         )),
         ratatui::text::Line::from(""),
-        ratatui::text::Line::from(keycap_spans("ESC", "取消连接", theme)),
+        ratatui::text::Line::from(keycap_spans("ESC", t!("ui.cancel_connection"), theme)),
     ];
     let block = Block::default()
-        .title(Span::styled("SSH 连接", Style::default().fg(theme.bold)))
+        .title(Span::styled(t!("ui.ssh_connection"), Style::default().fg(theme.bold)))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .style(Style::default().bg(theme.bg));
@@ -961,7 +961,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
 
     let mode_tag = if ctx.delete_mode {
         Span::styled(
-            " 删除模式: Enter删除 · d退出 ",
+            t!("ui.delete_mode"),
             Style::default()
                 .fg(theme.bold)
                 .bg(theme.del_bg)
@@ -989,9 +989,9 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" 节点  ", Style::default().fg(theme.muted)),
+        Span::styled(t!("ui.nodes"), Style::default().fg(theme.muted)),
         Span::styled(
-            format!("● {up_count} 在线 "),
+            t!("ui.nodes_online", "up_count", &up_count.to_string()),
             Style::default().fg(theme.green),
         ),
         Span::raw(" "),
@@ -1005,7 +1005,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             .bg(theme.sel_bg)
             .add_modifier(Modifier::BOLD);
         title_spans.push(Span::styled(
-            " ⌕ 搜索: ",
+            t!("ui.search"),
             Style::default()
                 .fg(theme.accent)
                 .bg(theme.sel_bg)
@@ -1021,12 +1021,12 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         title_spans.push(Span::styled(" ", search_style));
     } else if ctx.filter_key.is_empty() {
         title_spans.push(Span::styled(
-            " ⌕ 按 / 或 Ctrl+F 搜索 (#tag / @分组) ",
+            t!("ui.search_shortcut"),
             Style::default().fg(theme.muted),
         ));
     } else {
         title_spans.push(Span::styled(
-            format!(" ⌕ 过滤: {} (ESC清除 · /修改) ", ctx.filter_key),
+            t!("ui.filter", "filter_key", &ctx.filter_key),
             Style::default()
                 .fg(theme.yellow)
                 .bg(theme.badge_bg)
@@ -2295,7 +2295,8 @@ fn append_fitted_keycap_hints<'a>(
     }
 }
 
-fn kv_line<'a>(label: &str, value: &str, value_color: Color, theme: &ThemePalette) -> Line<'a> {
+fn kv_line<'a>(label: impl AsRef<str>, value: &str, value_color: Color, theme: &ThemePalette) -> Line<'a> {
+    let label = label.as_ref();
     Line::from(vec![
         Span::styled(
             pad_to_display_width(label, 10),
