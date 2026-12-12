@@ -1,3 +1,4 @@
+use crate::t;
 use crate::config::secret::expand_tilde;
 use crate::error::AppError;
 use crate::ssh::sftp::{
@@ -132,10 +133,10 @@ fn split_shell_words(line: &str) -> Result<Vec<String>, String> {
     }
 
     if escape {
-        return Err("Unclosed backslash escape at end of command line".to_string());
+        return Err(t!("sftp_shell.unclosed_backslash").to_string());
     }
     if in_single || in_double {
-        return Err("Unclosed quote".to_string());
+        return Err(t!("sftp_shell.unclosed_quote").to_string());
     }
     if has_token {
         args.push(cur);
@@ -162,16 +163,16 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         "cd" => Ok(SftpShellCmd::Cd(rest.first().cloned())),
         "lcd" => Ok(SftpShellCmd::LCd(rest.first().map(PathBuf::from))),
         "mkdir" => {
-            let target = rest.first().ok_or("Usage: mkdir <remote_dir>")?;
+            let target = rest.first().ok_or(t!("sftp_shell.usage_mkdir"))?;
             Ok(SftpShellCmd::Mkdir(target.clone()))
         }
         "rmdir" => {
-            let target = rest.first().ok_or("Usage: rmdir <remote_dir>")?;
+            let target = rest.first().ok_or(t!("sftp_shell.usage_rmdir"))?;
             Ok(SftpShellCmd::Rmdir(target.clone()))
         }
         "rename" | "mv" => {
             if rest.len() < 2 {
-                return Err("Usage: rename <old_path> <new_path>".to_string());
+                return Err(t!("sftp_shell.usage_rename").to_string());
             }
             Ok(SftpShellCmd::Rename {
                 old: rest[0].clone(),
@@ -180,7 +181,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "chmod" => {
             if rest.len() < 2 {
-                return Err("Usage: chmod <octal_mode> <remote_path>".to_string());
+                return Err(t!("sftp_shell.usage_chmod").to_string());
             }
             let mode = u32::from_str_radix(rest[0].trim_start_matches("0o"), 8)
                 .map_err(|_| format!("Invalid octal permission '{}'", rest[0]))?;
@@ -194,7 +195,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "rm" => {
             let (recursive, pos) = parse_recursive_flag(rest);
-            let target = pos.first().ok_or("Usage: rm [-r] <remote_path>")?;
+            let target = pos.first().ok_or(t!("sftp_shell.usage_rm"))?;
             Ok(SftpShellCmd::Rm {
                 recursive,
                 path: target.clone(),
@@ -202,7 +203,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "get" => {
             let (recursive, pos) = parse_recursive_flag(rest);
-            let remote = pos.first().ok_or("Usage: get [-r] <remote> [local]")?;
+            let remote = pos.first().ok_or(t!("sftp_shell.usage_get"))?;
             Ok(SftpShellCmd::Get {
                 recursive,
                 remote: remote.clone(),
@@ -211,7 +212,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "put" => {
             let (recursive, pos) = parse_recursive_flag(rest);
-            let local = pos.first().ok_or("Usage: put [-r] <local> [remote]")?;
+            let local = pos.first().ok_or(t!("sftp_shell.usage_put"))?;
             Ok(SftpShellCmd::Put {
                 recursive,
                 local: PathBuf::from(local),
@@ -275,7 +276,7 @@ async fn execute_sftp_shell_cmd_to(
                 Some("-") => state
                     .remote_prev
                     .clone()
-                    .ok_or_else(|| AppError::Message("No previous remote directory".to_string()))?,
+                    .ok_or_else(|| AppError::Message(t!("sftp_shell.no_prev_remote").to_string()))?,
                 Some(p) => state.resolve_remote(p),
                 None => state.remote_home.clone(),
             };
@@ -300,7 +301,7 @@ async fn execute_sftp_shell_cmd_to(
                 Some("-") => state
                     .local_prev
                     .clone()
-                    .ok_or_else(|| AppError::Message("No previous local directory".to_string()))?,
+                    .ok_or_else(|| AppError::Message(t!("sftp_shell.no_prev_local").to_string()))?,
                 Some(s) if s.starts_with("~/") => expand_tilde(s, &home),
                 Some(s) => state.resolve_local(std::path::Path::new(s)),
             };
@@ -429,7 +430,7 @@ async fn execute_sftp_shell_cmd_to(
                     let fname = local_src
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .ok_or_else(|| AppError::Message("Cannot get local filename".to_string()))?;
+                        .ok_or_else(|| AppError::Message(t!("sftp_shell.cannot_get_local_filename").to_string()))?;
                     remote_join(&state.remote_cwd, fname)
                 }
             };

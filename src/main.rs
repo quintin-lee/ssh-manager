@@ -95,7 +95,7 @@ fn run() -> Result<i32, AppError> {
     }
 
     if args.version {
-        println!("SSH Manager v{VERSION}");
+        println!("{}", t!("cli.version_line").replace("{VERSION}", VERSION));
         return Ok(0);
     }
 

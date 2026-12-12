@@ -48,7 +48,7 @@ pub fn handle_sftp_key(
     if let Some(mut prompt) = state.prompt.take() {
         match key.code {
             KeyCode::Esc => {
-                state.status_line = Some("Operation cancelled".to_string());
+                state.status_line = Some(t!("ui.sftp.operation_cancelled"));
                 return;
             }
             KeyCode::Enter => {
@@ -112,7 +112,7 @@ pub fn handle_sftp_key(
                         return;
                     }
                     if matches!(key.code, KeyCode::Char('n' | 'N')) {
-                        state.status_line = Some("Deletion cancelled".to_string());
+                        state.status_line = Some(t!("ui.sftp.deletion_cancelled"));
                         return;
                     }
                 } else if prompt.input.handle_edit_key(key) {
@@ -263,10 +263,10 @@ pub fn handle_sftp_key(
         }
         KeyCode::Char('e' | 'E') => {
             if focus != SftpPane::Remote {
-                state.status_line = Some("Quick edit (e) please switch to right remote file column first".to_string());
+                state.status_line = Some(t!("ui.sftp.quick_edit_hint"));
             } else if let Some(item) = current_item {
                 if item.is_dir {
-                    state.status_line = Some("Cannot directly edit directory".to_string());
+                    state.status_line = Some(t!("ui.sftp.cannot_edit_dir"));
                 } else if item.size > crate::tui::sftp::worker::MAX_EDIT_FILE_BYTES {
                     state.status_line = Some(format!(
                         "File too large ({} > 5MiB), built-in edit not supported",
@@ -555,7 +555,7 @@ pub fn render_sftp_modal(
     } else {
         t!("tui.sftp_ready")
     };
-    let reuse_tag = if state.reused_tab { "Reused session" } else { "" };
+    let reuse_tag = if state.reused_tab { t!("ui.sftp.reused_session") } else { String::new() };
     // Path length varies greatly across platforms (macOS temp dir can reach /var/folders/...),
     // if not reserving width for status tail, tail "Ready / Reused session" will all be cropped.
     // Therefore allocate budget for local/remote paths by available width, truncate excess with ellipsis.

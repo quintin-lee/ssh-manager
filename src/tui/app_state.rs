@@ -48,7 +48,7 @@ impl TuiPrompter {
                 kind,
                 reply: reply_tx,
             })
-            .map_err(|_| AppError::Message("TUI auth window closed".to_string()))?;
+            .map_err(|_| AppError::Message(t!("tui.auth_window_closed").to_string()))?;
 
         let recv_res = if tokio::runtime::Handle::try_current().is_ok_and(|h| {
             matches!(
@@ -61,7 +61,7 @@ impl TuiPrompter {
             reply_rx.recv()
         };
 
-        recv_res.map_err(|_| AppError::Message("Auth input cancelled".to_string()))?
+        recv_res.map_err(|_| AppError::Message(t!("tui.auth_input_cancelled").to_string()))?
     }
 }
 
@@ -71,7 +71,7 @@ impl crate::ssh::auth::InteractionPrompt for TuiPrompter {
             prompt: prompt.to_string(),
         })? {
             AuthPromptReply::Text(s) => Ok(s),
-            AuthPromptReply::Bool(_) => Err(AppError::Message("Invalid credential response".to_string())),
+            AuthPromptReply::Bool(_) => Err(AppError::Message(t!("tui.invalid_cred_response").to_string())),
         }
     }
 
@@ -80,7 +80,7 @@ impl crate::ssh::auth::InteractionPrompt for TuiPrompter {
             prompt: prompt.to_string(),
         })? {
             AuthPromptReply::Text(s) => Ok(s),
-            AuthPromptReply::Bool(_) => Err(AppError::Message("Invalid interactive response".to_string())),
+            AuthPromptReply::Bool(_) => Err(AppError::Message(t!("tui.invalid_interactive_response").to_string())),
         }
     }
 
@@ -474,13 +474,13 @@ pub fn handle_list_key_event(
         KeyCode::Esc => {
             if state.delete_mode {
                 state.delete_mode = false;
-                (ListCommand::None, Some("Delete mode cancelled".to_string()))
+                (ListCommand::None, Some(t!("ui.delete_mode_cancelled")))
             } else if !state.filter.is_empty() || state.group_filter.is_some() {
                 state.filter.clear();
                 state.group_filter = None;
                 state.selected_idx = 0;
                 state.scroll_offset = 0;
-                (ListCommand::None, Some("Filter cleared".to_string()))
+                (ListCommand::None, Some(t!("ui.filter_cleared")))
             } else {
                 (ListCommand::None, None)
             }

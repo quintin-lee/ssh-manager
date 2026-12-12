@@ -223,7 +223,7 @@ fn format_probe_status_text(status: ProbeStatus, latency_ms: Option<u32>) -> Str
         },
         ProbeStatus::Down => t!("ui.status.down").to_string(),
         ProbeStatus::Checking => t!("ui.status.checking").to_string(),
-        ProbeStatus::Disabled => "Probe disabled".to_string(),
+        ProbeStatus::Disabled => t!("ui.probe_disabled").to_string(),
     }
 }
 
@@ -455,7 +455,7 @@ fn render_command_palette_modal(
     let popup = centered_rect_bounded(68, 70, 54, 88, 14, 24, area);
     frame.render_widget(Clear, popup);
 
-    let block = modal_block("Command Panel (Command Palette)", theme);
+    let block = modal_block(t!("ui.cmd_panel_title"), theme);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -582,7 +582,7 @@ fn render_snippets_modal(
     let popup = centered_rect_bounded(76, 76, 58, 92, 16, 24, area);
     frame.render_widget(Clear, popup);
 
-    let block = modal_block("Common command snippets (Snippets)", theme);
+    let block = modal_block(t!("ui.snippets_title"), theme);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -593,9 +593,9 @@ fn render_snippets_modal(
     let items: Vec<ListItem<'_>> = if let Some(state) = ctx.snippets {
         if filtered.is_empty() {
             let empty_msg = if state.items.is_empty() {
-                "No available command snippets"
+                t!("ui.no_snippets")
             } else {
-                "No matching command snippets (press ESC to clear filter)"
+                "No matching command snippets (press ESC to clear filter)".to_string()
             };
             vec![ListItem::new(Line::from(Span::styled(
                 empty_msg,
@@ -708,7 +708,7 @@ fn render_snippets_modal(
 
     if let Some(draft) = adding {
         let mut lines = vec![Line::from(Span::styled(
-            "Add custom snippet:",
+            t!("ui.add_snippet"),
             Style::default()
                 .fg(theme.yellow)
                 .add_modifier(Modifier::BOLD),
@@ -1199,9 +1199,9 @@ fn render_list(
 
     if ctx.tree_rows.is_empty() {
         let msg = if ctx.total_nodes == 0 {
-            "No nodes — press 'a' to add node, or use --import-ssh-config to import"
+            t!("ui.no_nodes_hint")
         } else {
-            "No matching nodes — press ESC to clear filter and group filter"
+            "No matching nodes — press ESC to clear filter and group filter".to_string()
         };
         let p = Paragraph::new(vec![
             Line::from(""),
@@ -1646,7 +1646,7 @@ fn render_terminal_pane(
         }
         TabStatus::Active => {
             if tab.auto_reconnect {
-                "Online · Auto-reconnect: On".to_string()
+                t!("ui.online_auto_reconnect").to_string()
             } else {
                 "Online".to_string()
             }
@@ -1965,7 +1965,7 @@ fn render_inspector(
                 ),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "Connection chain topology",
+                    t!("ui.conn_topology"),
                     Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
                 )),
             ];
@@ -2054,7 +2054,7 @@ fn render_inspector(
             lines.push(Line::from(""));
             let mut action_hints = keycap_spans("Enter", t!("ui.connect_short"), theme);
             action_hints.extend(keycap_spans("Alt+F", "SFTP", theme));
-            action_hints.extend(keycap_spans("Ctrl+P", "Command Panel", theme));
+            action_hints.extend(keycap_spans("Ctrl+P", t!("ui.cmd_panel"), theme));
             action_hints.extend(keycap_spans("e", t!("ui.edit"), theme));
             action_hints.extend(keycap_spans("c", t!("ui.clone"), theme));
             action_hints.extend(keycap_spans("d", t!("ui.delete"), theme));
@@ -2238,7 +2238,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         let hints = vec![
             ("F2/Ctrl+B".to_string(), t!("ui.sidebar")),
             ("Alt+F/F11".to_string(), "SFTP".to_string()),
-            ("Alt+K".to_string(), "Command Panel".to_string()),
+            ("Alt+K".to_string(), t!("ui.cmd_panel").to_string()),
             ("Alt+-/=".to_string(), t!("ui.col_width")),
             ("Alt+1-9".to_string(), t!("ui.switch_tab")),
             ("F3/Alt+X".to_string(), t!("ui.split_pane")),
@@ -2401,7 +2401,7 @@ fn render_preview_modal(
         Line::from(preview_hints),
     ];
 
-    let block = modal_block("Node details preview", theme);
+    let block = modal_block(t!("ui.node_preview"), theme);
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -2457,7 +2457,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Navigation & filtering",
+            t!("ui.nav_filter"),
             Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
         )),
         help_row(
@@ -2520,12 +2520,12 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             "ESC / Ctrl+C",
             t!("ui.help_clear"),
             "Alt+K",
-            "Open command panel on any focus",
+            t!("ui.open_cmd_panel"),
             theme,
         ),
         Line::from(""),
         Line::from(Span::styled(
-            "Node management & view",
+            t!("ui.node_mgmt_view"),
             Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
         )),
         help_row(
@@ -2549,7 +2549,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             Style::default().fg(theme.yellow),
         )),
         Line::from(""),
-        Line::from(keycap_spans("Any key", "Return to list", theme)),
+        Line::from(keycap_spans("Any key", t!("ui.return_to_list"), theme)),
     ];
 
     let block = modal_block(t!("ui.help_modal"), theme);
@@ -2739,7 +2739,7 @@ fn render_theme_modal(
     );
 
     let mut hint_spans = Vec::new();
-    hint_spans.extend(keycap_spans("↑↓", "Live preview", theme));
+    hint_spans.extend(keycap_spans("↑↓", t!("ui.live_preview"), theme));
     hint_spans.extend(keycap_spans("Enter", t!("ui.theme_save"), theme));
     hint_spans.extend(keycap_spans("ESC", t!("ui.theme_cancel"), theme));
     frame.render_widget(

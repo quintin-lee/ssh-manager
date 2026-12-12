@@ -47,7 +47,7 @@ pub fn resolve_local_goto_path(
     } else if trimmed == "-" {
         match prev {
             Some(p) => p.to_path_buf(),
-            None => return Err(AppError::Message("No previous directory".into())),
+            None => return Err(AppError::Message(t!("tui.sftp.dir.no_prev").into())),
         }
     } else if trimmed == ".." {
         current.parent().unwrap_or(root).to_path_buf()
@@ -81,7 +81,7 @@ pub fn resolve_remote_goto_path(
     } else if trimmed == "-" {
         match prev {
             Some(p) => p.to_string(),
-            None => return Err(AppError::Message("No previous directory".into())),
+            None => return Err(AppError::Message(t!("tui.sftp.dir.no_prev").into())),
         }
     } else if trimmed == ".." {
         crate::ssh::sftp::remote_parent(current)

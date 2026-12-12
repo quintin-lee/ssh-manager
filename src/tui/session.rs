@@ -71,7 +71,7 @@ impl SplitMode {
     pub fn label(self) -> String {
         match self {
             Self::Single => t!("tui.layout_single"),
-            Self::Horizontal => "Horizontal split".to_string(),
+            Self::Horizontal => t!("tui.layout_horizontal"),
             Self::Vertical => t!("tui.layout_vertical"),
         }
     }
@@ -359,8 +359,8 @@ impl SessionManager {
             tab.next_reconnect_at = None;
             tab.connecting_since = None;
             if matches!(tab.status, TabStatus::Connecting) {
-                tab.status = TabStatus::Error("Reconnect cancelled".to_string());
-                tab.last_exit_reason = Some("Reconnect cancelled".to_string());
+                tab.status = TabStatus::Error(t!("tui.reconnect_cancelled"));
+                tab.last_exit_reason = Some(t!("tui.reconnect_cancelled"));
             }
         }
     }

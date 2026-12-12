@@ -1,4 +1,5 @@
 use crate::error::VERSION;
+use crate::t;
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 
@@ -83,54 +84,6 @@ pub struct CliArgs {
 }
 
 pub fn print_help() {
-    println!(
-        "\
-SSH Manager v{VERSION} - SSH connection management tool
-
-Usage:
-  sshm [keyword]        Search & connect directly
-  sshm <keyword> -- cmd Execute command on 1 match or in parallel (#tag/@group)
-  sshm                  Interactive mode (arrow keys, real-time filter)
-
-Options:
-  --help, -h            Show this help message
-  --version, -v         Show version information
-  --config <path>       Use specified config file
-  --validate            Validate config file syntax
-  --import-ssh-config f Import Host entries from SSH config
-  --export-ssh-config   Export nodes to SSH config format
-  --list                List nodes (use --format json for machine-readable output)
-  --format <fmt>        Output format: text (default), json
-  --parallel <n>        Max concurrent SSH exec tasks (default: 8)
-  -L [bind:]lp:host:hp  Forward local port over SSH tunnel
-  -D [bind:]port        Start local SOCKS5 dynamic proxy over SSH
-  -R [bind:]rp:lhost:lp Forward remote port back to local host over SSH tunnel
-  -N                    Do not start remote shell/command (for tunnels)
-  --put <local> <rem>   Upload file/dir via SFTP (supports #tag/@group parallel & -r)
-  --get <rem> <local>   Download file/dir via SFTP (add -r for recursive dir)
-  -r, --recursive       Recursively transfer directories for --put / --get
-  --sftp                Start interactive SFTP shell on the matched node
-  sshm                  Interactive TUI mode (press F11 / Alt+F for dual-pane SFTP)
-
-Interactive keys:
-  ↑↓ / jk / Home End    Navigate     Enter / Shift+↵ Focus or New Tab
-  o / F4 / 1-9          PTY / Quick  / or Ctrl+F     Search (#tag / @group)
-  Ctrl+P / Alt+K        Command Palette
-  Tab / [ ]             Cycle group  ← → / Space     Fold / Expand group
-  \\ / F2 / Ctrl+B       Sidebar ↔ Terminal   < > 0 / Alt+-= Resize sidebar width
-  Alt+1-9 / Alt+←→      Switch Tab   F3 / Alt+P / X  Split / Switch / Swap pane
-  Alt+R                 Reconnect    Alt+T             Tunnel Manager (L/D/R)
-  F6 / Alt+B            Broadcast    F9 / Alt+S      Snippets (/ search, a add)
-  F7 Alt+/ / F8 Alt+V   Term Search / Copy Mode      Alt+M Toggle mouse capture
-  F11 / Alt+F           Dual-pane SFTP (u/F5/R/S transfer/sync, e edit, X cancel)
-  Ctrl+W / Alt+0        Close Tab / Details          ESC / Ctrl+C Clear/Cancel
-  a Add    e Edit       c Clone      d Delete        u Undo (Form: Ctrl+T pass)
-  p Preview  s Sort     F5 Refresh   r Recent        t Theme
-  x Export   i Import   h Help       q Quit
-
-Environment:
-  SSH_MANAGER_CONFIG    Path to config file
-  SSHM_KEEPALIVE_SECS   Default SSH keepalive interval seconds (0 disables)
-  SSHM_SCROLLBACK       Max embedded terminal scrollback lines (default: 5000)"
-    );
+    let help = t!("cli.help_text").replace("{VERSION}", VERSION);
+    println!("{help}");
 }

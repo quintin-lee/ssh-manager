@@ -533,9 +533,9 @@ impl SftpModalState {
                     self.remote_cursor = 0;
                     self.remote_selected.clear();
                     self.status_line = Some(if reused_tab {
-                        "SFTP opened reusing active terminal SSH connection".to_string()
+                        t!("ui.sftp.opened_reusing")
                     } else {
-                        "Connected SFTP session".to_string()
+                        t!("ui.sftp.session_connected")
                     });
                 }
                 SftpWorkerEvent::RemoteDir { cwd, entries } => {
@@ -621,7 +621,7 @@ impl SftpModalState {
                     }
                     self.progress = None;
                     self.status_line = Some(if cancelled {
-                        "Transfer cancelled".to_string()
+                        t!("sftp.transfer_cancelled")
                     } else {
                         t!("tui.sftp_transfer_failed", "error", error)
                     });

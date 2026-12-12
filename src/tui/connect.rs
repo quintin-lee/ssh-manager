@@ -288,7 +288,7 @@ pub(crate) fn run_remote_editor_for_sftp(
             }
             Ok(_) => {
                 let _ = fs::remove_file(&pending.local_temp_path);
-                let msg = "File not modified, upload cancelled".to_string();
+                let msg = t!("tui.file_not_modified");
                 sftp.status_line = Some(msg.clone());
                 *status_message = Some(msg);
             }
@@ -343,7 +343,7 @@ pub fn open_tunnels_modal(
         return;
     };
     if tab.status != TabStatus::Active {
-        *status_message = Some("Current session not ready or disconnected, cannot manage tunnels".to_string());
+        *status_message = Some(t!("tui.session_not_ready"));
         return;
     }
     let Some(tx) = tab.tunnel_req_tx.as_ref() else {
@@ -489,7 +489,7 @@ pub fn handle_tunnels_key(
                 return;
             };
             let Some(tx) = tx_opt.as_ref() else {
-                state.error = Some("Current session disconnected".to_string());
+                state.error = Some(t!("tui.session_disconnected"));
                 return;
             };
             if let Some(active_id) = row.active_id {

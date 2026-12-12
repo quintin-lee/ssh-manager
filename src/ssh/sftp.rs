@@ -460,7 +460,7 @@ impl SftpClient {
             return Err(AppError::Message(t!("sftp.remote_path_empty").to_string()));
         }
         if cancel.load(Ordering::Relaxed) {
-            return Err(AppError::Message("Transfer cancelled".to_string()));
+            return Err(AppError::Message(t!("sftp.transfer_cancelled")));
         }
 
         let local_meta = fs::metadata(local)?;
@@ -519,7 +519,7 @@ impl SftpClient {
                 if !opts.resume {
                     let _ = self.remove_file(remote).await;
                 }
-                return Err(AppError::Message("Transfer cancelled".to_string()));
+                return Err(AppError::Message(t!("sftp.transfer_cancelled")));
             }
             let n = local_file.read(&mut buf)?;
             if n == 0 {
@@ -594,7 +594,7 @@ impl SftpClient {
             return Err(AppError::Message(t!("sftp.source_path_empty").to_string()));
         }
         if cancel.load(Ordering::Relaxed) {
-            return Err(AppError::Message("Transfer cancelled".to_string()));
+            return Err(AppError::Message(t!("sftp.transfer_cancelled")));
         }
 
         let meta = self.stat(remote).await?;
@@ -683,7 +683,7 @@ impl SftpClient {
                 if !opts.resume {
                     let _ = fs::remove_file(&tmp_path);
                 }
-                return Err(AppError::Message("Transfer cancelled".to_string()));
+                return Err(AppError::Message(t!("sftp.transfer_cancelled")));
             }
             match remote_file.read(&mut buf).await {
                 Ok(0) => break,
@@ -783,7 +783,7 @@ impl SftpClient {
         self.mkdir_p(&remote_root).await?;
         for rdir in &tree.dirs {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("Transfer cancelled".to_string()));
+                return Err(AppError::Message(t!("sftp.transfer_cancelled")));
             }
             self.mkdir_p(rdir).await?;
         }
@@ -871,7 +871,7 @@ impl SftpClient {
 
         while let Some((rdir, ldir)) = dirs_queue.pop() {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("Transfer cancelled".to_string()));
+                return Err(AppError::Message(t!("sftp.transfer_cancelled")));
             }
             fs::create_dir_all(&ldir)?;
             for entry in self.list_dir(&rdir).await? {
@@ -1076,7 +1076,7 @@ impl SftpClient {
         self.mkdir_p(remote_dir).await?;
         for rdir in &tree.dirs {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("Transfer cancelled".to_string()));
+                return Err(AppError::Message(t!("sftp.transfer_cancelled")));
             }
             self.mkdir_p(rdir).await?;
         }
@@ -1144,7 +1144,7 @@ impl SftpClient {
 
         while let Some((rdir, ldir)) = dirs_queue.pop() {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("Transfer cancelled".to_string()));
+                return Err(AppError::Message(t!("sftp.transfer_cancelled")));
             }
             fs::create_dir_all(&ldir)?;
             for entry in self.list_dir(&rdir).await? {

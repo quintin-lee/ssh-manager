@@ -21,7 +21,7 @@ pub fn workspace_toggle_sidebar(
     } else {
         list_state.sidebar_visible = !list_state.sidebar_visible;
         *status_message = Some(if list_state.sidebar_visible {
-            "Left session tree shown".to_string()
+            t!("ui.sidebar_shown")
         } else {
             "Left session tree hidden (press \\ or Ctrl+B to restore)".to_string()
         });
@@ -47,7 +47,7 @@ pub fn workspace_toggle_split(
 pub fn workspace_swap_panes(session_mgr: &mut SessionManager, status_message: &mut Option<String>) {
     match session_mgr.swap_split_panes() {
         Ok(()) => {
-            *status_message = Some("Swapped split panes".to_string());
+            *status_message = Some(t!("tui.swapped_panes"));
         }
         Err(msg) => {
             *status_message = Some(msg.to_string());
@@ -75,7 +75,7 @@ pub fn workspace_toggle_compose(
     status_message: &mut Option<String>,
 ) {
     if !session_mgr.has_tabs() {
-        *status_message = Some("Please open at least one session tab first".to_string());
+        *status_message = Some(t!("tui.need_session_tab"));
     } else if session_mgr.focus == WorkspaceFocus::ComposeBar {
         session_mgr.focus = if session_mgr.is_showing_terminal() {
             WorkspaceFocus::Terminal

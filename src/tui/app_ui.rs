@@ -308,7 +308,7 @@ pub fn handle_export_io_key(
             }
             KeyCode::Char('2') => {
                 io_state.mode = IoInputMode::ShowBase64;
-                io_state.prompt = "Base64 masked export content (plaintext password masked):".to_string();
+                io_state.prompt = t!("ui.export_base64_masked");
                 let redacted = redact_config_passwords_str(cfg);
                 io_state.output_preview = Some(encode_config_base64(&redacted));
             }
@@ -696,11 +696,11 @@ pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState 
     }
 
     let defaults = [
-        ("System load & memory".to_string(), "uptime && free -h".to_string()),
+        (t!("ui.snippet_system_load"), "uptime && free -h".to_string()),
         (t!("tui.snippet_disk_usage"), "df -hT".to_string()),
         (t!("tui.snippet_listen_ports"), "ss -tulpn".to_string()),
         (t!("tui.snippet_recent_logs"), "journalctl -n 50 --no-pager".to_string()),
-        ("Failed service check".to_string(), "systemctl --failed".to_string()),
+        (t!("ui.snippet_failed_service"), "systemctl --failed".to_string()),
         (
             t!("tui.snippet_running_containers"),
             "docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"".to_string(),
@@ -888,7 +888,7 @@ pub fn handle_snippets_key(
                     session_mgr.focus = WorkspaceFocus::Terminal;
                     *status_message = Some(format!("Sent snippet: {}", snip.title));
                 } else {
-                    *status_message = Some("Please open at least one session tab first".to_string());
+                    *status_message = Some(t!("tui.need_session_tab"));
                 }
             }
             *view = AppView::List;

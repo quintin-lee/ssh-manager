@@ -27,7 +27,7 @@ pub fn spawn_sftp_worker_from_tab(
     let handle = rt.spawn(async move {
         let (reply_tx, reply_rx) = oneshot::channel();
         if sftp_req_tx.send(reply_tx).is_err() {
-            let _ = ev_tx.send(SftpWorkerEvent::Error("Active session channel closed".to_string()));
+            let _ = ev_tx.send(SftpWorkerEvent::Error(t!("ui.sftp.channel_closed")));
             return;
         }
         let client = match reply_rx.await {

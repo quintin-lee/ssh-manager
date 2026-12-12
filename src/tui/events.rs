@@ -68,7 +68,7 @@ pub fn handle_auth_prompt_key(
                     if let Some(taken) = active_opt.take() {
                         let _ = taken
                             .reply
-                            .send(Err(AppError::Message("User cancelled auth input".to_string())));
+                            .send(Err(AppError::Message(t!("tui.user_cancelled_auth"))));
                     }
                     *view = AppView::List;
                 }

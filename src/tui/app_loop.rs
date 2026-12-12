@@ -633,7 +633,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if sftp_state.is_some() {
                         view = AppView::Sftp;
                     }
-                    status_message = Some("SSH authentication response submitted".to_string());
+                    status_message = Some(t!("tui.ssh_auth_submitted").to_string());
                 }
             }
             AppView::Connecting => {
@@ -646,7 +646,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             handle.abort();
                         }
                     }
-                    status_message = Some("Connection cancelled".to_string());
+                    status_message = Some(t!("tui.connection_cancelled"));
                     view = AppView::List;
                 }
             }
@@ -964,7 +964,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 );
                             }
                         } else {
-                            status_message = Some("Please open at least one session tab first".to_string());
+                            status_message = Some(t!("tui.need_session_tab"));
                         }
                         None
                     }
@@ -986,7 +986,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 }
                             }
                         } else {
-                            status_message = Some("Please open at least one session tab first".to_string());
+                            status_message = Some(t!("tui.need_session_tab"));
                         }
                         None
                     }
@@ -1020,7 +1020,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 );
                             }
                         } else {
-                            status_message = Some("No session tab currently selected".to_string());
+                            status_message = Some(t!("tui.no_session_selected"));
                         }
                         None
                     }
@@ -1032,7 +1032,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 name
                             ));
                         } else {
-                            status_message = Some("Please open at least one session tab first".to_string());
+                            status_message = Some(t!("tui.need_session_tab"));
                         }
                         None
                     }
@@ -1499,11 +1499,11 @@ fn dispatch_mutation_cmd(
                         *raw_yaml = yaml;
                         *cfg = parsed;
                         probe_mgr.clear();
-                        *status_message = Some("Deletion undone".to_string());
+                        *status_message = Some(t!("tui.deletion_undone"));
                     }
                 }
             } else {
-                *status_message = Some("No operation to undo".to_string());
+                *status_message = Some(t!("tui.no_undo"));
             }
         }
         _ => unreachable!("dispatch_mutation_cmd only handles Delete/Undo"),
