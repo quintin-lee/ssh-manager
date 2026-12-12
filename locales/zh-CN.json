@@ -319,5 +319,12 @@
   "err.host_unreachable": "主机不可达: {0}",
   "err.host_key_mismatch": "主机密钥验证失败: {0}",
   "err.config_validation.node_id_must_start_from_1": "节点 ID 必须从 1 开始",
-  "err.config_validation.node_not_found": "未找到第 {id} 个节点"
+  "err.config_validation.node_not_found": "未找到第 {id} 个节点",
+  "err.config_validation.node_missing_name": "第 {pos} 个节点缺少 name",
+  "err.config_validation.node_missing_host": "节点 '{name}' 缺少 host",
+  "err.config_validation.node_invalid_port": "节点 '{name}' 的端口无效: 0 (范围 1-65535)",
+  "err.config_invalid_filename": "无效配置文件名",
+  "err.secret_empty_cmd": "空凭据命令",
+  "err.secret_cmd_failed": "无法执行凭据命令 '{cmd}': {e}",
+  "err.secret_cmd_exit": "凭据命令退出码 {:?}"
 }

@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::t;
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -217,21 +218,21 @@ pub fn validate_config(cfg: &ConfigFile) -> Result<(), AppError> {
     for (idx, node) in cfg.nodes.iter().enumerate() {
         let pos = idx + 1;
         if node.name.trim().is_empty() {
-            return Err(AppError::ConfigValidation(format!(
-                "第 {pos} 个节点缺少 name"
-            )));
+            return Err(AppError::ConfigValidation(
+                t!("err.config_validation.node_missing_name", "pos", &pos.to_string())
+                    .to_string(),
+            ));
         }
         if node.host.trim().is_empty() {
-            return Err(AppError::ConfigValidation(format!(
-                "节点 '{}' 缺少 host",
-                node.name
-            )));
+            return Err(AppError::ConfigValidation(
+                t!("err.config_validation.node_missing_host", "name", &node.name)
+                    .to_string(),
+            ));
         }
         if node.port == 0 {
-            return Err(AppError::ConfigValidation(format!(
-                "节点 '{}' 的端口无效: 0 (范围 1-65535)",
-                node.name
-            )));
+            return Err(AppError::ConfigValidation(
+                t!("err.config_validation.node_invalid_port", "name", &node.name).to_string(),
+            ));
         }
         for rule in &node.forwards {
             crate::ssh::parse_tunnel_rule(rule)?;

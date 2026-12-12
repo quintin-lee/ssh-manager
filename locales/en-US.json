@@ -319,5 +319,12 @@
   "err.host_unreachable": "Host unreachable: {0}",
   "err.host_key_mismatch": "Host key verification failed: {0}",
   "err.config_validation.node_id_must_start_from_1": "Node ID must start from 1",
-  "err.config_validation.node_not_found": "Node {id} not found"
+  "err.config_validation.node_not_found": "Node {id} not found",
+  "err.config_validation.node_missing_name": "Node {pos} missing name",
+  "err.config_validation.node_missing_host": "Node '{name}' missing host",
+  "err.config_validation.node_invalid_port": "Node '{name}' invalid port: 0 (range 1-65535)",
+  "err.config_invalid_filename": "Invalid config filename",
+  "err.secret_empty_cmd": "Empty credential command",
+  "err.secret_cmd_failed": "Failed to execute credential command '{cmd}': {e}",
+  "err.secret_cmd_exit": "Credential command exit code {:?}"
 }

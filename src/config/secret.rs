@@ -1,3 +1,4 @@
+use crate::t;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +43,7 @@ where
     if let Some(cmd_raw) = raw.strip_prefix("(cmd:").and_then(|s| s.strip_suffix(')')) {
         let cmd = cmd_raw.trim();
         if cmd.is_empty() {
-            return SecretResult::CommandFailed("空凭据命令".to_string());
+            return SecretResult::CommandFailed(t!("err.secret_empty_cmd").to_string());
         }
         return match exec_cmd(cmd) {
             Ok(val) => SecretResult::Resolved(val),
@@ -70,11 +71,11 @@ pub fn run_secret_command(cmd: &str) -> Result<String, String> {
     let out = std::process::Command::new("sh")
         .args(["-c", cmd])
         .output()
-        .map_err(|e| format!("无法执行凭据命令 '{cmd}': {e}"))?;
+        .map_err(|e| t!("err.secret_cmd_failed", "cmd", cmd, "e", &e.to_string()))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("凭据命令退出码 {:?}", out.status.code())
+            t!("err.secret_cmd_exit", "code", &format!("{:?}", out.status.code())).to_string()
         } else {
             stderr
         });

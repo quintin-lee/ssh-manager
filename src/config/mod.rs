@@ -3,6 +3,7 @@ pub mod secret;
 pub mod writer;
 
 use crate::error::AppError;
+use crate::t;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -223,7 +224,7 @@ pub fn backup_config(path: &Path) -> Result<(), AppError> {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| AppError::Message("无效配置文件名".to_string()))?;
+        .ok_or_else(|| AppError::Message(t!("err.config_invalid_filename").to_string()))?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
 
     let mut bak_path = parent.join(format!("{file_name}.bak.{ts}"));
