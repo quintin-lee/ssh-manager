@@ -28,6 +28,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn init_i18n() {
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = ssh_manager::i18n::I18n::init("en-US");
+    });
+}
 use tokio::net::TcpListener;
 
 #[derive(Clone)]
@@ -868,6 +876,7 @@ fn piped_exec_io(input: &[u8]) -> (ExecIo, CapturedBytes, CapturedBytes) {
 
 #[tokio::test]
 async fn test_password_auth_with_special_chars_succeeds() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let pw = r#"p$ss[1]"2\"#;
@@ -896,6 +905,7 @@ async fn test_password_auth_with_special_chars_succeeds() {
 
 #[tokio::test]
 async fn test_wrong_password_returns_exit_code_2() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let addr = spawn_mock_server(2, MockAuthMode::Password("good".to_string()), false).await;
@@ -920,6 +930,7 @@ async fn test_wrong_password_returns_exit_code_2() {
 
 #[tokio::test]
 async fn test_public_key_with_passphrase_succeeds() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let key_path = tmp.path().join("id_ed25519");
@@ -959,6 +970,7 @@ async fn test_public_key_with_passphrase_succeeds() {
 
 #[tokio::test]
 async fn test_keyboard_interactive_and_2fa_prompt_succeeds() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let addr = spawn_mock_server(
@@ -999,6 +1011,7 @@ async fn test_keyboard_interactive_and_2fa_prompt_succeeds() {
 
 #[tokio::test]
 async fn test_known_hosts_accept_new_and_mismatch_returns_5() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
 
@@ -1049,6 +1062,7 @@ async fn test_known_hosts_accept_new_and_mismatch_returns_5() {
 
 #[tokio::test]
 async fn test_jump_host_direct_tcpip_forwarding() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
 
@@ -1082,6 +1096,7 @@ async fn test_jump_host_direct_tcpip_forwarding() {
 
 #[tokio::test]
 async fn test_connection_refused_returns_3_and_timeout_returns_1() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
 
@@ -1139,6 +1154,7 @@ async fn test_connection_refused_returns_3_and_timeout_returns_1() {
 
 #[tokio::test]
 async fn test_auth_error_mappings_and_inline_jump_password_fallback() {
+    init_i18n();
     assert_eq!(AppError::Ssh(russh::Error::NoAuthMethod).exit_code(), 2);
 
     let tmp = TempDir::new().unwrap();
@@ -1179,6 +1195,7 @@ async fn test_auth_error_mappings_and_inline_jump_password_fallback() {
 
 #[tokio::test]
 async fn test_nonblocking_fd_reader_cancels_cleanly_without_orphan_thread() {
+    init_i18n();
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::UnixStream;
     let (a, b) = UnixStream::pair().unwrap();
@@ -1236,6 +1253,7 @@ impl InteractionPrompt for HostKeyConfirmPrompter {
 
 #[tokio::test]
 async fn test_tofu_host_key_confirmation_reject_and_accept() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let addr = spawn_mock_server(13, MockAuthMode::Password("pw".to_string()), false).await;
@@ -1284,6 +1302,7 @@ async fn test_tofu_host_key_confirmation_reject_and_accept() {
 
 #[tokio::test]
 async fn test_exec_node_command_streams_and_exit_status() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let addr = spawn_mock_server(14, MockAuthMode::Password("pw".to_string()), false).await;
@@ -1339,6 +1358,7 @@ async fn test_exec_node_command_streams_and_exit_status() {
 
 #[tokio::test]
 async fn test_exec_nodes_parallel_captures_results_and_exit_codes() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let addr1 = spawn_mock_server(15, MockAuthMode::Password("pw".to_string()), false).await;
@@ -1391,6 +1411,7 @@ async fn test_exec_nodes_parallel_captures_results_and_exit_codes() {
 
 #[tokio::test]
 async fn test_local_and_dynamic_socks5_forwarding_via_mock_ssh() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
 
@@ -1485,6 +1506,7 @@ async fn test_local_and_dynamic_socks5_forwarding_via_mock_ssh() {
 
 #[tokio::test]
 async fn test_upload_and_download_file_via_mock_ssh() {
+    init_i18n();
     assert_eq!(
         shell_single_quote("/tmp/it's a file.bin"),
         "'/tmp/it'\\''s a file.bin'"
@@ -1551,6 +1573,7 @@ async fn test_upload_and_download_file_via_mock_ssh() {
 
 #[tokio::test]
 async fn test_sftp_upload_download_list_mkdir_rename_chmod_and_remove_via_mock_ssh() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let sftp_root = tmp.path().join("remote_root");
     fs::create_dir_all(&sftp_root).unwrap();
@@ -1630,6 +1653,7 @@ async fn test_sftp_upload_download_list_mkdir_rename_chmod_and_remove_via_mock_s
 
 #[tokio::test]
 async fn test_sftp_recursive_directory_upload_download_and_parallel_put() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let root1 = tmp.path().join("r1");
     let root2 = tmp.path().join("r2");
@@ -1729,6 +1753,7 @@ async fn test_sftp_recursive_directory_upload_download_and_parallel_put() {
 
 #[tokio::test]
 async fn test_sftp_over_jump_host_and_path_traversal_protection() {
+    init_i18n();
     assert!(sanitize_relative_component("safe_file.txt").is_ok());
     assert!(sanitize_relative_component("..").is_err());
     assert!(sanitize_relative_component(".").is_err());
@@ -1785,6 +1810,7 @@ async fn test_sftp_over_jump_host_and_path_traversal_protection() {
 
 #[tokio::test]
 async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
+    init_i18n();
     assert_eq!(
         parse_sftp_command("put -r \"my local dir\" '/remote path/target'").unwrap(),
         SftpShellCmd::Put {
@@ -1900,6 +1926,7 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
 
 #[tokio::test]
 async fn test_reverse_port_forwarding_via_mock_ssh() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let known = tmp.path().join("known_hosts");
     let ssh_addr = spawn_mock_server(27, MockAuthMode::Password("pw".to_string()), true).await;
@@ -1961,6 +1988,7 @@ async fn test_reverse_port_forwarding_via_mock_ssh() {
 
 #[tokio::test]
 async fn test_sftp_resume_and_incremental_sync_via_mock_ssh() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let sftp_root = tmp.path().join("remote_root");
     let local_dir = tmp.path().join("local_dir");

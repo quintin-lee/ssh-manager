@@ -2545,7 +2545,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         help_row("x / i", t!("ui.help_export_import"), "h / q", t!("ui.help_modal"), theme),
         Line::from(""),
         Line::from(Span::styled(
-            "Form hint: type to edit · ←→ select group/jump/key · Ctrl+T toggle password · Ctrl+S save",
+            t!("ui.form_hint"),
             Style::default().fg(theme.yellow),
         )),
         Line::from(""),

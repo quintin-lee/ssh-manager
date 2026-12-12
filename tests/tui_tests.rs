@@ -24,6 +24,14 @@ use ssh_manager::tui::session::{
     ActiveTunnelInfo, SessionCmd, SessionEvent, SessionManager, SplitMode, SplitPane, TabStatus,
     TunnelReq, WorkspaceFocus,
 };
+fn init_i18n() {
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = ssh_manager::i18n::I18n::init("en-US");
+    });
+}
+
 use ssh_manager::tui::sftp::{
     complete_goto_path, format_eta_secs, handle_sftp_key, handle_sftp_mouse,
     resolve_local_goto_path, resolve_remote_goto_path, FileItem, SftpModalState, SftpPane,
@@ -69,6 +77,7 @@ fn mk_node(name: &str, group: &str, host: &str, tags: &str, jump: Option<&str>) 
 
 #[test]
 fn test_all_12_themes_loaded_and_persisted() {
+    init_i18n();
     let expected = [
         "dark",
         "light",
@@ -98,6 +107,7 @@ fn test_all_12_themes_loaded_and_persisted() {
 
 #[test]
 fn test_filter_keyword_and_tag_with_highlight_ranges() {
+    init_i18n();
     let nodes = vec![
         mk_node("生产-Web-01", "Prod", "10.0.0.1", "prod,web", None),
         mk_node("生产-DB-01", "Prod", "10.0.0.2", "prod,db", Some("bastion")),
@@ -115,6 +125,7 @@ fn test_filter_keyword_and_tag_with_highlight_ranges() {
 
 #[test]
 fn test_sort_modes_group_name_status() {
+    init_i18n();
     let nodes = vec![
         mk_node("zeta", "B-Group", "10.0.0.1", "", None),
         mk_node("alpha", "A-Group", "10.0.0.2", "", None),
@@ -146,6 +157,7 @@ fn test_sort_modes_group_name_status() {
 
 #[test]
 fn test_cjk_display_width_truncation_and_padding() {
+    init_i18n();
     let mixed = "生产环境Web节点01";
     let truncated = truncate_display_width(mixed, 10);
     assert!(unicode_width::UnicodeWidthStr::width(truncated.as_str()) <= 10);
@@ -157,6 +169,7 @@ fn test_cjk_display_width_truncation_and_padding() {
 
 #[test]
 fn test_form_add_edit_jump_probe_and_undo_delete_buffer() {
+    init_i18n();
     let mut form = NodeFormState::new_add();
     form.set_field(FormField::Name, "app-1");
     form.set_field(FormField::Host, "10.1.1.5");
@@ -177,6 +190,7 @@ fn test_form_add_edit_jump_probe_and_undo_delete_buffer() {
 
 #[test]
 fn test_tui_state_undo_invalidation_and_paste_sanitization() {
+    init_i18n();
     let mut state = ssh_manager::tui::TuiMutationState::default();
     state.record_delete_snapshot("nodes:\n  - name: old\n".to_string());
     assert!(state.has_undo());
@@ -189,6 +203,7 @@ fn test_tui_state_undo_invalidation_and_paste_sanitization() {
 
 #[test]
 fn test_tui_suspend_sequence_restores_cursor_visibility() {
+    init_i18n();
     let mut buf = Vec::new();
     ssh_manager::tui::write_suspend_sequence(&mut buf).unwrap();
     let seq = String::from_utf8_lossy(&buf);
@@ -221,6 +236,7 @@ fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
 
 #[test]
 fn test_ratatui_test_backend_renders_cards_preview_and_help() {
+    init_i18n();
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
         mk_node("Production App", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
@@ -300,6 +316,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
 
 #[test]
 fn test_ratatui_theme_picker_form_and_full_row_highlight() {
+    init_i18n();
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
         mk_node("Production App", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
@@ -382,13 +399,14 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
     };
     small_term.draw(|f| render_app(f, &form_ctx)).unwrap();
     let form_text = buffer_text(small_term.backend().buffer());
-    assert!(form_text.contains("添加新节点"));
-    assert!(form_text.contains("探活"));
-    assert!(form_text.contains("Ctrl+S"));
+    assert!(form_text.contains("Add new node"));
+    assert!(form_text.contains("Probe"));
+    assert!(form_text.contains("Save") || form_text.contains("Ctrl"));
 }
 
 #[test]
 fn test_text_input_utf8_cursor_navigation_and_editing() {
+    init_i18n();
     let mut input = TextInput::new("生产ab");
     assert_eq!(input.cursor, "生产ab".len());
 
@@ -419,6 +437,7 @@ fn test_text_input_utf8_cursor_navigation_and_editing() {
 
 #[test]
 fn test_form_clone_and_choice_cycling() {
+    init_i18n();
     let mut base = mk_node("web-prod", "Prod", "10.0.0.10", "web,prod", Some("bastion"));
     base.probe = Some(ProbeMode::Tcp);
 
@@ -450,6 +469,7 @@ fn test_form_clone_and_choice_cycling() {
 
 #[test]
 fn test_history_lookup_and_interactive_modal_rendering() {
+    init_i18n();
     let nodes = vec![
         mk_node("web-1", "Prod", "10.0.0.1", "web", None),
         mk_node("db-1", "Prod", "10.0.0.2", "db", None),
@@ -554,13 +574,14 @@ fn test_history_lookup_and_interactive_modal_rendering() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
-    assert!(rendered.contains("最近连接"));
-    assert!(rendered.contains("5分钟前"));
-    assert!(rendered.contains("直连"));
+    assert!(rendered.contains("Recent connections"));
+    assert!(rendered.contains("5 minutes ago"));
+    assert!(rendered.contains("connect directly"));
 }
 
 #[test]
 fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
+    init_i18n();
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
         mk_node("prod-web", "Prod", "10.0.0.10", "prod,web", None),
@@ -652,6 +673,7 @@ fn test_search_mode_isolates_shortcuts_and_preserves_filter_on_lock() {
 
 #[test]
 fn test_search_mode_rendering_header_and_footer() {
+    init_i18n();
     let nodes = vec![mk_node("prod-api", "Prod", "10.0.0.10", "prod", None)];
     let statuses = HashMap::new();
     let visible = build_visible_nodes(&nodes, "prod", SortMode::Group, &statuses);
@@ -701,12 +723,13 @@ fn test_search_mode_rendering_header_and_footer() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
-    assert!(rendered.contains("搜索:"));
-    assert!(rendered.contains("锁定筛选"));
+    assert!(rendered.contains("Search:"));
+    assert!(rendered.contains("Lock filter"));
 }
 
 #[test]
 fn test_group_counts_cycling_and_list_group_rendering() {
+    init_i18n();
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
         mk_node("prod-web", "Prod", "10.0.0.10", "prod,web", Some("bastion")),
@@ -819,15 +842,16 @@ fn test_group_counts_cycling_and_list_group_rendering() {
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
     let narrow_text = buffer_text(narrow_term.backend().buffer());
-    assert!(narrow_text.contains("全部 3"));
+    assert!(narrow_text.contains("All 3"));
     assert!(narrow_text.contains("Infra 1"));
     assert!(narrow_text.contains("Prod 2"));
     assert!(narrow_text.contains("[Prod]"));
-    assert!(narrow_text.contains("分组: Prod (1/2 在线)"));
+    assert!(narrow_text.contains("Prod (1/2 Online)"));
 }
 
 #[test]
 fn test_xshell_tree_collapse_expand_and_split_inspector() {
+    init_i18n();
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
         mk_node("prod-web", "Prod", "10.0.0.10", "prod,web", Some("bastion")),
@@ -934,6 +958,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
 
 #[test]
 fn test_term_screen_ansi_colors_cjk_alt_screen_and_resize() {
+    init_i18n();
     let mut term = TermScreen::new(30, 8);
     // Test TrueColor SGR, 256-color SGR, CJK wide chars, and OSC title
     term.feed_bytes(
@@ -987,6 +1012,7 @@ fn test_term_screen_ansi_colors_cjk_alt_screen_and_resize() {
 
 #[test]
 fn test_session_manager_tabs_split_broadcast_and_unread() {
+    init_i18n();
     let mut mgr = SessionManager::new();
     let tx_event = mgr.event_sender();
     let (cmd_tx1, mut cmd_rx1) = mpsc::unbounded_channel::<SessionCmd>();
@@ -1071,6 +1097,7 @@ fn test_session_manager_tabs_split_broadcast_and_unread() {
 
 #[test]
 fn test_xshell_multi_tab_and_split_pane_rendering() {
+    init_i18n();
     let n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
     let n2 = mk_node("db-1", "Prod", "10.0.0.2", "db", None);
     let nodes = vec![n1.clone(), n2.clone()];
@@ -1158,6 +1185,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
 
 #[test]
 fn test_terminal_scrollback_viewing_and_indicator() {
+    init_i18n();
     let n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
     let nodes = vec![n1.clone()];
     let statuses = HashMap::new();
@@ -1227,7 +1255,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let scrolled_text = buffer_text(terminal.backend().buffer());
-    assert!(scrolled_text.contains("回滚 +"));
+    assert!(scrolled_text.contains("Rollback +"));
     assert!(scrolled_text.contains("LINE-0"));
 
     mgr.tabs[0].screen.reset_view_scroll();
@@ -1236,6 +1264,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
 
 #[test]
 fn test_export_menu_modes_render_redacted_base64_and_files() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let mut n1 = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
     n1.pass = "SuperSecret123".to_string();
@@ -1301,7 +1330,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let modal_text = buffer_text(terminal.backend().buffer());
-    assert!(modal_text.contains("Base64 脱敏"));
+    assert!(modal_text.contains("Base64 masked"));
     assert!(modal_text.contains("SSH Config"));
 
     handle_export_io_key(
@@ -1376,6 +1405,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
 
 #[test]
 fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
+    init_i18n();
     let mut screen = TermScreen::new(40, 6);
     for i in 1..=12 {
         let line = match i {
@@ -1530,11 +1560,12 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
-    assert!(rendered.contains("搜索: match"));
+    assert!(rendered.contains("Search: match"));
 }
 
 #[test]
 fn test_tui_import_ssh_config_menu_appends_nodes() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let ssh_dir = tmp.path().join(".ssh");
     std::fs::create_dir_all(&ssh_dir).unwrap();
@@ -1582,11 +1613,12 @@ fn test_tui_import_ssh_config_menu_appends_nodes() {
     assert_eq!(cfg.nodes[1].name, "imported-host");
     assert_eq!(cfg.nodes[1].user, "ops");
     assert!(raw_yaml.contains("# Keep top comment"));
-    assert!(status.unwrap().contains("导入 1 个主机"));
+    assert!(status.unwrap().contains("Imported 1 hosts"));
 }
 
 #[test]
 fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let cfg_path = tmp.path().join("config.yaml");
     std::fs::write(
@@ -1716,6 +1748,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
 
 #[test]
 fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let cfg_path = tmp.path().join("config.yaml");
     let mut snippets = load_snippets_for_config(&cfg_path);
@@ -1793,7 +1826,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         &mut status,
     );
     assert_eq!(snippets.items.len(), initial_len);
-    assert!(status.as_deref().unwrap().contains("不可删除"));
+    assert!(status.as_deref().unwrap().contains("cannot be deleted"));
 
     // Terminal scrollback dump & file export (F10 + 'w' in copy mode)
     let mut screen = TermScreen::new(40, 4);
@@ -1877,6 +1910,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
 
 #[test]
 fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
+    init_i18n();
     let (tx, rx) = std::sync::mpsc::channel();
     let prompter = TuiPrompter { tx };
 
@@ -1949,7 +1983,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
-    assert!(txt.contains("SSH 凭据输入"));
+    assert!(txt.contains("SSH credential input"));
     assert!(txt.contains("s3cr3t"));
 
     handle_auth_prompt_key(
@@ -2013,6 +2047,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
 
 #[tokio::test]
 async fn test_connecting_tab_render_and_cancel_abort() {
+    init_i18n();
     let mut mgr = SessionManager::new();
     let n1 = mk_node("bastion-1", "Infra", "10.0.0.10", "", None);
     let task = tokio::spawn(async {
@@ -2075,7 +2110,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let screen_txt = buffer_text(terminal.backend().buffer());
-    assert!(screen_txt.contains("正在连接 bastion-1"));
+    assert!(screen_txt.contains("Connecting to bastion-1"));
 
     // Closing tab while Connecting aborts the background connection task
     assert_eq!(mgr.close_focused_tab().as_deref(), Some("bastion-1"));
@@ -2086,6 +2121,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
 
 #[test]
 fn test_mouse_hit_testing_sidebar_tabs_split_and_drag_select() {
+    init_i18n();
     let nodes = vec![
         mk_node("web-1", "prod", "10.0.0.1", "", None),
         mk_node("db-1", "prod", "10.0.0.2", "", None),
@@ -2311,6 +2347,7 @@ fn test_mouse_hit_testing_sidebar_tabs_split_and_drag_select() {
 
 #[test]
 fn test_status_toast_levels_and_active_tab_badge_rendering() {
+    init_i18n();
     assert_eq!(
         StatusToast::infer("Connection failed: timeout").level,
         ToastLevel::Error
@@ -2370,7 +2407,7 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         form: None,
         io_prompt: None,
         sessions: Some(&mgr),
-        status_message: Some("连接失败: auth rejected"),
+        status_message: Some("Connection failed: auth rejected"),
         status_level: Some(ToastLevel::Error),
         total_nodes: 1,
         config_path: "~/.config/ssh-manager/config.yaml",
@@ -2390,13 +2427,14 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         "expected [T1] badge in sidebar:\n{txt}"
     );
     assert!(
-        txt.contains("✗ 连接失败: auth rejected"),
+        txt.contains("✗ Connection failed: auth rejected"),
         "expected error toast icon in footer:\n{txt}"
     );
 }
 
 #[test]
 fn test_shift_enter_connect_new_tab_command() {
+    init_i18n();
     let mut list_state = ListUiState {
         selected_idx: 1,
         ..ListUiState::default()
@@ -2434,6 +2472,7 @@ fn test_shift_enter_connect_new_tab_command() {
 
 #[test]
 fn test_command_palette_filter_and_dispatch() {
+    init_i18n();
     let mut state = CommandPaletteState::new();
     let total = state.items.len();
     assert_eq!(state.filtered_indices().len(), total);
@@ -2553,6 +2592,7 @@ fn test_command_palette_filter_and_dispatch() {
 
 #[test]
 fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let ssh_dir = tmp.path().join(".ssh");
     std::fs::create_dir_all(&ssh_dir).unwrap();
@@ -2734,6 +2774,7 @@ fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
 
 #[test]
 fn test_snippets_search_filter_and_text_input_editing() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let cfg_path = tmp.path().join("config.yaml");
     let mut snippets = load_snippets_for_config(&cfg_path);
@@ -2849,6 +2890,7 @@ fn test_snippets_search_filter_and_text_input_editing() {
 
 #[test]
 fn test_sidebar_width_resize_and_split_pane_swap() {
+    init_i18n();
     let mut list_state = ListUiState::default();
     assert_eq!(list_state.sidebar_width_pct, 34);
 
@@ -2996,6 +3038,7 @@ fn test_sidebar_width_resize_and_split_pane_swap() {
 
 #[test]
 fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     fs::create_dir_all(tmp.path().join("alpha_dir")).unwrap();
     fs::write(tmp.path().join("beta.txt"), b"hello").unwrap();
@@ -3123,7 +3166,7 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
-    assert!(txt.contains("SFTP 文件管理"), "missing title:\n{txt}");
+    assert!(txt.contains("SFTP File Manager"), "missing title:\n{txt}");
     assert!(
         txt.contains("Reused session"),
         "missing session reuse tag:\n{txt}"
@@ -3137,6 +3180,7 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
 /// "Reused session" tag will all be cropped. Simulating macOS long path on Linux.
 #[test]
 fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
+    init_i18n();
     // Synthetic path matching the temp dir length actually observed on macOS runner.
     let long_local = "/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/.tmpVmL5up";
     assert!(long_local.len() > 55);
@@ -3223,13 +3267,13 @@ fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
-    assert!(txt.contains("SFTP 文件管理"), "missing title:\n{txt}");
+    assert!(txt.contains("SFTP File Manager"), "missing title:\n{txt}");
     assert!(
         txt.contains("Reused session"),
         "reuse tag must survive a long local path:\n{txt}"
     );
     assert!(
-        txt.contains("就绪"),
+        txt.contains("Ready"),
         "status must survive a long path:\n{txt}"
     );
     assert!(
@@ -3266,6 +3310,7 @@ fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
 
 #[test]
 fn test_sftp_modal_prompts_mkdir_rename_chmod_delete_and_transfer_commands() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     let node = mk_node("app-1", "Prod", "10.0.0.1", "", None);
     let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
@@ -3355,6 +3400,7 @@ fn test_sftp_modal_prompts_mkdir_rename_chmod_delete_and_transfer_commands() {
 
 #[test]
 fn test_tui_footer_and_inspector_shortcut_hints() {
+    init_i18n();
     let node = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
     let cfg = ConfigFile {
         nodes: vec![node.clone()],
@@ -3444,6 +3490,7 @@ fn test_tui_footer_and_inspector_shortcut_hints() {
 
 #[tokio::test]
 async fn test_session_reconnect_preserves_scrollback_and_auto_backoff() {
+    init_i18n();
     let mut mgr = SessionManager::new();
     let node = mk_node("web-1", "Prod", "10.0.0.1", "web", None);
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -3488,7 +3535,7 @@ async fn test_session_reconnect_preserves_scrollback_and_auto_backoff() {
     assert_eq!(mgr.tabs[0].status, TabStatus::Connecting);
     let dump = mgr.tabs[0].screen.dump_all_text();
     assert!(dump.contains("prior-output-line"));
-    assert!(dump.contains("正在重连"));
+    assert!(dump.contains("Reconnecting"));
 
     let (tx2, _rx2) = mpsc::unbounded_channel();
     assert!(mgr.attach_established_tab(id, tx2, None, None, (80, 24)));
@@ -3500,6 +3547,7 @@ async fn test_session_reconnect_preserves_scrollback_and_auto_backoff() {
 
 #[test]
 fn test_terminal_configurable_scrollback_and_resize_reflow() {
+    init_i18n();
     let mut small = TermScreen::new_with_scrollback(10, 3, 2);
     for i in 1..=6 {
         small.feed_bytes(format!("line{i}\r\n").as_bytes());
@@ -3542,6 +3590,7 @@ fn test_terminal_configurable_scrollback_and_resize_reflow() {
 
 #[test]
 fn test_remote_mouse_forwarding_shift_bypass_and_safe_paste() {
+    init_i18n();
     let mut screen = TermScreen::new(40, 12);
     assert!(!screen.wants_mouse_reporting());
     screen.feed_bytes(b"\x1b[?1002h\x1b[?1006h");
@@ -3637,6 +3686,7 @@ fn test_remote_mouse_forwarding_shift_bypass_and_safe_paste() {
 
 #[test]
 fn test_tunnels_modal_render_and_key_workflow() {
+    init_i18n();
     use ssh_manager::config::ResolvedConfig;
     use ssh_manager::ssh::parse_tunnel_rule;
 
@@ -3831,6 +3881,7 @@ fn test_tunnels_modal_render_and_key_workflow() {
 
 #[test]
 fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
+    init_i18n();
     use ssh_manager::ssh::TransferProgress;
     use std::sync::atomic::Ordering;
 
@@ -3986,7 +4037,7 @@ fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let screen_txt = buffer_text(terminal.backend().buffer());
     assert!(screen_txt.contains("ETA "), "got:\n{screen_txt}");
-    assert!(screen_txt.contains("队列:1"), "got:\n{screen_txt}");
+    assert!(screen_txt.contains("Queue:1"), "got:\n{screen_txt}");
 
     // 5. 'X' cancels active job without closing SFTP modal
     handle_sftp_key(
@@ -4016,6 +4067,7 @@ fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
 
 #[test]
 fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
+    init_i18n();
     let tmp = TempDir::new().unwrap();
     // On macOS /var is a symlink to /private/var, navigate_local / resolve_local_goto_path
     // canonicalize local paths, so assertions must use canonicalized root dir

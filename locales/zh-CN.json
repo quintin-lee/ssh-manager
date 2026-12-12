@@ -558,5 +558,6 @@
   "transfer.sftp_subsystem_failed": "请求 SFTP 子系统失败",
   "transfer.sftp_session_init_failed": "初始化 SFTP 会话失败",
   "transfer.sftp_channel_open_failed": "打开 SFTP 会话通道失败",
-  "ui.no_history": "该节点暂无连接历史"
+  "ui.no_history": "该节点暂无连接历史",
+  "ui.form_hint": "表单提示: 输入编辑 · ←→ 选择分组/跳板/密钥 · Ctrl+T 切换密码 · Ctrl+S 保存"
 }

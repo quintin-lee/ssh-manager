@@ -40,8 +40,15 @@ impl I18n {
             .and_then(|v| v.as_str())
             .unwrap_or(key)
             .to_string();
+        // Replace named placeholders {name} first
         for (k, v) in args {
             result = result.replace(&format!("{{{k}}}"), v);
+        }
+        // Replace positional placeholders {} in order of args
+        // Use numeric keys "0", "1", "2"... to match positional args
+        for (i, (_, v)) in args.iter().enumerate() {
+            result = result.replacen("{}", v, 1);
+            let _ = i;
         }
         result
     }

@@ -125,7 +125,7 @@ fn test_validate_behavior_and_messages() {
         String::from_utf8_lossy(&out_missing.stdout),
         String::from_utf8_lossy(&out_missing.stderr)
     );
-    assert!(msg_missing.contains("配置文件不存在"));
+    assert!(msg_missing.contains("Config file not found"));
 
     let no_hdr = tmp.path().join("no_hdr.yaml");
     fs::write(&no_hdr, "something: else\n").unwrap();
@@ -139,7 +139,7 @@ fn test_validate_behavior_and_messages() {
         String::from_utf8_lossy(&out_no_hdr.stdout),
         String::from_utf8_lossy(&out_no_hdr.stderr)
     );
-    assert!(msg_no_hdr.contains("缺少 nodes: 头部"));
+    assert!(msg_no_hdr.contains("Config missing nodes: header"));
 
     let cyclic = tmp.path().join("cyclic.yaml");
     fs::write(

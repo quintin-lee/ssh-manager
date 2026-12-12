@@ -557,5 +557,6 @@
   "tui.help_export": "Export config (Base64 / YAML / SSH Config)",
   "tui.help_import": "Import config (~/.ssh/config / YAML / Base64)",
   "tui.help_shortcuts": "Open keyboard shortcut guide",
-  "import.empty_input": "Input is empty, import failed"
+  "import.empty_input": "Input is empty, import failed",
+  "ui.form_hint": "Form hint: type to edit · ←→ select group/jump/key · Ctrl+T toggle password · Ctrl+S save"
 }
