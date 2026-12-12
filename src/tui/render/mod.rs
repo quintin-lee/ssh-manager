@@ -2149,13 +2149,10 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             (
                 dot,
                 color,
-                format!(
-                    "[终端焦点] {} ({}:{})",
-                    tab.node.name, tab.node.host, tab.node.port
-                ),
+                t!("ui.terminal_focus", "name", &tab.node.name, "host", &tab.node.host, "port", &tab.node.port.to_string())
             )
         } else {
-            ("○", theme.muted, "无活跃终端".to_string())
+            ("○", theme.muted, t!("ui.no_active_terminal").to_string())
         }
     } else {
         match ctx.tree_rows.get(ctx.selected_idx) {
@@ -2169,7 +2166,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 (
                     icon,
                     group_badge_color(group, theme),
-                    format!("分组 {group} ({up_count}/{total} 在线)"),
+                    t!("ui.group_online", "group", group, "up_count", &up_count.to_string(), "total", &total.to_string())
                 )
             }
             Some(TreeRow::Node { visible: v, .. }) => {
@@ -2195,7 +2192,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                     ),
                 )
             }
-            None => ("○", theme.muted, "无选中节点".to_string()),
+            None => ("○", theme.muted, t!("ui.no_selected_node").to_string()),
         }
     };
 
@@ -2351,8 +2348,8 @@ fn render_preview_modal(
     let status_text = format_probe_status_text(status, latency_ms);
 
     let mut preview_hints = keycap_spans("Enter", "连接", theme);
-    preview_hints.extend(keycap_spans("e", "编辑", theme));
-    preview_hints.extend(keycap_spans("c", "克隆", theme));
+    preview_hints.extend(keycap_spans("e", t!("ui.edit"), theme));
+    preview_hints.extend(keycap_spans("c", t!("ui.clone"), theme));
     preview_hints.extend(keycap_spans("ESC", "关闭", theme));
 
     let lines = vec![
