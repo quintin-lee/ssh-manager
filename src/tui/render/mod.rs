@@ -2347,30 +2347,30 @@ fn render_preview_modal(
     let latency_ms = ctx.latencies.and_then(|m| m.get(&v.original_id)).copied();
     let status_text = format_probe_status_text(status, latency_ms);
 
-    let mut preview_hints = keycap_spans("Enter", "连接", theme);
+    let mut preview_hints = keycap_spans("Enter", t!("ui.preview_connect"), theme);
     preview_hints.extend(keycap_spans("e", t!("ui.edit"), theme));
     preview_hints.extend(keycap_spans("c", t!("ui.clone"), theme));
-    preview_hints.extend(keycap_spans("ESC", "关闭", theme));
+    preview_hints.extend(keycap_spans("ESC", t!("ui.preview_close"), theme));
 
     let lines = vec![
         kv_line("ID", &format!("#{}", v.original_id), theme.accent, theme),
         kv_line("Name", &n.name, theme.bold, theme),
-        kv_line("分组", &n.group, theme.blue, theme),
+        kv_line(t!("ui.group"), &n.group, theme.blue, theme),
         kv_line(
-            "地址",
+            t!("ui.address"),
             &format!("{}@{}:{}", n.user, n.host, n.port),
             theme.green,
             theme,
         ),
         kv_line(
-            "状态",
+            t!("ui.status_label"),
             &format!("{status_dot} {status_text}"),
             status_color,
             theme,
         ),
-        kv_line("认证方式", n.auth_type.as_str(), theme.magenta, theme),
+        kv_line(t!("ui.auth_type"), n.auth_type.as_str(), theme.magenta, theme),
         kv_line(
-            "私钥路径",
+            t!("ui.keypath"),
             if n.keypath.is_empty() {
                 "-"
             } else {
@@ -2380,19 +2380,19 @@ fn render_preview_modal(
             theme,
         ),
         kv_line(
-            "跳板机",
+            t!("ui.jump"),
             n.jump.as_deref().filter(|s| !s.is_empty()).unwrap_or("-"),
             theme.yellow,
             theme,
         ),
         kv_line(
-            "探活策略",
+            t!("ui.probe"),
             n.probe.map(|p| p.as_str()).unwrap_or("auto(tcp)"),
             theme.cyan,
             theme,
         ),
         kv_line(
-            "标签",
+            t!("ui.tags"),
             if n.tags.is_empty() { "-" } else { &n.tags },
             theme.cyan,
             theme,
@@ -2646,10 +2646,10 @@ fn render_history_modal(
 
     let mut hint_spans = Vec::new();
     if !ctx.history.is_empty() {
-        hint_spans.extend(keycap_spans("↑↓", "选择", theme));
-        hint_spans.extend(keycap_spans("Enter", "直连", theme));
+        hint_spans.extend(keycap_spans("↑↓", t!("ui.theme_select"), theme));
+        hint_spans.extend(keycap_spans("Enter", t!("ui.preview_connect"), theme));
     }
-    hint_spans.extend(keycap_spans("ESC", "关闭", theme));
+    hint_spans.extend(keycap_spans("ESC", t!("ui.preview_close"), theme));
     frame.render_widget(
         Paragraph::new(vec![Line::from(""), Line::from(hint_spans)])
             .style(Style::default().bg(theme.surface)),
@@ -2666,7 +2666,7 @@ fn render_theme_modal(
     let popup = centered_rect_bounded(58, 72, 48, 66, 18, 22, area);
     frame.render_widget(Clear, popup);
 
-    let block = modal_block("选择主题", theme);
+    let block = modal_block(t!("ui.modal_select_theme"), theme);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -2740,8 +2740,8 @@ fn render_theme_modal(
 
     let mut hint_spans = Vec::new();
     hint_spans.extend(keycap_spans("↑↓", "Live preview", theme));
-    hint_spans.extend(keycap_spans("Enter", "保存", theme));
-    hint_spans.extend(keycap_spans("ESC", "取消", theme));
+    hint_spans.extend(keycap_spans("Enter", t!("ui.theme_save"), theme));
+    hint_spans.extend(keycap_spans("ESC", t!("ui.theme_cancel"), theme));
     frame.render_widget(
         Paragraph::new(vec![Line::from(""), Line::from(hint_spans)])
             .style(Style::default().bg(theme.surface)),
@@ -2763,9 +2763,9 @@ fn render_form_modal(
     };
 
     let title = if form.edit_id.is_some() {
-        "编辑节点"
+        t!("ui.theme_edit_node")
     } else {
-        "添加新节点"
+        t!("ui.theme_add_node")
     };
 
     let block = modal_block(title, theme);
@@ -2853,9 +2853,9 @@ fn render_form_modal(
                 }
             } else if is_empty {
                 if *field == FormField::Probe {
-                    "(自动)".to_string()
+                    t!("ui.theme_auto").to_string()
                 } else {
-                    "(空)".to_string()
+                    t!("ui.theme_empty").to_string()
                 }
             } else {
                 raw_val.clone()
@@ -2864,7 +2864,7 @@ fn render_form_modal(
             if is_focus {
                 if field.is_choice() {
                     spans.push(Span::styled(
-                        "  ◂ ←→/Space 切换",
+                        t!("ui.theme_switch"),
                         Style::default().fg(theme.muted).bg(row_bg),
                     ));
                 } else if matches!(
@@ -2872,7 +2872,7 @@ fn render_form_modal(
                     FormField::Group | FormField::Jump | FormField::Keypath
                 ) {
                     spans.push(Span::styled(
-                        "  ◂ ←→ 候选",
+                        t!("ui.theme_candidate"),
                         Style::default().fg(theme.muted).bg(row_bg),
                     ));
                 } else if *field == FormField::Pass {
@@ -2910,16 +2910,18 @@ fn render_form_modal(
     }
     let mut hint_spans = Vec::new();
     if form.editing {
-        hint_spans.extend(keycap_spans("←→/↑↓", "光标/字段", theme));
+        hint_spans.extend(keycap_spans("←→/↑↓", t!("ui.theme_cursor_field"), theme));
         hint_spans.extend(keycap_spans("Ctrl+T", "toggle", theme));
-        hint_spans.extend(keycap_spans("Enter", "完成", theme));
-        hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
+        hint_spans.extend(keycap_spans("Enter", t!("ui.theme_done"), theme));
+        hint_spans.extend(keycap_spans("Ctrl+S", t!("ui.theme_save"), theme));
     } else {
-        hint_spans.extend(keycap_spans("↑↓/←→", "切/选", theme));
-        hint_spans.extend(keycap_spans("输入", "编辑", theme));
+        hint_spans.extend(keycap_spans("↑↓/←→", t!("ui.theme_switch_select"), theme));
+        let input_key = t!("ui.form_input_key");
+        let input_label = t!("ui.form_input_label");
+        hint_spans.extend(keycap_spans(&input_key, input_label.as_str(), theme));
         hint_spans.extend(keycap_spans("Ctrl+T", "toggle", theme));
-        hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
-        hint_spans.extend(keycap_spans("ESC", "退", theme));
+        hint_spans.extend(keycap_spans("Ctrl+S", t!("ui.theme_save"), theme));
+        hint_spans.extend(keycap_spans("ESC", t!("ui.theme_exit"), theme));
     }
     bottom_lines.push(Line::from(hint_spans));
 
@@ -2971,8 +2973,8 @@ fn render_io_modal(
         } else {
             "1-3"
         };
-        let mut hints = keycap_spans(keys_hint, "选择", theme);
-        hints.extend(keycap_spans("ESC", "取消", theme));
+        let mut hints = keycap_spans(keys_hint, t!("ui.theme_select"), theme);
+        hints.extend(keycap_spans("ESC", t!("ui.theme_cancel"), theme));
         lines.push(Line::from(hints));
     } else {
         let input_style = Style::default()
@@ -2993,9 +2995,9 @@ fn render_io_modal(
         input_spans.push(Span::styled(" ", Style::default().bg(theme.badge_bg)));
         lines.push(Line::from(input_spans));
         lines.push(Line::from(""));
-        let mut hints = keycap_spans("Enter", "确认", theme);
-        hints.extend(keycap_spans("Ctrl+U", "清空", theme));
-        hints.extend(keycap_spans("ESC", "取消", theme));
+        let mut hints = keycap_spans("Enter", t!("ui.theme_confirm"), theme);
+        hints.extend(keycap_spans("Ctrl+U", t!("ui.theme_clear"), theme));
+        hints.extend(keycap_spans("ESC", t!("ui.theme_cancel"), theme));
         lines.push(Line::from(hints));
     }
 
