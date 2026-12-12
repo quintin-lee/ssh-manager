@@ -2162,7 +2162,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 (
                     icon,
                     group_badge_color(group, theme),
-                    t!("ui.group_online", "group", group, "up_count", &up_count.to_string(), "total", &total.to_string())
+                    t!("ui.group_online", "icon", icon, "group", group, "up_count", &up_count.to_string(), "total", &total.to_string())
                 )
             }
             Some(TreeRow::Node { visible: v, .. }) => {

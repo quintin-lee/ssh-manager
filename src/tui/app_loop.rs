@@ -993,7 +993,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             let is_active = matches!(tab.status, TabStatus::Active);
                             if is_connecting {
                                 status_message =
-                                    Some(t!("tui.connecting_cancel", "0", node.name));
+                                    Some(t!("tui.connecting_cancel", "name", node.name));
                             } else {
                                 if is_active {
                                     let _ = tab.cmd_tx.send(SessionCmd::Close);
@@ -1170,7 +1170,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             match tab.status {
                                 TabStatus::Connecting => {
                                     status_message =
-                                        Some(t!("tui.connecting_cancel", "0", node.name));
+                                        Some(t!("tui.connecting_cancel", "name", node.name));
                                 }
                                 TabStatus::Active => {
                                     let _ = tab.cmd_tx.send(SessionCmd::Close);

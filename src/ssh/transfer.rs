@@ -118,7 +118,7 @@ pub async fn upload_path_to_node(
     if !local_path.exists() {
         return Err(AppError::Message(format!(
             "{}",
-            t!("transfer.local_path_not_found", "0", local_path.display().to_string())
+            t!("transfer.local_path_not_found", "path", local_path.display().to_string())
         )));
     }
     if remote_path.trim().is_empty() {
@@ -180,7 +180,7 @@ async fn exec_upload_file_fallback(
     if !local_path.is_file() {
         return Err(AppError::Message(format!(
             "{}",
-            t!("transfer.local_file_not_found", "0", local_path.display().to_string())
+            t!("transfer.local_file_not_found", "path", local_path.display().to_string())
         )));
     }
     let meta = fs::metadata(local_path)?;

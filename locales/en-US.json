@@ -181,7 +181,7 @@
   "ui.connecting_node": "{spin}  Connecting to {name} ({host}:{port})",
   "ui.group_name": " Group Name: ",
   "ui.node_stats": " Node Stats: ",
-  "ui.node_count": " {} nodes   ",
+  "ui.node_count": " {count} nodes   ",
   "ui.online": "● {up_count} Online  ",
   "ui.offline": "● {} Offline/Pending  ",
   "ui.expand_status": " Expand status: ",
@@ -387,9 +387,9 @@
   "sftp.unsupported_local_path": "Unsupported local path type: {}",
   "sftp.local_path_is_dir": "Local path is a directory, add -r/--recursive to upload: {}",
   "sftp.remote_path_is_dir": "Remote path is a directory, add -r/--recursive to download: {remote}",
-  "transfer.local_path_not_found": "Local path to upload does not exist: {}",
+  "transfer.local_path_not_found": "Local path to upload does not exist: {path}",
   "transfer.remote_path_empty": "Remote target path cannot be empty",
-  "transfer.local_file_not_found": "Local file to upload does not exist or is not a regular file: {}",
+  "transfer.local_file_not_found": "Local file to upload does not exist or is not a regular file: {path}",
   "transfer.remote_upload_failed": "Remote upload failed (exit {code})",
   "transfer.remote_upload_failed_stderr": "Remote upload failed (exit {code}): {stderr}",
   "transfer.remote_source_empty": "Remote source path cannot be empty",
@@ -716,5 +716,7 @@
   "ssh.forward.local_listen": "local listen",
   "ssh.forward.remote_target": "remote target",
   "ssh.forward.remote_listen": "remote listen",
-  "ssh.forward.local_target": "local target"
+  "ssh.forward.local_target": "local target",
+  "ui.group": "Group",
+  "ui.add_edit_clone": "Add / Edit / Clone"
 }
