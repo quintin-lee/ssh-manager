@@ -34,7 +34,7 @@ pub use model::{
     TunnelRow, VisibleNode,
 };
 
-/// 显示宽度（CJK 记 2 列），用于在裁剪前做宽度预算。
+/// Display width (CJK counts as 2 columns), used for width budgeting before cropping.
 pub fn display_width(s: &str) -> usize {
     UnicodeWidthStr::width(s)
 }
@@ -220,7 +220,7 @@ fn format_probe_status_text(status: ProbeStatus, latency_ms: Option<u32>) -> Str
         },
         ProbeStatus::Down => "不可达 (Down)".to_string(),
         ProbeStatus::Checking => "探测中...".to_string(),
-        ProbeStatus::Disabled => "已禁用探活".to_string(),
+        ProbeStatus::Disabled => "Probe disabled".to_string(),
     }
 }
 
@@ -351,7 +351,7 @@ fn render_tunnels_modal(
                 let (dot, dot_fg, status_lbl) = if row.active_id.is_some() {
                     ("●", theme.green, "运行中")
                 } else {
-                    ("○", theme.muted, "已停止")
+                    ("○", theme.muted, "Stopped")
                 };
                 let origin_tag = if row.in_config {
                     "[配置]"
@@ -579,7 +579,7 @@ fn render_snippets_modal(
     let popup = centered_rect_bounded(76, 76, 58, 92, 16, 24, area);
     frame.render_widget(Clear, popup);
 
-    let block = modal_block("常用命令片段 (Snippets)", theme);
+    let block = modal_block("Common command snippets (Snippets)", theme);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -590,7 +590,7 @@ fn render_snippets_modal(
     let items: Vec<ListItem<'_>> = if let Some(state) = ctx.snippets {
         if filtered.is_empty() {
             let empty_msg = if state.items.is_empty() {
-                "暂无可用命令片段"
+                "No available command snippets"
             } else {
                 "无匹配命令片段（按 ESC 清除过滤）"
             };
@@ -705,7 +705,7 @@ fn render_snippets_modal(
 
     if let Some(draft) = adding {
         let mut lines = vec![Line::from(Span::styled(
-            "新增自定义片段:",
+            "Add custom snippet:",
             Style::default()
                 .fg(theme.yellow)
                 .add_modifier(Modifier::BOLD),
@@ -753,7 +753,7 @@ fn render_snippets_modal(
         lines.push(Line::from(cmd_spans));
         lines.push(Line::from(""));
         let mut hints = keycap_spans("Tab", "切字段", theme);
-        hints.extend(keycap_spans("Enter", "下一步/保存", theme));
+        hints.extend(keycap_spans("Enter", "Next / Save", theme));
         hints.extend(keycap_spans("ESC", "取消", theme));
         lines.push(Line::from(hints));
         frame.render_widget(
@@ -856,7 +856,7 @@ fn render_auth_prompt_modal(
                 hints.extend(keycap_spans(
                     "Ctrl+T",
                     if prompt_state.reveal_secret {
-                        "隐藏"
+                        "Hide"
                     } else {
                         "显示"
                     },
@@ -943,7 +943,7 @@ fn render_connecting_modal(
     frame.render_widget(paragraph, popup_area);
 }
 
-/// 在给定区域内居中计算一个子矩形。
+/// Calculate a sub-rectangle centered within the given area.
 fn centered_rect(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
     let popup_w = (area.width as u32 * percent_x as u32 / 100).clamp(20, area.width.into()) as u16;
     let popup_h = (area.height as u32 * percent_y as u32 / 100).clamp(5, area.height.into()) as u16;
@@ -1198,9 +1198,9 @@ fn render_list(
 
     if ctx.tree_rows.is_empty() {
         let msg = if ctx.total_nodes == 0 {
-            "暂无节点 — 按 'a' 添加节点，或使用 --import-ssh-config 导入"
+            "No nodes — press 'a' to add node, or use --import-ssh-config to import"
         } else {
-            "无匹配节点 — 按 ESC 清除过滤与分组筛选"
+            "No matching nodes — press ESC to clear filter and group filter"
         };
         let p = Paragraph::new(vec![
             Line::from(""),
@@ -1656,12 +1656,12 @@ fn render_terminal_pane(
                     .saturating_duration_since(std::time::Instant::now())
                     .as_secs();
                 format!(
-                    "已退出({code}) · 自动重连 #{} ({}s) · Enter/r 立即重连",
+                    "Exited({code}) · Auto-reconnect #{} ({}s) · Enter/r to reconnect immediately",
                     tab.reconnect_attempts + 1,
                     rem
                 )
             } else {
-                format!("已退出({code}) · Enter/r 重连 · Ctrl+W关闭")
+                format!("Exited({code}) · Enter/r to reconnect · Ctrl+W to close")
             }
         }
         TabStatus::Error(err) => {
@@ -1762,7 +1762,7 @@ fn render_terminal_pane(
             )),
             Line::from(""),
             Line::from(Span::styled(
-                format!("正在建立 SSH 会话与认证 ({secs}s)…  按 ESC 或 Ctrl+W 取消"),
+                format!("Establishing SSH session and authentication ({secs}s)…  Press ESC or Ctrl+W to cancel"),
                 Style::default().fg(theme.muted),
             )),
         ];
@@ -1792,9 +1792,9 @@ fn render_inspector(
     theme: &ThemePalette,
 ) {
     let sidebar_hint = if ctx.sidebar_visible {
-        " \\ 隐藏侧边栏 "
+        " \\ Hide sidebar "
     } else {
-        " \\ 显示侧边栏 "
+        " \\ Show sidebar "
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1802,7 +1802,7 @@ fn render_inspector(
         .border_style(Style::default().fg(theme.border).bg(theme.surface))
         .style(Style::default().bg(theme.surface))
         .title(Span::styled(
-            " 会话详情与拓扑 ",
+            " Session details & topology ",
             Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
         ))
         .title_bottom(Line::from(vec![Span::styled(
@@ -1846,13 +1846,13 @@ fn render_inspector(
                 Line::from(vec![
                     Span::styled(" 展开状态: ", Style::default().fg(theme.muted)),
                     Span::styled(
-                        if *collapsed { "已折叠" } else { "已展开" },
+                        if *collapsed { "Collapsed" } else { "Expanded" },
                         Style::default().fg(theme.yellow),
                     ),
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
-                    " 组内节点一览",
+                    " Nodes in group overview",
                     Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
                 )),
             ];
@@ -2010,7 +2010,7 @@ fn render_inspector(
                 }
                 Err(err) => {
                     lines.push(Line::from(Span::styled(
-                        format!("  ⚠ 跳板配置异常: {err}"),
+                        format!("  ⚠ Jump config error: {err}"),
                         Style::default().fg(theme.red),
                     )));
                 }
@@ -2069,7 +2069,7 @@ fn render_inspector(
             let lines = vec![
                 Line::from(""),
                 Line::from(Span::styled(
-                    "  暂无可预览节点 — 按 'a' 新增节点，或按 ESC 重置过滤条件",
+                    "  No nodes to preview — press 'a' to add node, or press ESC to reset filter",
                     Style::default().fg(theme.yellow),
                 )),
             ];
@@ -2386,7 +2386,7 @@ fn render_preview_modal(
         Line::from(preview_hints),
     ];
 
-    let block = modal_block("节点详情预览", theme);
+    let block = modal_block("Node details preview", theme);
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -2438,7 +2438,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "导航与过滤",
+            "Navigation & filtering",
             Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
         )),
         help_row(
@@ -2501,12 +2501,12 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             "ESC / Ctrl+C",
             "退出删除/清过滤",
             "Alt+K",
-            "任意焦点开命令面板",
+            "Open command panel on any focus",
             theme,
         ),
         Line::from(""),
         Line::from(Span::styled(
-            "节点管理与视图",
+            "Node management & view",
             Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
         )),
         help_row(
@@ -2518,7 +2518,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         ),
         help_row(
             "p / s / F5",
-            "预览 / 排序 / 探活",
+            "Preview / sort / probe",
             "r / t",
             "历史重连 / 主题",
             theme,
@@ -2526,11 +2526,11 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         help_row("x / i", "导出 / 导入配置", "h / q", "帮助 / 退出", theme),
         Line::from(""),
         Line::from(Span::styled(
-            "表单提示: 直接键入即编辑 · ←→ 选组/跳板/密钥 · Ctrl+T 显隐密码 · Ctrl+S 保存",
+            "Form hint: type to edit · ←→ select group/jump/key · Ctrl+T toggle password · Ctrl+S save",
             Style::default().fg(theme.yellow),
         )),
         Line::from(""),
-        Line::from(keycap_spans("任意键", "返回列表", theme)),
+        Line::from(keycap_spans("Any key", "Return to list", theme)),
     ];
 
     let block = modal_block("帮助", theme);
@@ -2720,7 +2720,7 @@ fn render_theme_modal(
     );
 
     let mut hint_spans = Vec::new();
-    hint_spans.extend(keycap_spans("↑↓", "实时预览", theme));
+    hint_spans.extend(keycap_spans("↑↓", "Live preview", theme));
     hint_spans.extend(keycap_spans("Enter", "保存", theme));
     hint_spans.extend(keycap_spans("ESC", "取消", theme));
     frame.render_widget(
@@ -2821,7 +2821,7 @@ fn render_form_modal(
             }
             if *field == FormField::Pass {
                 spans.push(Span::styled(
-                    "  [Ctrl+T 显隐]",
+                    "  [Ctrl+T toggle]",
                     Style::default().fg(theme.muted).bg(row_bg),
                 ));
             }
@@ -2858,7 +2858,7 @@ fn render_form_modal(
                     ));
                 } else if *field == FormField::Pass {
                     spans.push(Span::styled(
-                        "  [Ctrl+T 显隐]",
+                        "  [Ctrl+T toggle]",
                         Style::default().fg(theme.muted).bg(row_bg),
                     ));
                 }
@@ -2892,13 +2892,13 @@ fn render_form_modal(
     let mut hint_spans = Vec::new();
     if form.editing {
         hint_spans.extend(keycap_spans("←→/↑↓", "光标/字段", theme));
-        hint_spans.extend(keycap_spans("Ctrl+T", "显隐", theme));
+        hint_spans.extend(keycap_spans("Ctrl+T", "toggle", theme));
         hint_spans.extend(keycap_spans("Enter", "完成", theme));
         hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
     } else {
         hint_spans.extend(keycap_spans("↑↓/←→", "切/选", theme));
         hint_spans.extend(keycap_spans("输入", "编辑", theme));
-        hint_spans.extend(keycap_spans("Ctrl+T", "显隐", theme));
+        hint_spans.extend(keycap_spans("Ctrl+T", "toggle", theme));
         hint_spans.extend(keycap_spans("Ctrl+S", "保存", theme));
         hint_spans.extend(keycap_spans("ESC", "退", theme));
     }
@@ -2942,7 +2942,7 @@ fn render_io_modal(
             Style::default().fg(theme.white),
         )));
         lines.push(Line::from(""));
-        lines.push(Line::from(keycap_spans("任意键", "返回", theme)));
+        lines.push(Line::from(keycap_spans("Any key", "Return", theme)));
     } else if matches!(
         io.mode,
         IoInputMode::ChooseExport | IoInputMode::ChooseImport

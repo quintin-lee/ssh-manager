@@ -37,7 +37,7 @@ impl FormField {
             Self::Group => "分组",
             Self::Host => "主机",
             Self::Port => "端口",
-            Self::User => "用户",
+            Self::User => "User",
             Self::AuthType => "认证",
             Self::Pass => "密码/口令",
             Self::Keypath => "私钥路径",

@@ -77,7 +77,7 @@ pub fn remote_edit_temp_path(remote_path: &str) -> PathBuf {
     std::env::temp_dir().join(format!("sshm-edit-{}-{seq}-{safe}", std::process::id()))
 }
 
-/// SFTP 左右双栏。
+/// SFTP left-right dual panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SftpPane {
     Local,
@@ -227,7 +227,7 @@ pub enum SftpWorkerEvent {
     Error(String),
 }
 
-/// SFTP 布局矩形（用于渲染）。
+/// SFTP layout rect (for rendering).
 #[derive(Debug, Clone, Copy)]
 pub struct SftpLayoutRects {
     pub header: Rect,
@@ -532,9 +532,9 @@ impl SftpModalState {
                     self.remote_cursor = 0;
                     self.remote_selected.clear();
                     self.status_line = Some(if reused_tab {
-                        "已复用活跃终端 SSH 连接打开 SFTP".to_string()
+                        "SFTP opened reusing active terminal SSH connection".to_string()
                     } else {
-                        "已连接 SFTP 会话".to_string()
+                        "Connected SFTP session".to_string()
                     });
                 }
                 SftpWorkerEvent::RemoteDir { cwd, entries } => {
@@ -620,7 +620,7 @@ impl SftpModalState {
                     }
                     self.progress = None;
                     self.status_line = Some(if cancelled {
-                        "传输已取消".to_string()
+                        "Transfer cancelled".to_string()
                     } else {
                         format!("传输失败: {error}")
                     });

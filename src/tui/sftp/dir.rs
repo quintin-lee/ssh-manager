@@ -46,7 +46,7 @@ pub fn resolve_local_goto_path(
     } else if trimmed == "-" {
         match prev {
             Some(p) => p.to_path_buf(),
-            None => return Err(AppError::Message("没有上一个目录".into())),
+            None => return Err(AppError::Message("No previous directory".into())),
         }
     } else if trimmed == ".." {
         current.parent().unwrap_or(root).to_path_buf()
@@ -80,7 +80,7 @@ pub fn resolve_remote_goto_path(
     } else if trimmed == "-" {
         match prev {
             Some(p) => p.to_string(),
-            None => return Err(AppError::Message("没有上一个目录".into())),
+            None => return Err(AppError::Message("No previous directory".into())),
         }
     } else if trimmed == ".." {
         crate::ssh::sftp::remote_parent(current)
@@ -107,7 +107,7 @@ pub fn resolve_remote_goto_path(
     Ok(result)
 }
 
-/// 筛选可见条目（按隐藏/显示和过滤关键词）。
+/// Filter visible entries (by hide/show and filter keyword).
 pub fn filtered_items<'a>(
     items: &'a [FileItem],
     show_hidden: bool,

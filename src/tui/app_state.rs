@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// 正在连接的节点信息，用于在全屏模式 / 原生 PTY 下显示"连接中..."状态。
+/// Information about the node being connected, used to display "Connecting..." status in full-screen mode / native PTY.
 #[derive(Debug, Clone)]
 pub struct ConnectingInfo {
     pub node: Node,
@@ -47,7 +47,7 @@ impl TuiPrompter {
                 kind,
                 reply: reply_tx,
             })
-            .map_err(|_| AppError::Message("TUI 认证窗口已关闭".to_string()))?;
+            .map_err(|_| AppError::Message("TUI auth window closed".to_string()))?;
 
         let recv_res = if tokio::runtime::Handle::try_current().is_ok_and(|h| {
             matches!(
@@ -60,7 +60,7 @@ impl TuiPrompter {
             reply_rx.recv()
         };
 
-        recv_res.map_err(|_| AppError::Message("认证输入已取消".to_string()))?
+        recv_res.map_err(|_| AppError::Message("Auth input cancelled".to_string()))?
     }
 }
 
@@ -70,7 +70,7 @@ impl crate::ssh::auth::InteractionPrompt for TuiPrompter {
             prompt: prompt.to_string(),
         })? {
             AuthPromptReply::Text(s) => Ok(s),
-            AuthPromptReply::Bool(_) => Err(AppError::Message("无效的凭据响应".to_string())),
+            AuthPromptReply::Bool(_) => Err(AppError::Message("Invalid credential response".to_string())),
         }
     }
 
@@ -79,7 +79,7 @@ impl crate::ssh::auth::InteractionPrompt for TuiPrompter {
             prompt: prompt.to_string(),
         })? {
             AuthPromptReply::Text(s) => Ok(s),
-            AuthPromptReply::Bool(_) => Err(AppError::Message("无效的交互响应".to_string())),
+            AuthPromptReply::Bool(_) => Err(AppError::Message("Invalid interactive response".to_string())),
         }
     }
 
@@ -164,24 +164,24 @@ impl StatusToast {
     pub fn infer(text: impl Into<String>) -> Self {
         let s: String = text.into();
         let level =
-            if s.contains("失败") || s.contains("错误") || s.contains("拒绝") || s.contains("异常")
+            if s.contains("fail") || s.contains("error") || s.contains("reject") || s.contains("exception")
             {
                 crate::tui::render::ToastLevel::Error
-            } else if s.contains("无法")
-                || s.contains("请先")
-                || s.contains("不可")
-                || s.contains("警告")
-                || s.contains("取消")
+            } else if s.contains("cannot")
+                || s.contains("please")
+                || s.contains("not allowed")
+                || s.contains("warning")
+                || s.contains("cancel")
             {
                 crate::tui::render::ToastLevel::Warn
-            } else if s.contains("成功")
-                || s.contains("已复制")
-                || s.contains("已保存")
-                || s.contains("已导出")
-                || s.contains("已打开")
-                || s.contains("已广播")
-                || s.contains("已删除")
-                || s.contains("已撤销")
+            } else if s.contains("success")
+                || s.contains("copied")
+                || s.contains("saved")
+                || s.contains("exported")
+                || s.contains("opened")
+                || s.contains("broadcast")
+                || s.contains("deleted")
+                || s.contains("undone")
             {
                 crate::tui::render::ToastLevel::Success
             } else {
@@ -361,9 +361,9 @@ pub fn handle_list_key_event(
     if (ctrl && matches!(key.code, KeyCode::Char('b' | 'B'))) || key.code == KeyCode::Char('\\') {
         state.sidebar_visible = !state.sidebar_visible;
         let msg = if state.sidebar_visible {
-            "已显示左侧会话树"
+            "Left session tree shown"
         } else {
-            "已隐藏左侧会话树 (按 \\ 或 Ctrl+B 恢复)"
+            "Left session tree hidden (press \\ or Ctrl+B to restore)"
         };
         return (ListCommand::None, Some(msg.to_string()));
     }
@@ -473,13 +473,13 @@ pub fn handle_list_key_event(
         KeyCode::Esc => {
             if state.delete_mode {
                 state.delete_mode = false;
-                (ListCommand::None, Some("已取消删除模式".to_string()))
+                (ListCommand::None, Some("Delete mode cancelled".to_string()))
             } else if !state.filter.is_empty() || state.group_filter.is_some() {
                 state.filter.clear();
                 state.group_filter = None;
                 state.selected_idx = 0;
                 state.scroll_offset = 0;
-                (ListCommand::None, Some("已清除过滤条件".to_string()))
+                (ListCommand::None, Some("Filter cleared".to_string()))
             } else {
                 (ListCommand::None, None)
             }
@@ -586,7 +586,7 @@ pub fn handle_list_key_event(
             (
                 ListCommand::None,
                 Some(format!(
-                    "已重置左侧会话树宽度: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
+                    "Reset left session tree width: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
                 )),
             )
         }

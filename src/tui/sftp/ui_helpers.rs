@@ -6,7 +6,7 @@ use ratatui::Frame;
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// 主题颜色（简化，实际由 render::ThemePalette 提供）。
+/// Theme color (simplified, actually provided by render::ThemePalette).
 #[derive(Debug, Clone, Copy)]
 pub struct SfColors {
     pub accent: Color,
@@ -15,14 +15,14 @@ pub struct SfColors {
     pub dir_color: Color,
 }
 
-/// 两栏布局矩形。
+/// Two-pane layout rect.
 #[derive(Debug, Clone, Copy)]
 pub struct SfPaneGrid {
     pub local_pane: Rect,
     pub remote_pane: Rect,
 }
 
-/// 计算两栏布局（左右分屏）。
+/// Calculate two-column layout (left-right split).
 pub fn pane_grid(body: Rect, _focus: crate::tui::sftp::model::SftpPane) -> SfPaneGrid {
     let mid = body.width / 2;
     let left_w = mid.max(20);
@@ -51,7 +51,7 @@ pub fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
         && row < rect.y.saturating_add(rect.height)
 }
 
-/// 居中矩形（用于弹窗）。
+/// Centered rect (for popup).
 pub fn centered_rect_bounded(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
     let w = area.width.saturating_mul(percent_x).div_euclid(100).max(20);
     let h = area.height.saturating_mul(percent_y).div_euclid(100).max(5);
@@ -114,7 +114,7 @@ pub fn draw_transfer_row(frame: &mut Frame<'_>, rect: Rect, label: &str, ratio: 
     frame.render_widget(gauge, rect);
 }
 
-/// 绘制用户传输行（简化版）。
+/// Draw user transfer row (simplified).
 pub fn draw_user_transfer_row(frame: &mut Frame<'_>, rect: Rect, text: &str) {
     frame.render_widget(Paragraph::new(text).block(Block::default()), rect);
 }
@@ -125,7 +125,7 @@ pub fn active_duration_str(start: Instant, now: Instant) -> String {
     format!("{}s", secs)
 }
 
-/// 大数字格式化（用于速度/字节）。
+/// Large number formatting (for speed/bytes).
 pub fn big_number_str(val: u64) -> String {
     if val >= 1_000_000_000 {
         format!("{:.1}G", val as f64 / 1_000_000_000.0)
@@ -157,7 +157,7 @@ pub fn draw_gauge_row(
     );
 }
 
-/// 给定面积对应的子矩形。
+/// Sub-rectangle for given area.
 pub fn rects_for_area(area: Rect) -> Vec<Rect> {
     vec![area]
 }

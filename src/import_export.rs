@@ -427,7 +427,7 @@ pub fn decode_config_base64(input: &str) -> Result<String, AppError> {
     }
     let bytes = STANDARD
         .decode(cleaned.as_bytes())
-        .map_err(|_| AppError::Message("无效的 BASE64 格式".to_string()))?;
+        .map_err(|_| AppError::Message("Invalid BASE64 format".to_string()))?;
     String::from_utf8(bytes)
-        .map_err(|_| AppError::Message("解码内容不是有效的 UTF-8 文本".to_string()))
+        .map_err(|_| AppError::Message("Decoded content is not valid UTF-8 text".to_string()))
 }

@@ -84,7 +84,7 @@ pub fn init_config_with_etc(
     let user_conf = default_user_config_path(home);
     let user_conf_dir = user_conf
         .parent()
-        .ok_or_else(|| AppError::Message("无效的用户配置路径".to_string()))?;
+        .ok_or_else(|| AppError::Message("Invalid user config path".to_string()))?;
 
     let (mut target, explicit) = if let Some(cli) = cli_arg {
         (cli.to_path_buf(), true)
@@ -114,12 +114,12 @@ pub fn init_config_with_etc(
                 match fs::copy(&target, &user_conf) {
                     Ok(_) => {
                         let _ = enforce_permissions_600(&user_conf);
-                        notes.push(format!("已复制系统配置到个人目录: {}", user_conf.display()));
+                        notes.push(format!("Copied system config to user dir: {}", user_conf.display()));
                         target = user_conf;
                     }
                     Err(_) => {
                         read_only = true;
-                        notes.push("使用只读的系统配置文件（无法保存更改）".to_string());
+                        notes.push("Using read-only system config file (cannot save changes)".to_string());
                         let raw = fs::read_to_string(&target)?;
                         model::validate_config_str(&raw)?;
                     }
@@ -131,7 +131,7 @@ pub fn init_config_with_etc(
             fs::create_dir_all(user_conf_dir)?;
             fs::write(&user_conf, "nodes:\n")?;
             let _ = enforce_permissions_600(&user_conf);
-            notes.push(format!("已创建个人配置文件: {}", user_conf.display()));
+            notes.push(format!("Created user config file: {}", user_conf.display()));
             target = user_conf;
         }
     } else if !target.is_file() {
@@ -141,7 +141,7 @@ pub fn init_config_with_etc(
                 target = user_conf;
             } else {
                 return Err(AppError::Message(format!(
-                    "错误：目录 {} 不可写",
+                    "Error: directory {} is not writable",
                     parent.display()
                 )));
             }
@@ -151,7 +151,7 @@ pub fn init_config_with_etc(
         }
         fs::write(&target, "nodes:\n")?;
         let _ = enforce_permissions_600(&target);
-        notes.push(format!("已创建默认配置文件: {}", target.display()));
+        notes.push(format!("Created default config file: {}", target.display()));
     } else if fs::File::open(&target).is_err() {
         return Err(AppError::ConfigUnreadable(target.display().to_string()));
     }
@@ -195,7 +195,7 @@ pub fn enforce_permissions_600(path: &Path) -> Result<PermissionNote, AppError> 
 
     if path.starts_with("/etc/") && current_uid != 0 {
         return Ok(PermissionNote::Notice(
-            "提示：配置文件位于 /etc 目录，普通用户无法设置 600 权限".to_string(),
+            "Notice: config file is in /etc directory, non-root user cannot set 600 permissions".to_string(),
         ));
     }
 
@@ -204,7 +204,7 @@ pub fn enforce_permissions_600(path: &Path) -> Result<PermissionNote, AppError> 
         Ok(PermissionNote::Ok)
     } else {
         Ok(PermissionNote::Notice(format!(
-            "提示：配置文件 {} 不属于当前用户，无法设置 600 权限",
+            "Notice: config file {} does not belong to current user, cannot set 600 permissions",
             path.display()
         )))
     }

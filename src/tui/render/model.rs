@@ -117,7 +117,7 @@ impl CommandPaletteState {
                     action: PaletteAction::OpenSftp,
                 },
                 PaletteItem {
-                    label: "打开常用命令片段 (Snippets)",
+                    label: "Open common command snippets (Snippets)",
                     shortcut: "F9 / Alt+S",
                     keywords: "snippets commands template pianduan",
                     action: PaletteAction::OpenSnippets,
@@ -129,19 +129,19 @@ impl CommandPaletteState {
                     action: PaletteAction::OpenTunnels,
                 },
                 PaletteItem {
-                    label: "切换分屏模式 (单屏/左右/上下)",
+                    label: "Toggle split mode (single / left-right / top-bottom)",
                     shortcut: "F3 / Ctrl+\\",
                     keywords: "split pane layout window",
                     action: PaletteAction::ToggleSplitMode,
                 },
                 PaletteItem {
-                    label: "互换分屏左右/上下窗格",
+                    label: "Swap split left-right / top-bottom panes",
                     shortcut: "Alt+X",
                     keywords: "swap exchange split pane",
                     action: PaletteAction::SwapSplitPanes,
                 },
                 PaletteItem {
-                    label: "显示/隐藏或聚焦左侧会话树",
+                    label: "Show/hide or focus left session tree",
                     shortcut: "F2 / Ctrl+B",
                     keywords: "sidebar tree focus toggle",
                     action: PaletteAction::ToggleSidebar,
@@ -219,13 +219,13 @@ impl CommandPaletteState {
                     action: PaletteAction::CloneSelected,
                 },
                 PaletteItem {
-                    label: "预览选中节点连接信息与跳板链",
+                    label: "Preview selected node connection info and jump chain",
                     shortcut: "p",
                     keywords: "preview info jump probe",
                     action: PaletteAction::PreviewSelected,
                 },
                 PaletteItem {
-                    label: "立即刷新所有节点探活状态",
+                    label: "Refresh probe status of all nodes immediately",
                     shortcut: "F5",
                     keywords: "probe refresh ping tcp health",
                     action: PaletteAction::RefreshProbe,

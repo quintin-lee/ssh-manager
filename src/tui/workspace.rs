@@ -20,9 +20,9 @@ pub fn workspace_toggle_sidebar(
     } else {
         list_state.sidebar_visible = !list_state.sidebar_visible;
         *status_message = Some(if list_state.sidebar_visible {
-            "已显示左侧会话树".to_string()
+            "Left session tree shown".to_string()
         } else {
-            "已隐藏左侧会话树 (按 \\ 或 Ctrl+B 恢复)".to_string()
+            "Left session tree hidden (press \\ or Ctrl+B to restore)".to_string()
         });
     }
 }
@@ -46,7 +46,7 @@ pub fn workspace_toggle_split(
 pub fn workspace_swap_panes(session_mgr: &mut SessionManager, status_message: &mut Option<String>) {
     match session_mgr.swap_split_panes() {
         Ok(()) => {
-            *status_message = Some("已互换分屏窗格".to_string());
+            *status_message = Some("Swapped split panes".to_string());
         }
         Err(msg) => {
             *status_message = Some(msg.to_string());
@@ -65,7 +65,7 @@ pub fn workspace_resize_sidebar(
         + delta)
         .clamp(SIDEBAR_WIDTH_MIN_PCT as i16, SIDEBAR_WIDTH_MAX_PCT as i16);
     list_state.sidebar_width_pct = next as u16;
-    *status_message = Some(format!("左侧会话树宽度: {}%", list_state.sidebar_width_pct));
+    *status_message = Some(format!("Left session tree width: {}%", list_state.sidebar_width_pct));
 }
 
 /// Toggle the compose/broadcast bar focus.
@@ -74,7 +74,7 @@ pub fn workspace_toggle_compose(
     status_message: &mut Option<String>,
 ) {
     if !session_mgr.has_tabs() {
-        *status_message = Some("请先打开至少一个会话标签页".to_string());
+        *status_message = Some("Please open at least one session tab first".to_string());
     } else if session_mgr.focus == WorkspaceFocus::ComposeBar {
         session_mgr.focus = if session_mgr.is_showing_terminal() {
             WorkspaceFocus::Terminal
@@ -90,9 +90,9 @@ pub fn workspace_toggle_compose(
 pub fn workspace_toggle_mouse(list_state: &mut ListUiState, status_message: &mut Option<String>) {
     list_state.mouse_enabled = !list_state.mouse_enabled;
     *status_message = Some(if list_state.mouse_enabled {
-        "已开启终端鼠标支持（滚轮/点击/拖选复制）".to_string()
+        "Terminal mouse support enabled (wheel/click/drag-select copy)".to_string()
     } else {
-        "已暂停终端鼠标捕获（方便使用终端原生划词复制，按 Alt+M 恢复）".to_string()
+        "Terminal mouse capture paused (convenient for native terminal word selection copy, press Alt+M to resume)".to_string()
     });
 }
 
@@ -124,7 +124,7 @@ pub fn handle_workspace_global_key(
 
     if ctrl && matches!(key.code, KeyCode::Char('w' | 'W')) && session_mgr.has_tabs() {
         if let Some(closed) = session_mgr.close_focused_tab() {
-            *status_message = Some(format!("已关闭标签页: {closed}"));
+            *status_message = Some(format!("Closed tab: {closed}"));
         }
         return true;
     }

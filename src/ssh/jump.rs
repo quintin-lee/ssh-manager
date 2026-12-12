@@ -135,10 +135,10 @@ fn find_unique_node_index(cfg: &ConfigFile, name: &str) -> Result<usize, AppErro
         .filter_map(|(i, n)| (n.name == name).then_some(i))
         .collect();
     match matches.len() {
-        0 => Err(AppError::JumpConfig(format!("未找到跳板节点 '{name}'"))),
+        0 => Err(AppError::JumpConfig(format!("Jump node '{name}' not found"))),
         1 => Ok(matches[0]),
         _ => Err(AppError::JumpConfig(format!(
-            "跳板引用 '{name}' 存在多个同名节点，请保持名称唯一"
+            "Jump reference '{name}' has multiple same-named nodes, please keep names unique"
         ))),
     }
 }
@@ -165,7 +165,7 @@ fn expand_node_jumps(
                 let target_idx = find_unique_node_index(cfg, &ref_name)?;
                 if visiting.contains(&target_idx) {
                     return Err(AppError::JumpConfig(format!(
-                        "检测到跳板机循环引用: '{ref_name}'"
+                        "Detected jump host circular reference: '{ref_name}'"
                     )));
                 }
                 let target = &cfg.nodes[target_idx];
@@ -240,7 +240,7 @@ async fn connect_tcp_with_error(
         }
     };
     if addrs.is_empty() {
-        return Err(AppError::DnsResolution(format!("{host}: 未返回有效地址")));
+        return Err(AppError::DnsResolution(format!("{host}: did not return a valid address")));
     }
 
     let mut last_err: Option<io::Error> = None;

@@ -70,7 +70,7 @@ impl SplitMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Single => "单窗",
-            Self::Horizontal => "左右分屏",
+            Self::Horizontal => "Horizontal split",
             Self::Vertical => "上下分屏",
         }
     }
@@ -299,7 +299,7 @@ impl SessionManager {
         tab.last_exit_reason = None;
         if tab.has_connected {
             tab.screen
-                .feed_bytes("\r\n\x1b[32m--- 已重新连接 ---\x1b[0m\r\n".as_bytes());
+                .feed_bytes("\r\n\x1b[32m--- Reconnected ---\x1b[0m\r\n".as_bytes());
         }
         tab.has_connected = true;
         let cols = size.0.max(10);
@@ -358,8 +358,8 @@ impl SessionManager {
             tab.next_reconnect_at = None;
             tab.connecting_since = None;
             if matches!(tab.status, TabStatus::Connecting) {
-                tab.status = TabStatus::Error("已取消重连".to_string());
-                tab.last_exit_reason = Some("已取消重连".to_string());
+                tab.status = TabStatus::Error("Reconnect cancelled".to_string());
+                tab.last_exit_reason = Some("Reconnect cancelled".to_string());
             }
         }
     }
@@ -604,7 +604,7 @@ impl SessionManager {
 
     pub fn swap_split_panes(&mut self) -> Result<(), &'static str> {
         if self.split_mode == SplitMode::Single || self.tabs.len() < 2 {
-            return Err("当前未处于分屏模式");
+            return Err("Not currently in split mode");
         }
         std::mem::swap(&mut self.active_tab, &mut self.secondary_tab);
         Ok(())

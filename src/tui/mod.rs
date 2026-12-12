@@ -15,7 +15,7 @@ pub mod tree;
 pub mod ui_helpers;
 pub mod workspace;
 
-/// 由子模块重新导出，供 TUI 主循环与外部调用者直接使用（保持与原扁平 `mod.rs` 的公共 API 兼容）。
+/// Re-exported by submodules for direct use by TUI main loop and external callers (maintains compatibility with original flat `mod.rs` public API).
 pub use crate::tui::app_loop::run_tui;
 pub use crate::tui::app_state::sanitize_base64_paste;
 pub use crate::tui::app_state::{

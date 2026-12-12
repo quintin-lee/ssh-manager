@@ -123,7 +123,7 @@ pub fn parse_tunnel_rule(raw: &str) -> Result<TunnelRule, AppError> {
         return Ok(TunnelRule::Remote(parse_remote_forward(rest.trim())?));
     }
     Err(AppError::JumpConfig(format!(
-        "无效隧道规则 '{raw}'，请使用 L:[bind:]lp:host:hp / D:[bind:]port / R:[bind:]rp:lhost:lp"
+        "Invalid tunnel rule '{raw}', use L:[bind:]lp:host:hp / D:[bind:]port / R:[bind:]rp:lhost:lp"
     )))
 }
 
@@ -170,7 +170,7 @@ fn split_bracket_colons(raw: &str) -> Result<Vec<String>, AppError> {
             ']' if in_brackets => {
                 in_brackets = false;
                 if matches!(chars.peek(), Some(&c) if c != ':') {
-                    return Err(AppError::JumpConfig(format!("无效转发语法: '{raw}'")));
+                    return Err(AppError::JumpConfig(format!("Invalid forward syntax: '{raw}'")));
                 }
             }
             ':' if !in_brackets => {
@@ -181,7 +181,7 @@ fn split_bracket_colons(raw: &str) -> Result<Vec<String>, AppError> {
         }
     }
     if in_brackets {
-        return Err(AppError::JumpConfig(format!("未闭合 IPv6 方括号: '{raw}'")));
+        return Err(AppError::JumpConfig(format!("Unclosed IPv6 brackets: '{raw}'")));
     }
     parts.push(cur);
     Ok(parts)
@@ -191,9 +191,9 @@ fn parse_port_str(raw: &str, allow_zero: bool, label: &str) -> Result<u16, AppEr
     let port: u16 = raw
         .trim()
         .parse()
-        .map_err(|_| AppError::JumpConfig(format!("无效{label}端口: '{raw}'")))?;
+        .map_err(|_| AppError::JumpConfig(format!("Invalid {label} port: '{raw}'")))?;
     if !allow_zero && port == 0 {
-        return Err(AppError::JumpConfig(format!("{label}端口不能为 0")));
+        return Err(AppError::JumpConfig(format!("{label} port cannot be 0")));
     }
     Ok(port)
 }
@@ -219,7 +219,7 @@ pub fn parse_local_forward(raw: &str) -> Result<LocalForwardSpec, AppError> {
         }
         _ => {
             return Err(AppError::JumpConfig(format!(
-                "无效本地转发参数 '-L {raw}'，格式应为 [bind:]lport:rhost:rport"
+                "Invalid local forward argument '-L {raw}', format should be [bind:]lport:rhost:rport"
             )));
         }
     };
@@ -227,11 +227,11 @@ pub fn parse_local_forward(raw: &str) -> Result<LocalForwardSpec, AppError> {
     let target_host = target_host.trim();
     if target_host.is_empty() {
         return Err(AppError::JumpConfig(format!(
-            "本地转发 '-L {raw}' 缺少目标主机"
+            "Local forward '-L {raw}' missing target host"
         )));
     }
-    let bind_port = parse_port_str(bind_port_str, true, "本地监听")?;
-    let target_port = parse_port_str(target_port_str, false, "远程目标")?;
+    let bind_port = parse_port_str(bind_port_str, true, "local listen")?;
+    let target_port = parse_port_str(target_port_str, false, "remote target")?;
 
     Ok(LocalForwardSpec {
         bind_addr,
@@ -256,11 +256,11 @@ pub fn parse_dynamic_forward(raw: &str) -> Result<DynamicForwardSpec, AppError> 
         }
         _ => {
             return Err(AppError::JumpConfig(format!(
-                "无效动态代理参数 '-D {raw}'，格式应为 [bind:]port"
+                "Invalid dynamic proxy argument '-D {raw}', format should be [bind:]port"
             )));
         }
     };
-    let bind_port = parse_port_str(bind_port_str, true, "SOCKS5 监听")?;
+    let bind_port = parse_port_str(bind_port_str, true, "SOCKS5 listen")?;
     Ok(DynamicForwardSpec {
         bind_addr,
         bind_port,
@@ -287,7 +287,7 @@ pub fn parse_remote_forward(raw: &str) -> Result<RemoteForwardSpec, AppError> {
         }
         _ => {
             return Err(AppError::JumpConfig(format!(
-                "无效远程转发参数 '-R {raw}'，格式应为 [bind:]rport:lhost:lport"
+                "Invalid remote forward argument '-R {raw}', format should be [bind:]rport:lhost:lport"
             )));
         }
     };
@@ -295,11 +295,11 @@ pub fn parse_remote_forward(raw: &str) -> Result<RemoteForwardSpec, AppError> {
     let target_host = target_host.trim();
     if target_host.is_empty() {
         return Err(AppError::JumpConfig(format!(
-            "远程转发 '-R {raw}' 缺少本地目标主机"
+            "Remote forward '-R {raw}' missing local target host"
         )));
     }
-    let bind_port = parse_port_str(bind_port_str, true, "远端监听")?;
-    let target_port = parse_port_str(target_port_str, false, "本地目标")?;
+    let bind_port = parse_port_str(bind_port_str, true, "remote listen")?;
+    let target_port = parse_port_str(target_port_str, false, "local target")?;
 
     Ok(RemoteForwardSpec {
         bind_addr,

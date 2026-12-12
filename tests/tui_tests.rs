@@ -223,7 +223,7 @@ fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
 fn test_ratatui_test_backend_renders_cards_preview_and_help() {
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
-        mk_node("生产应用", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
+        mk_node("Production App", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
     ];
     let mut statuses = HashMap::new();
     statuses.insert(1usize, ProbeStatus::Up);
@@ -236,7 +236,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         let history = vec![HistoryEntry {
-            name: "生产应用".to_string(),
+            name: "Production App".to_string(),
             host: "10.0.0.10".to_string(),
             ts: 1_700_000_000,
         }];
@@ -282,7 +282,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
         let rendered = buffer_text(terminal.backend().buffer());
         match view {
             AppView::List => {
-                assert!(rendered.contains("生产应用"));
+                assert!(rendered.contains("Production App"));
                 assert!(rendered.contains("bastion"));
                 assert!(rendered.contains("Enter"));
             }
@@ -302,7 +302,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
 fn test_ratatui_theme_picker_form_and_full_row_highlight() {
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
-        mk_node("生产应用", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
+        mk_node("Production App", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
     ];
     let mut statuses = HashMap::new();
     statuses.insert(1usize, ProbeStatus::Up);
@@ -875,7 +875,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         &collapsed_rows,
     );
     assert!(!state.sidebar_visible);
-    assert!(msg.unwrap().contains("隐藏左侧会话树"));
+    assert!(msg.unwrap().contains("Left session tree hidden"));
 
     // Render wide split layout (>=90 cols) with Prod node selected (index 3 in full rows)
     let theme = ThemePalette::by_name("tokyo-night").unwrap();
@@ -926,7 +926,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
     let wide_text = buffer_text(wide_term.backend().buffer());
-    assert!(wide_text.contains("会话详情与拓扑"));
+    assert!(wide_text.contains("Session details & topology"));
     assert!(wide_text.contains("连接链路拓扑"));
     assert!(wide_text.contains("bastion(1.2.3.4:22)"));
     assert!(wide_text.contains("2分钟前"));
@@ -1149,7 +1149,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
     let rendered = buffer_text(terminal.backend().buffer());
     assert!(rendered.contains("1: web-1"));
     assert!(rendered.contains("2: db-1"));
-    assert!(rendered.contains("[左右分屏]"));
+    assert!(rendered.contains("[Horizontal split]"));
     assert!(rendered.contains("root@web-1"));
     assert!(rendered.contains("root@db-1"));
     assert!(rendered.contains("命令广播栏"));
@@ -2306,22 +2306,22 @@ fn test_mouse_hit_testing_sidebar_tabs_split_and_drag_select() {
     assert_eq!(mgr.tabs.len(), 1);
     assert!(status_msg
         .as_deref()
-        .is_some_and(|m| m.contains("已关闭标签页: db-1")));
+        .is_some_and(|m| m.contains("Closed tab: db-1")));
 }
 
 #[test]
 fn test_status_toast_levels_and_active_tab_badge_rendering() {
     assert_eq!(
-        StatusToast::infer("连接失败: timeout").level,
+        StatusToast::infer("Connection failed: timeout").level,
         ToastLevel::Error
     );
-    assert_eq!(StatusToast::infer("请先选择节点").level, ToastLevel::Warn);
+    assert_eq!(StatusToast::infer("please select node first").level, ToastLevel::Warn);
     assert_eq!(
-        StatusToast::infer("已复制 12 字符").level,
+        StatusToast::infer("copied 12 characters").level,
         ToastLevel::Success
     );
     assert_eq!(
-        StatusToast::infer("视图布局: 左右分屏").level,
+        StatusToast::infer("View layout: Horizontal split").level,
         ToastLevel::Info
     );
 
@@ -2862,7 +2862,7 @@ fn test_sidebar_width_resize_and_split_pane_swap() {
         &mut mgr,
         &mut status,
     ));
-    assert!(status.as_deref().is_some_and(|s| s.contains("未处于分屏")));
+    assert!(status.as_deref().is_some_and(|s| s.contains("Not currently in split mode")));
 
     // Add 2 tabs & enable Horizontal split, then Alt+X swaps primary and secondary
     let (tx1, _rx1) = mpsc::unbounded_channel();
@@ -3125,19 +3125,19 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
     let txt = buffer_text(terminal.backend().buffer());
     assert!(txt.contains("SFTP 文件管理"), "missing title:\n{txt}");
     assert!(
-        txt.contains("复用会话"),
+        txt.contains("Reused session"),
         "missing session reuse tag:\n{txt}"
     );
     assert!(txt.contains("beta.txt"), "missing local item:\n{txt}");
     assert!(txt.contains("index.html"), "missing remote item:\n{txt}");
 }
 
-/// 平台无关的回归守卫：macOS 的 TMPDIR 长达 59+ 字符
-/// (/var/folders/xx/T/.tmpXXX)，若 header 不做宽度预算，
-/// 「复用会话」标记会被一律裁掉。此处在 Linux 上模拟 macOS 长度路径。
+/// Platform-independent regression guard: macOS TMPDIR can be 59+ chars
+/// (/var/folders/xx/T/.tmpXXX), if header doesn't do width budgeting,
+/// "Reused session" tag will all be cropped. Simulating macOS long path on Linux.
 #[test]
 fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
-    // 与 macOS runner 上实际观察到的临时目录长度一致的合成路径。
+    // Synthetic path matching the temp dir length actually observed on macOS runner.
     let long_local = "/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/.tmpVmL5up";
     assert!(long_local.len() > 55);
 
@@ -3225,7 +3225,7 @@ fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
     let txt = buffer_text(terminal.backend().buffer());
     assert!(txt.contains("SFTP 文件管理"), "missing title:\n{txt}");
     assert!(
-        txt.contains("复用会话"),
+        txt.contains("Reused session"),
         "reuse tag must survive a long local path:\n{txt}"
     );
     assert!(
@@ -3240,7 +3240,7 @@ fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
         txt.contains("index.html"),
         "remote entries must survive a long path:\n{txt}"
     );
-    // Header 布局不得溢出视口：逐行统计显示宽度，任一行不得超过 120 列。
+    // Header layout must not overflow viewport: count display width per line, no line shall exceed 120 columns.
     let buf = terminal.backend().buffer();
     let area = buf.area;
     for y in 0..area.height {
@@ -3494,7 +3494,7 @@ async fn test_session_reconnect_preserves_scrollback_and_auto_backoff() {
     assert!(mgr.attach_established_tab(id, tx2, None, None, (80, 24)));
     assert_eq!(mgr.tabs[0].status, TabStatus::Active);
     assert_eq!(mgr.tabs[0].reconnect_attempts, 0);
-    assert!(mgr.tabs[0].screen.dump_all_text().contains("已重新连接"));
+    assert!(mgr.tabs[0].screen.dump_all_text().contains("Reconnected"));
     task.abort();
 }
 
@@ -4017,8 +4017,8 @@ fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
 #[test]
 fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
     let tmp = TempDir::new().unwrap();
-    // macOS 上 /var 是指向 /private/var 的符号链接，navigate_local / resolve_local_goto_path
-    // 会对本地路径 canonicalize，因此断言必须使用规范化后的根目录
+    // On macOS /var is a symlink to /private/var, navigate_local / resolve_local_goto_path
+    // canonicalize local paths, so assertions must use canonicalized root dir
     let root = tmp.path().canonicalize().unwrap();
     let alpha = root.join("alpha");
     let beta = root.join("beta");

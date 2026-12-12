@@ -112,7 +112,7 @@ pub fn sanitize_relative_component(name: &str) -> Result<&str, AppError> {
         || name.contains('\0')
     {
         return Err(AppError::Message(format!(
-            "不安全的远程文件名（已拦截路径穿越）: '{name}'"
+            "Unsafe remote filename (path traversal blocked): '{name}'"
         )));
     }
     Ok(name)
@@ -460,7 +460,7 @@ impl SftpClient {
             return Err(AppError::Message("远程目标路径不能为空".to_string()));
         }
         if cancel.load(Ordering::Relaxed) {
-            return Err(AppError::Message("传输已取消".to_string()));
+            return Err(AppError::Message("Transfer cancelled".to_string()));
         }
 
         let local_meta = fs::metadata(local)?;
@@ -498,10 +498,10 @@ impl SftpClient {
                 .session
                 .open_with_flags(remote, OpenFlags::WRITE | OpenFlags::CREATE)
                 .await
-                .map_err(|e| AppError::Message(format!("SFTP 打开续传写入失败 ({remote}): {e}")))?;
+                .map_err(|e| AppError::Message(format!("SFTP open resume write failed ({remote}): {e}")))?;
             rf.seek(SeekFrom::Start(resume_offset))
                 .await
-                .map_err(|e| AppError::Message(format!("SFTP 定位续传偏移失败 ({remote}): {e}")))?;
+                .map_err(|e| AppError::Message(format!("SFTP seek resume offset failed ({remote}): {e}")))?;
             rf
         } else {
             self.session
@@ -519,7 +519,7 @@ impl SftpClient {
                 if !opts.resume {
                     let _ = self.remove_file(remote).await;
                 }
-                return Err(AppError::Message("传输已取消".to_string()));
+                return Err(AppError::Message("Transfer cancelled".to_string()));
             }
             let n = local_file.read(&mut buf)?;
             if n == 0 {
@@ -594,13 +594,13 @@ impl SftpClient {
             return Err(AppError::Message("远程源路径不能为空".to_string()));
         }
         if cancel.load(Ordering::Relaxed) {
-            return Err(AppError::Message("传输已取消".to_string()));
+            return Err(AppError::Message("Transfer cancelled".to_string()));
         }
 
         let meta = self.stat(remote).await?;
         if meta.is_dir() {
             return Err(AppError::Message(format!(
-                "远程路径是目录，请使用 -r/--recursive 下载: {remote}"
+                "Remote path is a directory, use -r/--recursive to download: {remote}"
             )));
         }
         let total = meta.len();
@@ -657,7 +657,7 @@ impl SftpClient {
                             let _ = fs::remove_file(&tmp_path);
                         }
                         return Err(AppError::Message(format!(
-                            "SFTP 定位下载续传偏移失败 ({remote}): {e}"
+                            "SFTP seek download resume offset failed ({remote}): {e}"
                         )));
                     }
                 }
@@ -683,7 +683,7 @@ impl SftpClient {
                 if !opts.resume {
                     let _ = fs::remove_file(&tmp_path);
                 }
-                return Err(AppError::Message("传输已取消".to_string()));
+                return Err(AppError::Message("Transfer cancelled".to_string()));
             }
             match remote_file.read(&mut buf).await {
                 Ok(0) => break,
@@ -792,7 +792,7 @@ impl SftpClient {
         self.mkdir_p(&remote_root).await?;
         for rdir in &tree.dirs {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("传输已取消".to_string()));
+                return Err(AppError::Message("Transfer cancelled".to_string()));
             }
             self.mkdir_p(rdir).await?;
         }
@@ -882,7 +882,7 @@ impl SftpClient {
 
         while let Some((rdir, ldir)) = dirs_queue.pop() {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("传输已取消".to_string()));
+                return Err(AppError::Message("Transfer cancelled".to_string()));
             }
             fs::create_dir_all(&ldir)?;
             for entry in self.list_dir(&rdir).await? {
@@ -1098,7 +1098,7 @@ impl SftpClient {
         self.mkdir_p(remote_dir).await?;
         for rdir in &tree.dirs {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("传输已取消".to_string()));
+                return Err(AppError::Message("Transfer cancelled".to_string()));
             }
             self.mkdir_p(rdir).await?;
         }
@@ -1166,7 +1166,7 @@ impl SftpClient {
 
         while let Some((rdir, ldir)) = dirs_queue.pop() {
             if cancel.load(Ordering::Relaxed) {
-                return Err(AppError::Message("传输已取消".to_string()));
+                return Err(AppError::Message("Transfer cancelled".to_string()));
             }
             fs::create_dir_all(&ldir)?;
             for entry in self.list_dir(&rdir).await? {

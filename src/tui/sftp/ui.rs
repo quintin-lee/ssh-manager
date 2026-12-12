@@ -47,7 +47,7 @@ pub fn handle_sftp_key(
     if let Some(mut prompt) = state.prompt.take() {
         match key.code {
             KeyCode::Esc => {
-                state.status_line = Some("已取消操作".to_string());
+                state.status_line = Some("Operation cancelled".to_string());
                 return;
             }
             KeyCode::Enter => {
@@ -111,7 +111,7 @@ pub fn handle_sftp_key(
                         return;
                     }
                     if matches!(key.code, KeyCode::Char('n' | 'N')) {
-                        state.status_line = Some("已取消删除".to_string());
+                        state.status_line = Some("Deletion cancelled".to_string());
                         return;
                     }
                 } else if prompt.input.handle_edit_key(key) {
@@ -262,18 +262,18 @@ pub fn handle_sftp_key(
         }
         KeyCode::Char('e' | 'E') => {
             if focus != SftpPane::Remote {
-                state.status_line = Some("快捷编辑 (e) 请先切换至右侧远程文件栏".to_string());
+                state.status_line = Some("Quick edit (e) please switch to right remote file column first".to_string());
             } else if let Some(item) = current_item {
                 if item.is_dir {
-                    state.status_line = Some("无法直接编辑目录".to_string());
+                    state.status_line = Some("Cannot directly edit directory".to_string());
                 } else if item.size > crate::tui::sftp::worker::MAX_EDIT_FILE_BYTES {
                     state.status_line = Some(format!(
-                        "文件过大 ({} > 5MiB)，不支持内置编辑",
+                        "File too large ({} > 5MiB), built-in edit not supported",
                         format_byte_size(item.size)
                     ));
                 } else {
                     let remote_path = crate::ssh::sftp::remote_join(&state.remote_cwd, &item.name);
-                    state.status_line = Some(format!("正在下载以编辑: {remote_path}..."));
+                    state.status_line = Some(format!("Downloading to edit: {remote_path}..."));
                     state.send_cmd(super::SftpWorkerCmd::PrepareEdit { remote_path });
                 }
             }
@@ -413,8 +413,8 @@ pub fn compute_sftp_layout(
     }
 }
 
-/// 把路径压缩到指定列宽内：超长时保留尾部（文件名/远端目录更有辨识度），
-/// 头部用 `…` 折叠，例如 `/var/folders/xx/…/.tmpAbC`。
+/// Compress path within specified column width: keep tail when too long (filename/remote dir more recognizable),
+/// collapse head with `…`, e.g. `/var/folders/xx/…/.tmpAbC`.
 pub(crate) fn truncate_path_to_width(path: &str, max_width: usize) -> String {
     let total = crate::tui::render::display_width(path);
     if total <= max_width {
@@ -554,10 +554,10 @@ pub fn render_sftp_modal(
     } else {
         "就绪"
     };
-    let reuse_tag = if state.reused_tab { "复用会话" } else { "" };
-    // Path 长度随平台差异极大（macOS 临时目录可达 /var/folders/...），
-    // 若不预留状态尾部的宽度，尾部的「就绪 / 复用会话」会被一律裁掉。
-    // 因此按可用宽度给 local/remote 路径分配预算，多余部分截断加省略号。
+    let reuse_tag = if state.reused_tab { "Reused session" } else { "" };
+    // Path length varies greatly across platforms (macOS temp dir can reach /var/folders/...),
+    // if not reserving width for status tail, tail "Ready / Reused session" will all be cropped.
+    // Therefore allocate budget for local/remote paths by available width, truncate excess with ellipsis.
     let header_inner = rects.header.width.saturating_sub(2) as usize;
     let node_tag_width =
         crate::tui::render::display_width(&format!(" {} ↔ {} ", state.node_name, state.node_addr));

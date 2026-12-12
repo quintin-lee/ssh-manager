@@ -26,7 +26,7 @@ pub fn spawn_sftp_worker_from_tab(
     let handle = rt.spawn(async move {
         let (reply_tx, reply_rx) = oneshot::channel();
         if sftp_req_tx.send(reply_tx).is_err() {
-            let _ = ev_tx.send(SftpWorkerEvent::Error("活跃会话通道已关闭".to_string()));
+            let _ = ev_tx.send(SftpWorkerEvent::Error("Active session channel closed".to_string()));
             return;
         }
         let client = match reply_rx.await {
@@ -473,7 +473,7 @@ pub(crate) async fn run_sftp_worker_loop(
                 match res {
                     Ok(_) => {
                         let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                            message: format!("已保存并回传远端文件: {remote_path}"),
+                            message: format!("Saved and uploaded remote file: {remote_path}"),
                             refresh_remote: true,
                         });
                     }
@@ -485,7 +485,7 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::MkdirRemote(path) => match client.mkdir_p(&path).await {
                 Ok(()) => {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("已创建远程目录: {path}"),
+                        message: format!("Created remote directory: {path}"),
                         refresh_remote: true,
                     });
                 }
@@ -496,7 +496,7 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::RenameRemote { old, new } => match client.rename(&old, &new).await {
                 Ok(()) => {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("已重命名为: {new}"),
+                        message: format!("Renamed to: {new}"),
                         refresh_remote: true,
                     });
                 }
@@ -520,7 +520,7 @@ pub(crate) async fn run_sftp_worker_loop(
                     let _ = ev_tx.send(SftpWorkerEvent::Error(err));
                 } else {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("已删除 {count} 个远程条目"),
+                        message: format!("Deleted {count} remote entries"),
                         refresh_remote: true,
                     });
                 }
@@ -528,7 +528,7 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::ChmodRemote { path, mode } => match client.chmod(&path, mode).await {
                 Ok(()) => {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("已修改权限 {path} -> {:03o}", mode & 0o7777),
+                        message: format!("Changed permissions {path} -> {:03o}", mode & 0o7777),
                         refresh_remote: true,
                     });
                 }

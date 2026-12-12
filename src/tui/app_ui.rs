@@ -245,7 +245,7 @@ pub fn handle_form_key(
                                 }
                                 *form_opt = None;
                                 *view = AppView::List;
-                                *status_message = Some("节点已保存".to_string());
+                                *status_message = Some("Node saved".to_string());
                             } else {
                                 *status_message = Some("保存写入失败".to_string());
                             }
@@ -308,7 +308,7 @@ pub fn handle_export_io_key(
             }
             KeyCode::Char('2') => {
                 io_state.mode = IoInputMode::ShowBase64;
-                io_state.prompt = "Base64 脱敏导出内容（已掩码明文密码）:".to_string();
+                io_state.prompt = "Base64 masked export content (plaintext password masked):".to_string();
                 let redacted = redact_config_passwords_str(cfg);
                 io_state.output_preview = Some(encode_config_base64(&redacted));
             }
@@ -357,7 +357,7 @@ pub fn handle_export_io_key(
                 match fs::write(&target_path, content) {
                     Ok(_) => {
                         let _ = enforce_permissions_600(&target_path);
-                        *status_message = Some(format!("已导出到: {}", target_path.display()));
+                        *status_message = Some(format!("Exported to: {}", target_path.display()));
                     }
                     Err(e) => {
                         *status_message = Some(format!("导出失败: {e}"));
@@ -429,7 +429,7 @@ pub fn apply_ssh_config_import_from_path(
     let (imported, skipped) = import_ssh_config_from_path(src, cfg, home)?;
     if imported.is_empty() {
         let msg = if skipped > 0 {
-            format!("所有 {skipped} 个主机均已存在，未重复导入")
+            format!("All {skipped} hosts already exist, no duplicates imported")
         } else {
             format!("未在 {} 中找到可导入的主机条目", src.display())
         };
@@ -704,11 +704,11 @@ pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState 
     }
 
     let defaults = [
-        ("系统负载与内存", "uptime && free -h"),
+        ("System load & memory", "uptime && free -h"),
         ("磁盘空间统计", "df -hT"),
         ("监听端口排查", "ss -tulpn"),
         ("近期系统日志", "journalctl -n 50 --no-pager"),
-        ("异常服务检查", "systemctl --failed"),
+        ("Failed service check", "systemctl --failed"),
         (
             "运行中容器",
             "docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"",
@@ -777,7 +777,7 @@ pub fn handle_snippets_key(
                         state.adding = None;
                         match save_custom_snippets(state) {
                             Ok(()) => {
-                                *status_message = Some(format!("已保存自定义片段: {title}"));
+                                *status_message = Some(format!("Saved custom snippet: {title}"));
                             }
                             Err(e) => {
                                 *status_message = Some(format!("保存片段失败: {e}"));
@@ -877,7 +877,7 @@ pub fn handle_snippets_key(
                         }
                         match save_custom_snippets(state) {
                             Ok(()) => {
-                                *status_message = Some(format!("已删除片段: {}", removed.title));
+                                *status_message = Some(format!("Deleted snippet: {}", removed.title));
                             }
                             Err(e) => {
                                 *status_message = Some(format!("删除同步失败: {e}"));
@@ -894,9 +894,9 @@ pub fn handle_snippets_key(
                     session_mgr.send_bytes_to_focused(payload.as_bytes());
                     session_mgr.show_inspector = false;
                     session_mgr.focus = WorkspaceFocus::Terminal;
-                    *status_message = Some(format!("已发送片段: {}", snip.title));
+                    *status_message = Some(format!("Sent snippet: {}", snip.title));
                 } else {
-                    *status_message = Some("请先打开至少一个会话标签页".to_string());
+                    *status_message = Some("Please open at least one session tab first".to_string());
                 }
             }
             *view = AppView::List;
@@ -905,7 +905,7 @@ pub fn handle_snippets_key(
             if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 let sent = session_mgr.broadcast_command(&snip.command);
                 *status_message = Some(format!(
-                    "已广播片段 '{}' 到 {} 个活跃会话",
+                    "Broadcast snippet '{}' to {} active sessions",
                     snip.title, sent
                 ));
             }
@@ -915,7 +915,7 @@ pub fn handle_snippets_key(
             if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 session_mgr.compose_input = TextInput::new(&snip.command);
                 session_mgr.focus = WorkspaceFocus::ComposeBar;
-                *status_message = Some(format!("已填入广播栏: {}", snip.title));
+                *status_message = Some(format!("Filled broadcast bar: {}", snip.title));
             }
             *view = AppView::List;
         }

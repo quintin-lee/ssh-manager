@@ -59,13 +59,13 @@ pub enum AppError {
     #[error("主机密钥验证失败: {0}")]
     HostKeyMismatch(String),
 
-    #[error("无法解析主机名: {0}")]
+    #[error("Failed to resolve hostname: {0}")]
     DnsResolution(String),
 
-    #[error("SSH 协议错误: {0}")]
+    #[error("SSH protocol error: {0}")]
     Ssh(#[from] russh::Error),
 
-    #[error("IO 错误: {0}")]
+    #[error("IO error: {0}")]
     Io(#[from] io::Error),
 }
 

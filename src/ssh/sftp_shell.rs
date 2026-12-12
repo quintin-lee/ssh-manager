@@ -132,10 +132,10 @@ fn split_shell_words(line: &str) -> Result<Vec<String>, String> {
     }
 
     if escape {
-        return Err("命令行末尾存在未闭合的反斜杠转义".to_string());
+        return Err("Unclosed backslash escape at end of command line".to_string());
     }
     if in_single || in_double {
-        return Err("引号未闭合".to_string());
+        return Err("Unclosed quote".to_string());
     }
     if has_token {
         args.push(cur);
@@ -162,16 +162,16 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         "cd" => Ok(SftpShellCmd::Cd(rest.first().cloned())),
         "lcd" => Ok(SftpShellCmd::LCd(rest.first().map(PathBuf::from))),
         "mkdir" => {
-            let target = rest.first().ok_or("用法: mkdir <remote_dir>")?;
+            let target = rest.first().ok_or("Usage: mkdir <remote_dir>")?;
             Ok(SftpShellCmd::Mkdir(target.clone()))
         }
         "rmdir" => {
-            let target = rest.first().ok_or("用法: rmdir <remote_dir>")?;
+            let target = rest.first().ok_or("Usage: rmdir <remote_dir>")?;
             Ok(SftpShellCmd::Rmdir(target.clone()))
         }
         "rename" | "mv" => {
             if rest.len() < 2 {
-                return Err("用法: rename <old_path> <new_path>".to_string());
+                return Err("Usage: rename <old_path> <new_path>".to_string());
             }
             Ok(SftpShellCmd::Rename {
                 old: rest[0].clone(),
@@ -180,12 +180,12 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "chmod" => {
             if rest.len() < 2 {
-                return Err("用法: chmod <octal_mode> <remote_path>".to_string());
+                return Err("Usage: chmod <octal_mode> <remote_path>".to_string());
             }
             let mode = u32::from_str_radix(rest[0].trim_start_matches("0o"), 8)
-                .map_err(|_| format!("无效八进制权限 '{}'", rest[0]))?;
+                .map_err(|_| format!("Invalid octal permission '{}'", rest[0]))?;
             if mode > 0o7777 {
-                return Err(format!("权限超出范围: '{}'", rest[0]));
+                return Err(format!("Permission out of range: '{}'", rest[0]));
             }
             Ok(SftpShellCmd::Chmod {
                 mode,
@@ -194,7 +194,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "rm" => {
             let (recursive, pos) = parse_recursive_flag(rest);
-            let target = pos.first().ok_or("用法: rm [-r] <remote_path>")?;
+            let target = pos.first().ok_or("Usage: rm [-r] <remote_path>")?;
             Ok(SftpShellCmd::Rm {
                 recursive,
                 path: target.clone(),
@@ -202,7 +202,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "get" => {
             let (recursive, pos) = parse_recursive_flag(rest);
-            let remote = pos.first().ok_or("用法: get [-r] <remote> [local]")?;
+            let remote = pos.first().ok_or("Usage: get [-r] <remote> [local]")?;
             Ok(SftpShellCmd::Get {
                 recursive,
                 remote: remote.clone(),
@@ -211,7 +211,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
         }
         "put" => {
             let (recursive, pos) = parse_recursive_flag(rest);
-            let local = pos.first().ok_or("用法: put [-r] <local> [remote]")?;
+            let local = pos.first().ok_or("Usage: put [-r] <local> [remote]")?;
             Ok(SftpShellCmd::Put {
                 recursive,
                 local: PathBuf::from(local),
@@ -219,7 +219,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
             })
         }
         other => Err(format!(
-            "未知 SFTP 命令: '{other}' (输入 help 查看可用命令)"
+            "Unknown SFTP command: '{other}' (type help to see available commands)"
         )),
     }
 }
@@ -260,7 +260,7 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Help => {
             writeln!(
                 out,
-                "可用命令:\n  pwd / lpwd             显示远端 / 本地当前目录\n  cd / lcd [dir|~|-]     切换远端 / 本地目录\n  ls / lls [path]        列出远端 / 本地文件\n  get [-r] <rem> [loc]   下载文件或目录\n  put [-r] <loc> [rem]   上传文件或目录\n  mkdir / rmdir <dir>    创建 / 删除空目录\n  rm [-r] <path>         删除远端文件（加 -r 递归删除）\n  rename <old> <new>     重命名/移动远端路径\n  chmod <mode> <path>    修改远端权限（如 chmod 755 run.sh）\n  exit / quit / bye      退出 SFTP 会话"
+                "Available commands:\n  pwd / lpwd             Show remote / local current directory\n  cd / lcd [dir|~|-]     Switch remote / local directory\n  ls / lls [path]        List remote / local files\n  get [-r] <rem> [loc]   Download file or directory\n  put [-r] <loc> [rem]   Upload file or directory\n  mkdir / rmdir <dir>    Create / delete empty directory\n  rm [-r] <path>         Delete remote file (add -r to recursively delete)\n  rename <old> <new>     Rename/move remote path\n  chmod <mode> <path>    Modify remote permission (e.g. chmod 755 run.sh)\n  exit / quit / bye      Exit SFTP session"
             )?;
         }
         SftpShellCmd::Pwd => writeln!(out, "Remote working directory: {}", state.remote_cwd)?,
@@ -275,13 +275,13 @@ async fn execute_sftp_shell_cmd_to(
                 Some("-") => state
                     .remote_prev
                     .clone()
-                    .ok_or_else(|| AppError::Message("尚无上一个远程目录".to_string()))?,
+                    .ok_or_else(|| AppError::Message("No previous remote directory".to_string()))?,
                 Some(p) => state.resolve_remote(p),
                 None => state.remote_home.clone(),
             };
             let canonical = client.canonicalize(&target).await?;
             if !client.is_dir(&canonical).await {
-                return Err(AppError::Message(format!("远程目录不存在: {canonical}")));
+                return Err(AppError::Message(format!("Remote directory does not exist: {canonical}")));
             }
             if canonical != state.remote_cwd {
                 state.remote_prev = Some(state.remote_cwd.clone());
@@ -300,13 +300,13 @@ async fn execute_sftp_shell_cmd_to(
                 Some("-") => state
                     .local_prev
                     .clone()
-                    .ok_or_else(|| AppError::Message("尚无上一个本地目录".to_string()))?,
+                    .ok_or_else(|| AppError::Message("No previous local directory".to_string()))?,
                 Some(s) if s.starts_with("~/") => expand_tilde(s, &home),
                 Some(s) => state.resolve_local(std::path::Path::new(s)),
             };
             if !next.is_dir() {
                 return Err(AppError::Message(format!(
-                    "本地目录不存在: {}",
+                    "Local directory does not exist: {}",
                     next.display()
                 )));
             }
@@ -359,12 +359,12 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Mkdir(path) => {
             let resolved = state.resolve_remote(&path);
             client.mkdir(&resolved).await?;
-            writeln!(out, "已创建目录: {resolved}")?;
+            writeln!(out, "Created directory: {resolved}")?;
         }
         SftpShellCmd::Rmdir(path) => {
             let resolved = state.resolve_remote(&path);
             client.remove_dir(&resolved).await?;
-            writeln!(out, "已删除空目录: {resolved}")?;
+            writeln!(out, "Deleted empty directory: {resolved}")?;
         }
         SftpShellCmd::Rm { recursive, path } => {
             let resolved = state.resolve_remote(&path);
@@ -373,18 +373,18 @@ async fn execute_sftp_shell_cmd_to(
             } else {
                 client.remove_file(&resolved).await?;
             }
-            writeln!(out, "已删除: {resolved}")?;
+            writeln!(out, "Deleted: {resolved}")?;
         }
         SftpShellCmd::Rename { old, new } => {
             let old_r = state.resolve_remote(&old);
             let new_r = state.resolve_remote(&new);
             client.rename(&old_r, &new_r).await?;
-            writeln!(out, "已重命名: {old_r} -> {new_r}")?;
+            writeln!(out, "Renamed: {old_r} -> {new_r}")?;
         }
         SftpShellCmd::Chmod { mode, path } => {
             let resolved = state.resolve_remote(&path);
             client.chmod(&resolved, mode).await?;
-            writeln!(out, "已修改权限: {resolved} -> {:03o}", mode & 0o7777)?;
+            writeln!(out, "Changed permissions: {resolved} -> {:03o}", mode & 0o7777)?;
         }
         SftpShellCmd::Get {
             recursive,
@@ -411,7 +411,7 @@ async fn execute_sftp_shell_cmd_to(
                 .await?;
             writeln!(
                 out,
-                "已下载 {remote_abs} -> {} ({} 文件, {} 字节)",
+                "Downloaded {remote_abs} -> {} ({} files, {} bytes)",
                 local_dest.display(),
                 summary.files,
                 summary.bytes
@@ -429,7 +429,7 @@ async fn execute_sftp_shell_cmd_to(
                     let fname = local_src
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .ok_or_else(|| AppError::Message("无法获取本地文件名".to_string()))?;
+                        .ok_or_else(|| AppError::Message("Cannot get local filename".to_string()))?;
                     remote_join(&state.remote_cwd, fname)
                 }
             };
@@ -440,7 +440,7 @@ async fn execute_sftp_shell_cmd_to(
                 .await?;
             writeln!(
                 out,
-                "已上传 {} -> {remote_dest} ({} 文件, {} 字节)",
+                "Uploaded {} -> {remote_dest} ({} files, {} bytes)",
                 local_src.display(),
                 summary.files,
                 summary.bytes
@@ -460,7 +460,7 @@ pub async fn run_sftp_shell(client: SftpClient, node_name: &str) -> Result<i32, 
     let mut state = SftpShellState::new(remote_home, local_cwd);
 
     println!(
-        "已连接到 {node_name} SFTP（远程目录: {}，输入 help 查看命令）",
+        "Connected to {node_name} SFTP (remote directory: {}, type help to see commands)",
         state.remote_cwd
     );
 
@@ -479,9 +479,9 @@ pub async fn run_sftp_shell(client: SftpClient, node_name: &str) -> Result<i32, 
             Ok(cmd) => match execute_sftp_shell_cmd(&client, &mut state, cmd).await {
                 Ok(true) => {}
                 Ok(false) => break,
-                Err(err) => eprintln!("错误: {err}"),
+                Err(err) => eprintln!("Error: {err}"),
             },
-            Err(err) => eprintln!("语法错误: {err}"),
+            Err(err) => eprintln!("Syntax error: {err}"),
         }
     }
 

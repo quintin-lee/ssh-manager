@@ -2,7 +2,7 @@ use crate::tui::session::{SessionManager, SplitMode};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use unicode_width::UnicodeWidthStr;
 
-/// 工作区布局：计算侧边栏、标签栏、主窗格与次窗格的矩形区域。
+/// Workspace layout: calculate rects for sidebar, tab bar, main pane and secondary pane.
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceLayout {
     pub total_width: u16,

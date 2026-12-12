@@ -146,7 +146,7 @@ pub async fn upload_path_to_node(
             if !is_sftp_subsystem_unavailable(&err) {
                 return Err(err);
             }
-            eprintln!("提示: 远端未启用 SFTP 子系统 ({err})，已自动降级为 exec 管道传输");
+            eprintln!("Hint: remote SFTP subsystem not enabled ({err}), auto-fallback to exec pipe transfer");
         }
     }
 
@@ -277,7 +277,7 @@ pub async fn download_path_from_node(
             if recursive || !is_sftp_subsystem_unavailable(&err) {
                 return Err(err);
             }
-            eprintln!("提示: 远端未启用 SFTP 子系统 ({err})，已自动降级为 exec 管道传输");
+            eprintln!("Hint: remote SFTP subsystem not enabled ({err}), auto-fallback to exec pipe transfer");
         }
     }
 

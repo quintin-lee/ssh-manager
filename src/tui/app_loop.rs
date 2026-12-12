@@ -60,7 +60,7 @@ use crate::tui::app_ui::{
 
 pub(crate) use crate::tui::app_state::ConnectResultMsg;
 
-/// 构造 `ConnectCtx`(在主循环 8 处重复,现统一收敛)。
+/// Construct `ConnectCtx` (repeated 8 times in main loop, now converged).
 fn connect_ctx<'a>(
     rt: &'a tokio::runtime::Runtime,
     conn_tx: &'a std::sync::mpsc::Sender<crate::tui::app_state::ConnectResultMsg>,
@@ -473,7 +473,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     MouseAction::Copied(text) => {
                         copy_to_clipboard(&text);
                         status_message =
-                            Some(format!("已复制 {} 字符到剪贴板", text.chars().count()));
+                            Some(format!("Copied {} characters to clipboard", text.chars().count()));
                     }
                     MouseAction::ConnectSelected => {
                         if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
@@ -632,7 +632,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if sftp_state.is_some() {
                         view = AppView::Sftp;
                     }
-                    status_message = Some("已提交 SSH 认证响应".to_string());
+                    status_message = Some("SSH authentication response submitted".to_string());
                 }
             }
             AppView::Connecting => {
@@ -645,7 +645,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             handle.abort();
                         }
                     }
-                    status_message = Some("已取消连接".to_string());
+                    status_message = Some("Connection cancelled".to_string());
                     view = AppView::List;
                 }
             }
@@ -731,7 +731,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             );
                         } else {
                             status_message = Some(format!(
-                                "历史节点 '{}' ({}) 已不在当前配置中",
+                                "History node '{}' ({}) no longer in current config",
                                 entry.name, entry.host
                             ));
                             view = AppView::List;
@@ -762,9 +762,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         theme = p;
                         if resolved.read_only || save_theme(&resolved.path, chosen).is_err() {
                             status_message =
-                                Some(format!("主题已切换为: {}（只读模式未持久化）", theme.label));
+                                Some(format!("Theme switched to: {} (read-only mode not persisted)", theme.label));
                         } else {
-                            status_message = Some(format!("主题已切换为: {}", theme.label));
+                            status_message = Some(format!("Theme switched to: {}", theme.label));
                         }
                     }
                     view = AppView::List;
@@ -940,7 +940,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     PaletteAction::ResetSidebarWidth => {
                         list_state.sidebar_width_pct = SIDEBAR_WIDTH_DEFAULT_PCT;
                         status_message = Some(format!(
-                            "已重置左侧会话树宽度: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
+                            "Reset left session tree width: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
                         ));
                         None
                     }
@@ -958,12 +958,12 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 tab.screen.enter_copy_mode(false);
                                 session_mgr.focus = WorkspaceFocus::Terminal;
                                 status_message = Some(
-                                    "已进入终端选区复制模式 (Space/v 选区, y/Enter 复制, ESC 退出)"
+                                    "Entered terminal selection copy mode (Space/v select, y/Enter copy, ESC exit)"
                                         .to_string(),
                                 );
                             }
                         } else {
-                            status_message = Some("请先打开至少一个会话标签页".to_string());
+                            status_message = Some("Please open at least one session tab first".to_string());
                         }
                         None
                     }
@@ -978,14 +978,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             ) {
                                 Ok(path) => {
                                     status_message =
-                                        Some(format!("终端日志已保存: {}", path.display()));
+                                        Some(format!("Terminal log saved: {}", path.display()));
                                 }
                                 Err(e) => {
                                     status_message = Some(format!("保存日志失败: {e}"));
                                 }
                             }
                         } else {
-                            status_message = Some("请先打开至少一个会话标签页".to_string());
+                            status_message = Some("Please open at least one session tab first".to_string());
                         }
                         None
                     }
@@ -1019,19 +1019,19 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 );
                             }
                         } else {
-                            status_message = Some("当前没有选中的会话标签页".to_string());
+                            status_message = Some("No session tab currently selected".to_string());
                         }
                         None
                     }
                     PaletteAction::ToggleAutoReconnect => {
                         if let Some((name, enabled)) = session_mgr.toggle_focused_auto_reconnect() {
                             status_message = Some(format!(
-                                "已{} {} 的断线自动重连",
+                                "Auto-reconnect on disconnection {} {}",
                                 if enabled { "开启" } else { "关闭" },
                                 name
                             ));
                         } else {
-                            status_message = Some("请先打开至少一个会话标签页".to_string());
+                            status_message = Some("Please open at least one session tab first".to_string());
                         }
                         None
                     }
@@ -1116,7 +1116,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             if !cmd_text.is_empty() {
                                 let sent = session_mgr.broadcast_command(&cmd_text);
                                 session_mgr.compose_input.clear();
-                                status_message = Some(format!("已广播命令到 {sent} 个活跃会话"));
+                                status_message = Some(format!("Broadcast command to {sent} active sessions"));
                             }
                         }
                         _ => {
@@ -1141,7 +1141,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 TerminalCopyAction::Copied(text) => {
                                     copy_to_clipboard(&text);
                                     status_message = Some(format!(
-                                        "已复制 {} 字符到剪贴板",
+                                        "Copied {} characters to clipboard",
                                         text.chars().count()
                                     ));
                                 }
@@ -1156,7 +1156,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                     ) {
                                         Ok(path) => {
                                             status_message =
-                                                Some(format!("终端日志已保存: {}", path.display()));
+                                                Some(format!("Terminal log saved: {}", path.display()));
                                         }
                                         Err(e) => {
                                             status_message = Some(format!("保存日志失败: {e}"));
@@ -1164,7 +1164,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                     }
                                 }
                                 TerminalCopyAction::Exited => {
-                                    status_message = Some("已退出终端复制/搜索模式".to_string());
+                                    status_message = Some("Exited terminal copy/search mode".to_string());
                                 }
                                 TerminalCopyAction::None => {}
                             }
@@ -1241,9 +1241,9 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             if key.code == KeyCode::Esc {
                                 if has_connected {
                                     session_mgr.cancel_reconnect_schedule(tab_id);
-                                    status_message = Some(format!("已取消重连: {}", node.name));
+                                    status_message = Some(format!("Cancelled reconnect: {}", node.name));
                                 } else if let Some(closed) = session_mgr.close_focused_tab() {
-                                    status_message = Some(format!("已取消连接: {closed}"));
+                                    status_message = Some(format!("Cancelled connection: {closed}"));
                                 }
                             }
                         }
@@ -1268,7 +1268,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 }
                                 KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
                                     if let Some(closed) = session_mgr.close_focused_tab() {
-                                        status_message = Some(format!("已关闭标签页: {closed}"));
+                                        status_message = Some(format!("Closed tab: {closed}"));
                                     }
                                 }
                                 _ => {}
@@ -1478,7 +1478,7 @@ fn dispatch_mutation_cmd(
                             *cfg = parsed;
                             probe_mgr.clear();
                         }
-                        *status_message = Some(format!("已删除节点: {} (u 撤销)", v.node.name));
+                        *status_message = Some(format!("Deleted node: {} (u to undo)", v.node.name));
                         list_state.selected_idx = list_state
                             .selected_idx
                             .min(cfg.nodes.len().saturating_sub(1));
@@ -1498,11 +1498,11 @@ fn dispatch_mutation_cmd(
                         *raw_yaml = yaml;
                         *cfg = parsed;
                         probe_mgr.clear();
-                        *status_message = Some("已撤销删除".to_string());
+                        *status_message = Some("Deletion undone".to_string());
                     }
                 }
             } else {
-                *status_message = Some("没有可撤销的操作".to_string());
+                *status_message = Some("No operation to undo".to_string());
             }
         }
         _ => unreachable!("dispatch_mutation_cmd only handles Delete/Undo"),

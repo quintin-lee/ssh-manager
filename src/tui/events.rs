@@ -67,7 +67,7 @@ pub fn handle_auth_prompt_key(
                     if let Some(taken) = active_opt.take() {
                         let _ = taken
                             .reply
-                            .send(Err(AppError::Message("用户取消了认证输入".to_string())));
+                            .send(Err(AppError::Message("User cancelled auth input".to_string())));
                     }
                     *view = AppView::List;
                 }
@@ -209,7 +209,7 @@ pub fn handle_workspace_mouse_event(
                         if col >= x0 && col < x1 {
                             if let Some(idx) = target {
                                 if let Some(closed) = session_mgr.close_tab_at(idx) {
-                                    *status_message = Some(format!("已关闭标签页: {closed}"));
+                                    *status_message = Some(format!("Closed tab: {closed}"));
                                 }
                             }
                             break;
@@ -397,7 +397,7 @@ pub fn handle_workspace_mouse_event(
     }
 }
 
-/// 启动后台 SSH 连接任务：宽屏非原生模式创建非阻塞连接中标签页，其余模式显示可取消全屏覆盖层。
+/// Start background SSH connection task: wide non-native mode creates non-blocking connecting tab, other modes show cancellable full-screen overlay.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_ssh_connect(
     cctx: &ConnectCtx<'_>,
@@ -472,7 +472,7 @@ pub(crate) fn start_ssh_connect(
     }
 }
 
-/// 在会话树上按节点查找并聚焦已有标签页，否则发起新连接。
+/// Find and focus existing tab by node on session tree, otherwise initiate new connection.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn connect_or_focus_node(
     cctx: &ConnectCtx<'_>,
@@ -488,7 +488,7 @@ pub(crate) fn connect_or_focus_node(
         if let Some(tab_idx) = session_mgr.find_active_tab_for_node(node) {
             session_mgr.select_tab(tab_idx);
             *status_message = Some(format!(
-                "已切换到活跃标签页 #{} (Shift+Enter 新开独立会话)",
+                "Switched to active tab #{} (Shift+Enter to open independent session)",
                 tab_idx + 1
             ));
             return;
@@ -505,7 +505,7 @@ pub(crate) fn connect_or_focus_node(
     );
 }
 
-/// 解析历史节点条目到配置中的 Node 引用。
+/// Parse history node entries into Node references in config.
 pub fn resolve_history_node<'a>(cfg: &'a ConfigFile, entry: &HistoryEntry) -> Option<&'a Node> {
     cfg.nodes
         .iter()

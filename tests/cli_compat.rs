@@ -164,7 +164,7 @@ fn test_validate_behavior_and_messages() {
         .output()
         .unwrap();
     assert_eq!(out_valid.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out_valid.stdout).contains("配置有效: 1 个节点"));
+    assert!(String::from_utf8_lossy(&out_valid.stdout).contains("Config valid: 1 nodes"));
 }
 
 #[test]

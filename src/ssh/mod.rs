@@ -103,8 +103,8 @@ pub async fn connect_node(
     .await
 }
 
-/// 仅建立 SSH 连接并完成认证，不进入交互式会话。
-/// 适合在 TUI 中后台调用，连接成功后再决定是否打开标签页或全屏会话。
+/// Establish SSH connection and complete authentication only, without entering interactive session.
+/// Suitable for background calls in TUI; decide whether to open tab or full-screen session after connection succeeds.
 pub async fn establish_connection(
     cfg: &ConfigFile,
     node: &Node,

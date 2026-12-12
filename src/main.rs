@@ -160,7 +160,7 @@ fn run() -> Result<i32, AppError> {
     ssh_manager::tui::run_tui(resolved)
 }
 
-/// `--validate`: 仅校验已存在的配置文件,不自动创建。
+/// `--validate`: Only validate existing config file, do not auto-create.
 fn handle_validate(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
     let target = resolve_existing_config(
         ctx.args.config.as_deref(),
@@ -177,7 +177,7 @@ fn handle_validate(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
     let raw = fs::read_to_string(&path)
         .map_err(|_| AppError::ConfigUnreadable(path.display().to_string()))?;
     let cfg = validate_config_str(&raw)?;
-    println!("配置有效: {} 个节点", cfg.nodes.len());
+    println!("Config valid: {} nodes", cfg.nodes.len());
     Ok(0)
 }
 
@@ -228,7 +228,7 @@ fn handle_import_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
             imported.len()
         );
     } else if skipped > 0 {
-        println!("所有 {skipped} 个主机均已存在,未重复导入");
+        println!("All {skipped} hosts already exist, no duplicates imported");
     } else {
         println!("未找到可导入的主机条目");
     }
@@ -316,7 +316,7 @@ fn render_list_json(cfg: &ConfigFile) -> Result<(), AppError> {
 }
 
 /// 按 keyword 匹配到的节点数 + 当前 CLI 选项,分发到 put/get/sftp/exec/默认交互。
-/// 各子函数共享同一份解析好的 forward 与 home/known_hosts。
+/// Sub-functions share the same parsed forwards and home/known_hosts.
 fn dispatch_matched_nodes(
     matches: &[(usize, &Node)],
     args: &CliArgs,
@@ -374,7 +374,7 @@ fn handle_put_matched(
             eprintln!();
         }
         println!(
-            "已上传 {} -> {}:{remote} ({} 文件, {} 字节)",
+            "Uploaded {} -> {}:{remote} ({} files, {} bytes)",
             local.display(),
             node.name,
             summary.files,
@@ -404,7 +404,7 @@ fn handle_put_matched(
         OutputFormat::Text => {
             for o in &outcomes {
                 if o.ok {
-                    println!("[{}] 已上传 {} 文件 ({} 字节)", o.node, o.files, o.bytes);
+                    println!("[{}] Uploaded {} files ({} bytes)", o.node, o.files, o.bytes);
                 } else if let Some(err) = &o.error {
                     eprintln!("[{}] 上传失败: {err}", o.node);
                 }
@@ -424,7 +424,7 @@ fn handle_get_matched(
     let count = matches.len();
     if count != 1 {
         return Err(AppError::Message(format!(
-            "--get 下载需要唯一匹配节点(当前匹配 {count} 个),请使用更精确的关键词"
+            "--get download requires unique matching node (currently {count} matches), please use a more precise keyword"
         )));
     }
     let (_idx, node) = matches[0];
@@ -452,7 +452,7 @@ fn handle_get_matched(
         eprintln!();
     }
     println!(
-        "已下载 {}:{remote} -> {} ({} 文件, {} 字节)",
+        "Downloaded {}:{remote} -> {} ({} files, {} bytes)",
         node.name,
         local.display(),
         summary.files,
@@ -470,7 +470,7 @@ fn handle_sftp_matched(
     let count = matches.len();
     if count != 1 {
         return Err(AppError::Message(format!(
-            "--sftp 交互模式需要唯一匹配节点(当前匹配 {count} 个),请使用更精确的关键词"
+            "--sftp interactive mode requires unique matching node (currently {count} matches), please use a more precise keyword"
         )));
     }
     let (_idx, node) = matches[0];
@@ -484,7 +484,7 @@ fn handle_sftp_matched(
         &TtyPrompter,
         ConnectOptions::for_node(node),
     ))?;
-    let _ = args; // 保留参数以便未来扩展 --sftp 的选项
+    let _ = args; // Keep args for future --sftp option extension
     rt.block_on(run_sftp_shell(client, &node.name))
 }
 
@@ -606,7 +606,7 @@ fn handle_interactive_matched(
     ))
 }
 
-/// 把 CLI 的 `-L` / `-D` / `-R` 参数与节点 `forwards` 配置合并成 `ForwardConfig`。
+/// Merge CLI `-L` / `-D` / `-R` args with node `forwards` config into `ForwardConfig`.
 fn collect_forwards_from_args_and_node(
     args: &CliArgs,
     node: &Node,

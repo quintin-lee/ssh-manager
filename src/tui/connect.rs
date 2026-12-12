@@ -62,7 +62,7 @@ pub(crate) fn reconnect_tab_by_id(
     }
 }
 
-/// 在已建立连接的基础上无闪烁附加到已创建的标签页。
+/// Attach to created tab without flicker on top of established connection.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn attach_tab_from_established(
     rt: &tokio::runtime::Runtime,
@@ -139,16 +139,16 @@ pub(crate) fn attach_tab_from_established(
                 }
                 if let Some(warn) = first_warn {
                     *status_message = Some(format!(
-                        "标签页已打开 (已启动 {started_cnt} 条隧道，部分失败: {warn})"
+                        "Tab opened ({started_cnt} tunnels started, partial failure: {warn})"
                     ));
                 } else if started_cnt > 0 {
                     *status_message = Some(format!(
-                        "已打开标签页: {} (自动启动 {started_cnt} 条隧道 · Alt+T 管理)",
+                        "Tab opened: {} (auto-started {started_cnt} tunnels · Alt+T to manage)",
                         node.name
                     ));
                 } else {
                     *status_message = Some(format!(
-                        "已打开标签页: {} (F2/Ctrl+B 切回侧边栏)",
+                        "Tab opened: {} (F2/Ctrl+B to switch back to sidebar)",
                         node.name
                     ));
                 }
@@ -183,19 +183,19 @@ pub(crate) fn launch_ssh_from_established(
 
     match code {
         Ok(0) => {
-            *status_message = Some(format!("会话已结束: {} ({})", node.name, node.host));
+            *status_message = Some(format!("Session ended: {} ({})", node.name, node.host));
         }
         Ok(c) => {
             *status_message = Some(format!("会话退出码: {c}"));
         }
         Err(err) => {
-            *status_message = Some(format!("会话异常 (退出码 {}): {err}", err.exit_code()));
+            *status_message = Some(format!("Session error (exit code {}): {err}", err.exit_code()));
         }
     }
     Ok(())
 }
 
-/// 打开 SFTP 工作区（复用现有会话或新建连接）。
+/// Open SFTP workspace (reuse existing session or create new connection).
 pub(crate) fn open_sftp_workspace(
     cctx: &ConnectCtx<'_>,
     selected_node: Option<&Node>,
@@ -285,7 +285,7 @@ pub(crate) fn run_remote_editor_for_sftp(
             }
             Ok(_) => {
                 let _ = fs::remove_file(&pending.local_temp_path);
-                let msg = "文件未修改，已取消回传".to_string();
+                let msg = "File not modified, upload cancelled".to_string();
                 sftp.status_line = Some(msg.clone());
                 *status_message = Some(msg);
             }
@@ -298,7 +298,7 @@ pub(crate) fn run_remote_editor_for_sftp(
         },
         Ok(st) => {
             let _ = fs::remove_file(&pending.local_temp_path);
-            let msg = format!("编辑器退出异常 ({st})，已放弃回传");
+            let msg = format!("Editor exited abnormally ({st}), upload abandoned");
             sftp.status_line = Some(msg.clone());
             *status_message = Some(msg);
         }
@@ -336,11 +336,11 @@ pub fn open_tunnels_modal(
     status_message: &mut Option<String>,
 ) {
     let Some(tab) = session_mgr.focused_tab() else {
-        *status_message = Some("请先打开至少一个活跃 SSH 会话再管理隧道 (Alt+T)".to_string());
+        *status_message = Some("Please open at least one active SSH session before managing tunnels (Alt+T)".to_string());
         return;
     };
     if tab.status != TabStatus::Active {
-        *status_message = Some("当前会话尚未就绪或已断开，无法管理隧道".to_string());
+        *status_message = Some("Current session not ready or disconnected, cannot manage tunnels".to_string());
         return;
     }
     let Some(tx) = tab.tunnel_req_tx.as_ref() else {
@@ -409,7 +409,7 @@ pub fn handle_tunnels_key(
                                 match rt.block_on(rrx) {
                                     Ok(Ok(info)) => {
                                         *status_message = Some(format!(
-                                            "已启动隧道: {} → {}",
+                                            "Tunnel started: {} → {}",
                                             info.listen_display, info.target_display
                                         ));
                                     }
@@ -486,7 +486,7 @@ pub fn handle_tunnels_key(
                 return;
             };
             let Some(tx) = tx_opt.as_ref() else {
-                state.error = Some("当前会话已断开".to_string());
+                state.error = Some("Current session disconnected".to_string());
                 return;
             };
             if let Some(active_id) = row.active_id {
@@ -500,7 +500,7 @@ pub fn handle_tunnels_key(
                 {
                     let _ = rt.block_on(rrx);
                 }
-                *status_message = Some(format!("已停止隧道: {}", row.listen_display));
+                *status_message = Some(format!("Tunnel stopped: {}", row.listen_display));
             } else {
                 let (rtx, rrx) = tokio::sync::oneshot::channel();
                 if tx
@@ -513,7 +513,7 @@ pub fn handle_tunnels_key(
                     match rt.block_on(rrx) {
                         Ok(Ok(info)) => {
                             *status_message = Some(format!(
-                                "已启动隧道: {} → {}",
+                                "Tunnel started: {} → {}",
                                 info.listen_display, info.target_display
                             ));
                         }
@@ -584,9 +584,9 @@ pub fn handle_tunnels_key(
                         tab.node.forwards = updated_node.forwards;
                     }
                     *status_message = Some(if row.in_config {
-                        format!("已保存隧道到配置: {}", row.listen_display)
+                        format!("Tunnel saved to config: {}", row.listen_display)
                     } else {
-                        format!("已从配置移除隧道: {}", row.listen_display)
+                        format!("Tunnel removed from config: {}", row.listen_display)
                     });
                 }
                 Err(e) => {
@@ -641,7 +641,7 @@ pub fn handle_tunnels_key(
             } else {
                 state.cursor = 0;
             }
-            *status_message = Some(format!("已删除隧道: {}", row.listen_display));
+            *status_message = Some(format!("Tunnel deleted: {}", row.listen_display));
         }
         _ => {}
     }

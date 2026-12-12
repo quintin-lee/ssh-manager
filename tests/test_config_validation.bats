@@ -114,7 +114,7 @@ nodes:
 EOF
     run env SSH_MANAGER_CONFIG="${config}" "${SSHM_BIN}" --validate
     [[ "$status" -eq 0 ]]
-    [[ "$output" =~ "配置有效" ]]
+    [[ "$output" =~ "Config valid" ]]
 }
 
 @test "sshm --validate exits 1 for missing file" {

@@ -36,13 +36,13 @@ impl SshClientHandler {
         match check_known_hosts_path(&self.host, self.port, server_public_key, path) {
             Ok(matched) => Ok(matched),
             Err(russh_keys::Error::KeyChanged { line }) => Err(AppError::HostKeyMismatch(format!(
-                "{}:{} 主机密钥已变更 ({} 第 {line} 行)",
+                "{}:{} host key changed ({} line {line})",
                 self.host,
                 self.port,
                 path.display()
             ))),
             Err(err) => Err(AppError::Message(format!(
-                "校验 known_hosts 失败 ({}): {err}",
+                "Failed to verify known_hosts ({}): {err}",
                 path.display()
             ))),
         }
@@ -80,7 +80,7 @@ impl client::Handler for SshClientHandler {
                     Ok(Ok(true)) => {}
                     Ok(Ok(false)) => {
                         return Err(AppError::HostKeyMismatch(format!(
-                            "用户拒绝信任 {}:{} 的主机密钥",
+                            "User refused to trust host key of {}:{}",
                             self.host, self.port
                         )));
                     }

@@ -1817,8 +1817,8 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
     let local_dir = tmp.path().join("local_dir");
     fs::create_dir_all(&sftp_root).unwrap();
     fs::create_dir_all(&local_dir).unwrap();
-    // macOS 上 /var 是指向 /private/var 的符号链接，而 SftpShellState 会对
-    // local_cwd 做 canonicalize，因此断言必须使用规范化后的路径
+    // On macOS /var is a symlink to /private/var, and SftpShellState canonicalizes
+    // local_cwd, so assertions must use canonicalized paths
     let local_dir = local_dir.canonicalize().unwrap();
     let known = tmp.path().join("known_hosts");
 
