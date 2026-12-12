@@ -1076,7 +1076,7 @@ fn build_list_group_title<'a>(
     max_width: usize,
 ) -> Line<'a> {
     let mut spans = vec![Span::styled(
-        " 节点列表 ",
+        t!("ui.node_list"),
         Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
     )];
 
@@ -1085,11 +1085,12 @@ fn build_list_group_title<'a>(
         return Line::from(spans);
     }
 
-    let mut used = UnicodeWidthStr::width(" 节点列表 ") + 2;
+    let node_list_label = t!("ui.node_list");
+    let mut used = UnicodeWidthStr::width(node_list_label.as_str()) + 2;
     let mut tabs: Vec<(Option<String>, String, bool)> = Vec::with_capacity(groups.len() + 1);
     tabs.push((
         None,
-        format!("全部 {}", ctx.total_nodes),
+        t!("ui.all_nodes", "count", &ctx.total_nodes.to_string()),
         ctx.group_filter.is_none(),
     ));
     for (g, count) in &groups {
@@ -1137,7 +1138,7 @@ fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) ->
         }) => {
             let icon = if *collapsed { "▸" } else { "▾" };
             spans.push(Span::styled(
-                format!(" {icon} {group} ({up_count}/{total} 在线) "),
+                t!("ui.group_online", "icon", icon, "group", group, "up_count", &up_count.to_string(), "total", &total.to_string()),
                 Style::default()
                     .fg(group_badge_color(group, theme))
                     .add_modifier(Modifier::BOLD),
@@ -1156,7 +1157,7 @@ fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) ->
                 }
             }
             spans.push(Span::styled(
-                format!(" 分组: {grp} ({grp_up}/{grp_total} 在线) "),
+                t!("ui.group_filter", "grp", grp, "grp_up", &grp_up.to_string(), "grp_total", &grp_total.to_string()),
                 Style::default()
                     .fg(group_badge_color(grp, theme))
                     .add_modifier(Modifier::BOLD),
@@ -1164,14 +1165,14 @@ fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) ->
         }
         None => {
             spans.push(Span::styled(
-                format!(" 共 {} 个分组 ", groups.len()),
+                t!("ui.group_count", "count", &groups.len().to_string()),
                 Style::default().fg(theme.muted),
             ));
         }
     }
     spans.push(Span::styled("│", Style::default().fg(theme.border)));
     spans.push(Span::styled(
-        format!(" 主题: {} ", theme.label),
+        t!("ui.theme", "name", &theme.label),
         Style::default().fg(theme.muted),
     ));
     Line::from(spans)
