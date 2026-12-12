@@ -1,133 +1,134 @@
 # SSH Manager
 
-基于纯 Rust（`russh` + `ratatui`）的单二进制 SSH 连接管理工具。方向键导航、实时过滤、跳板机穿透、异步 TCP 探活、命令行直连、5 种打包格式。
+A single-binary, interactive SSH connection manager written in pure Rust (`russh` + `ratatui`). Features arrow-key navigation, live filtering, jump host traversal, async TCP probing, CLI direct connection, and five package formats.
 
 [![Tests](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/test.yml)
 [![Package](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml/badge.svg)](https://github.com/quintin-lee/ssh-manager/actions/workflows/package.yml)
-![Version](https://img.shields.io/badge/version-1.2.1-blue)
+![Version](https://img.shields.io/badge/version-1.2.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 
-[English](./README.en.md) | [中文](./README.md)
+[中文](./README.zh.md)
 
-## 项目状态
+## Project Status
 
-- **稳定性**：纯 Rust 单二进制重构完成，零外部运行时依赖（无需 `bash 4.2+`、`expect`、`ssh` 或 `ping`），覆盖完整的 Rust 单元测试、内嵌 Mock SSH 集成测试、TUI 渲染测试及 CLI 黑盒测试
-- **CI**：每次 push / PR 自动执行 `cargo fmt`、`cargo clippy`、`cargo test`、ShellCheck 与 Bats CLI 黑盒测试，以及五种包格式（deb/rpm/run/tarball/Arch）的安装→运行→卸载验证
-- **支持平台**：Linux（`x86_64` / `aarch64`，`.deb`/`.rpm`/`.run`/`tarball`/Arch）、macOS（`x86_64` / `aarch64`）
-- **打包格式**：`.deb`、`.rpm`、`.run`（自解压）、通用 `tarball`、Arch `pkg.tar.zst`
+- **Stability**: Pure Rust single-binary rewrite complete, zero external runtime dependencies (no `bash 4.2+`, `expect`, `ssh`, or `ping` required). Covers full Rust unit tests, embedded Mock SSH integration tests, TUI rendering tests, and CLI black-box tests.
+- **CI**: On every push / PR, automatically runs `cargo fmt`, `cargo clippy`, `cargo test`, ShellCheck, and Bats CLI black-box tests, plus install → run → uninstall verification for five package formats (deb/rpm/run/tarball/Arch).
+- **Supported platforms**: Linux (`x86_64` / `aarch64`, `.deb`/`.rpm`/`.run`/`tarball`/Arch), macOS (`x86_64` / `aarch64`).
+- **Package formats**: `.deb`, `.rpm`, `.run` (self-extracting), universal `tarball`, Arch `pkg.tar.zst`.
 
-## 安装
+## Installation
 
-### 自解压包 (推荐，所有 Linux)
+### Self-extracting package (recommended, all Linux)
 
 ```bash
 ./scripts/build_makeself.sh
-sudo ./ssh-manager-1.2.1.run
+sudo ./ssh-manager-1.2.0.run
 ```
 
-### 系统包管理器
+### System package manager
 
 ```bash
 # Debian/Ubuntu
-sudo dpkg -i ssh-manager_1.2.1-1_amd64.deb
+sudo dpkg -i ssh-manager_1.2.0-1_amd64.deb
 
 # RHEL/Fedora
-sudo rpm -ivh ssh-manager-1.2.1-1.x86_64.rpm
+sudo rpm -ivh ssh-manager-1.2.0-1.x86_64.rpm
 
 # Arch Linux
-sudo pacman -U ssh-manager-1.2.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ssh-manager-1.2.0-1-x86_64.pkg.tar.zst
 
-# 通用 tarball
-tar xzf ssh-manager-1.2.1-linux-x86_64.tar.gz
-cd ssh-manager-1.2.1-linux-x86_64 && sudo ./install.sh
+# Universal tarball
+tar xzf ssh-manager-1.2.0-linux-x86_64.tar.gz
+cd ssh-manager-1.2.0-linux-x86_64 && sudo ./install.sh
 ```
 
-### 从源码构建包
+### Build packages from source
 
 ```bash
-./scripts/package.sh    # 自动检测系统，生成 .deb/.rpm/.tar.gz
-makepkg -si             # Arch (使用 PKGBUILD)
+./scripts/package.sh    # Auto-detects system, generates .deb/.rpm/.tar.gz
+makepkg -si             # Arch (using PKGBUILD)
 ```
 
-### 依赖
+### Dependencies
 
-运行时**零外部二进制依赖**（单二进制内置纯 Rust SSH 协议栈与异步 TCP 探活）。
-从源码构建需要：`rust` / `cargo`（1.80+）。
+**Zero external binary dependencies at runtime** — single binary embeds a pure Rust SSH stack and async TCP probing.
 
-## 使用
+To build from source: `rust` / `cargo` (1.80+).
 
-### 交互模式
+## Usage
+
+### Interactive mode
 
 ```bash
 sshm
 ```
 
-| 操作 | 按键 |
-|------|------|
-| 选择节点 / 树导航 | `↑` `↓` / `j` `k` / `PgUp` `PgDn` / `g` `G` / `Home` `End` |
-| 折叠 / 展开分组 | `←` `→` / `Space` / 分组行 `Enter` |
-| 切换分组过滤 | `Tab` / `[` `]` |
-| 打开会话 Tab / 直连 | `Enter` 智能聚焦或建 Tab · `Shift+Enter` 强制新开 Tab · `1-9` 直连 · `o`/`F4` 原生 PTY |
-| 命令面板 | `Ctrl+P`（侧边栏）或 `Alt+K`（全局）打开模糊检索命令面板 |
-| 侧边栏焦点与宽度 | `F2` / `Ctrl+B`（无标签页时 `\` 显隐）· `<` `>`（或 `-` `+`、`Alt+-` `Alt+=` / `0` 重置）· 支持鼠标拖拽分隔线（自动持久化） |
-| 切换标签页 / 分屏 | `Alt+1-9` / `Alt+←→` · `F3`（单窗/左右/上下分屏）· `Alt+P` 切窗格 · `Alt+X` 互换窗格 |
-| 鼠标与原生划词 | 支持滚轮、双击连接、标签切换/中键关闭、左侧拖选自动复制；`Alt+M` 一键暂停/恢复鼠标捕获 |
-| 终端回滚 / 搜索 / 复制 / 日志 | `Shift+PgUp/Dn`（`Alt+↑↓`）· `F7` / `Alt+/` 搜索 · `F8` / `Alt+V` 复制 · `F10` / `w` 导出日志 |
-| 命令广播 / 片段 / 关 Tab | `F6` / `Alt+B` 广播栏 · `F9` / `Alt+S` 命令片段（支持 `/` 搜索与 `a`/`d` 增删）· `Ctrl+W` · `Alt+0` |
-| SFTP 双栏文件传输 | `F11` / `Alt+F` 打开 Xftp 风格双栏管理器（复用活跃 Tab 连接、`Space` 多选、`u`/`F5` 传、`n/r/d/c`） |
-| 进入搜索模式 | `/` 或 `Ctrl+F`（支持 `#tag`、`@分组`，`Enter` 锁定筛选，`ESC` 清除） |
-| 添加 / 编辑 / 克隆 | `a` / `e` / `c`（表单：直接输入即编辑，`←→` 选分组/跳板/密钥，`Ctrl+T` 显隐密码，`Ctrl+S` 保存） |
-| 删除 / 撤销删除 | `d`（`Enter` 确认，`ESC` 退出删除模式）/ `u` |
-| 预览 / 排序 / 探活 | `p` / `s`（按组→按名→按状态）/ `F5`（`Ctrl+R` 刷新探活） |
-| 导出 / 导入配置 | `x`（完整/脱敏 Base64、YAML 文件、SSH Config）/ `i`（Base64、YAML 或 SSH Config） |
-| 最近连接 / 主题 | `r`（支持选中重连）/ `t`（12 套 TrueColor 主题实时预览） |
-| 帮助 / 退出 | `h` / `q` |
-| 优雅重置 | `Ctrl+C`（清过滤、退出搜索与删除模式） |
+| Action | Key |
+|--------|-----|
+| Select node / tree nav | `↑` `↓` / `j` `k` / `PgUp` `PgDn` / `g` `G` / `Home` `End` |
+| Collapse / expand group | `←` `→` / `Space` / group row `Enter` |
+| Toggle group filter | `Tab` / `[` `]` |
+| Open session tab / direct connect | `Enter` (smart focus or new Tab) · `Shift+Enter` (force new Tab) · `1-9` (direct connect) · `o`/`F4` (native PTY) |
+| Command palette | `Ctrl+P` (sidebar) or `Alt+K` (global) opens fuzzy search command palette |
+| Sidebar focus & width | `F2` / `Ctrl+B` (`\` to show/hide when no tabs) · `<` `>` (or `-` `+`, `Alt+-` `Alt+=`, `0` to reset) · mouse drag divider (auto-persisted) |
+| Switch tabs / split | `Alt+1-9` / `Alt+←→` · `F3` (single / left-right / top-bottom split) · `Alt+P` (switch pane) · `Alt+X` (swap panes) |
+| Mouse & native selection | Scroll wheel, double-click connect, tab switch / middle-click close, left drag auto-copy; `Alt+M` toggles mouse capture |
+| Terminal scrollback / search / copy / log | `Shift+PgUp/Dn` (`Alt+↑↓`) · `F7` / `Alt+/` (search) · `F8` / `Alt+V` (copy) · `F10` / `w` (export log) |
+| Command broadcast / snippets / close tab | `F6` / `Alt+B` (broadcast bar) · `F9` / `Alt+S` (command snippets, supports `/` search and `a`/`d` add/delete) · `Ctrl+W` · `Alt+0` |
+| SFTP dual-panel file transfer | `F11` / `Alt+F` (Xftp-style dual panel, reuses active Tab connection, `Space` multi-select, `u`/`F5` transfer, `n/r/d/c`) |
+| Enter search mode | `/` or `Ctrl+F` (supports `#tag`, `@group`, `Enter` to lock filter, `ESC` to clear) |
+| Add / edit / clone | `a` / `e` / `c` (form: type to edit, `←→` select group/jump/key, `Ctrl+T` toggle password, `Ctrl+S` save) |
+| Delete / undo delete | `d` (`Enter` confirm, `ESC` exit delete mode) / `u` |
+| Preview / sort / probe | `p` / `s` (sort by group → name → status) / `F5` (`Ctrl+R` refresh probe) |
+| Export / import config | `x` (full / masked Base64, YAML file, SSH Config) / `i` (Base64, YAML, or SSH Config) |
+| Recent connections / theme | `r` (reconnect support) / `t` (12 TrueColor themes, live preview) |
+| Help / quit | `h` / `q` |
+| Graceful reset | `Ctrl+C` (clear filter, exit search & delete mode) |
 
-宽屏终端（≥90 列）默认采用 Xshell 风格双栏布局：左侧为可折叠分组会话树（带活跃标签 `[T1]` 徽标），右侧未连接时展示属性、跳板链路拓扑与最近连接，连接时支持非阻塞后台连接（可随时切页或 `ESC` 取消）与 TUI 内交互式密码/TOFU 主机指纹确认模态框，连接后支持多标签页终端、分屏与鼠标操作。
+Wide terminals (≥90 columns) default to an Xshell-style dual-column layout: left side is a collapsible grouped session tree with active tab badges `[T1]`; right side shows properties, jump chain topology, and recent connections when not connected. When connected, supports non-blocking background connection (switch tabs or `ESC` to cancel anytime) and interactive password / TOFU host fingerprint confirmation modal inside TUI. After connection, supports multi-tab terminals, split panes, and mouse operations.
 
-### 命令行直连与远程执行
-
-```bash
-sshm prod                  # 搜索"prod"，单结果直接 SSH 连接
-sshm prod -- uname -a      # 非交互执行远程命令（保留标准输出与退出码）
-sshm "#web" -- uptime      # 对匹配的多个节点并行执行（支持 #tag / @分组）
-sshm "#web" --parallel 4 --format json -- hostname  # 限制并发并输出 JSON
-sshm -N -L 8080:127.0.0.1:80 -D 1080 prod         # 本地端口转发与 SOCKS5 动态代理
-sshm db-server             # 多结果列出选项
-```
-
-### CLI 选项
+### CLI direct connect & remote execution
 
 ```bash
-sshm --help                  # 帮助
-sshm --version               # 版本
-sshm --config <path>         # 指定配置文件
-sshm --list                  # 列出所有节点
-sshm --list --format json    # 以 JSON 格式列出节点
-sshm --validate              # 校验配置文件
-sshm --import-ssh-config f   # 导入 ~/.ssh/config 的 Host 条目
-sshm --export-ssh-config     # 导出为 SSH config 格式
-sshm -L [bind:]lp:h:hp host  # 本地端口转发（可重复多次，支持 IPv6）
-sshm -D [bind:]port host     # SOCKS5 动态代理
-sshm -N host                 # 仅建连保持隧道不打开远程 shell
-sshm host --put f /remote/f     # 纯 Rust SFTP 上传（支持 -r 递归与 #tag/@group 并行分发）
-sshm host -r --get /rem/dir loc # 纯 Rust SFTP 递归下载到本地目录（原子写入）
-sshm host --sftp                # 启动交互式 SFTP 命令行会话（sftp>）
+sshm prod                  # Search "prod", single result connects directly via SSH
+sshm prod -- uname -a      # Non-interactive remote command execution (keeps stdout & exit code)
+sshm "#web" -- uptime      # Parallel execution on multiple matched nodes (supports #tag / @group)
+sshm "#web" --parallel 4 --format json -- hostname  # Limit concurrency and output JSON
+sshm -N -L 8080:127.0.0.1:80 -D 1080 prod         # Local port forwarding & SOCKS5 dynamic proxy
+sshm db-server             # Multiple results show selection list
 ```
 
-## 配置
+### CLI options
 
-### 路径优先级
+```bash
+sshm --help                  # Help
+sshm --version               # Version
+sshm --config <path>         # Specify config file
+sshm --list                  # List all nodes
+sshm --list --format json    # List nodes in JSON format
+sshm --validate              # Validate config file
+sshm --import-ssh-config f   # Import Host entries from ~/.ssh/config
+sshm --export-ssh-config     # Export to SSH config format
+sshm -L [bind:]lp:h:hp host  # Local port forwarding (repeatable, IPv6 supported)
+sshm -D [bind:]port host     # SOCKS5 dynamic proxy
+sshm -N host                 # Connect only, keep tunnel without opening remote shell
+sshm host --put f /remote/f     # Pure Rust SFTP upload (supports -r recursive & #tag/@group parallel distribution)
+sshm host -r --get /rem/dir loc # Pure Rust SFTP recursive download to local dir (atomic write)
+sshm host --sftp             # Start interactive SFTP command session (sftp>)
+```
 
-1. `--config <path>` 命令行参数
-2. `SSH_MANAGER_CONFIG` 环境变量
-3. `~/.config/ssh-manager/config.yaml`（推荐）
+## Configuration
+
+### Config path priority
+
+1. `--config <path>` command-line argument
+2. `SSH_MANAGER_CONFIG` environment variable
+3. `~/.config/ssh-manager/config.yaml` (recommended)
 4. `/etc/ssh-manager/config.yaml`
 5. `./config.yaml`
 
-### YAML 格式
+### YAML format
 
 ```yaml
 nodes:
@@ -139,7 +140,7 @@ nodes:
     type: key
     keypath: "~/.ssh/bastion_key"
     tags: "jump"
-  - name: 生产服务器
+  - name: Production Server
     group: Production
     host: 192.168.1.100
     port: 22
@@ -156,74 +157,74 @@ nodes:
     tags: "prod,web"
 ```
 
-### TUI 高级工作台特性
+### TUI advanced workbench features
 
-- **心跳保活与断线重连**：支持节点级 `keepalive`（或 `SSHM_KEEPALIVE_SECS`）与异常断线后保留历史输出的一键重连（`Enter`/`r`/`Alt+R`），可在命令面板开启指数退避自动重连
-- **内嵌终端增强**：支持可配置回滚行数（`SSHM_SCROLLBACK`，默认 `5000`）、窗口缩放自动行重排（CJK 宽字符安全）、远端鼠标事件转发（按住 `Shift` 可切回本地划词复制）以及安全的 Bracketed Paste 过滤
-- **完整端口转发**：支持 `-L`/`-D`/`-R` 参数与节点 `forwards` 持久化规则，TUI 中按 `Alt+T` 打开隧道管理面板实时启停并写回配置
-- **双栏 SFTP（Xftp 风格）**：按 `F11`/`Alt+F` 复用当前会话直连，支持目录快捷切换（`Enter`/`l`、`Backspace`/`h` 返回上级并还原焦点、`~`、`-` 往返、`g` 路径跳转与 `Tab` 补全/`↑↓` 历史及鼠标点击/双击/工具栏导航）、传输队列与实时速率/ETA、`R` 断点续传、`S` 增量同步、`X` 取消任务及 `e` 调用 `$VISUAL`/`$EDITOR` 快捷编辑远端文件并自动回传；CLI `--sftp` 交互模式亦支持 `cd -`/`lcd -`/`lcd ~` 切换
+- **Keepalive & auto-reconnect**: Per-node `keepalive` (or `SSHM_KEEPALIVE_SECS`) with one-click reconnect preserving history output (`Enter` / `r` / `Alt+R`). Exponential backoff auto-reconnect can be enabled in the command palette.
+- **Embedded terminal enhancements**: Configurable scrollback lines (`SSHM_SCROLLBACK`, default `5000`), window resize auto reflow with CJK wide-character safety, remote mouse event forwarding (hold `Shift` to switch back to local selection copy), and safe Bracketed Paste filtering.
+- **Complete port forwarding**: Supports `-L`/`-D`/`-R` arguments and node `forwards` persistent rules. Press `Alt+T` in TUI to open tunnel management panel to start/stop in real time and write back to config.
+- **Dual-panel SFTP (Xftp-style)**: Press `F11`/`Alt+F` to connect directly reusing current session. Supports directory shortcuts (`Enter`/`l`, `Backspace`/`h` to go up and restore focus, `~`, `-` to toggle, `g` path jump, `Tab` completion / `↑↓` history, and mouse click/double-click/toolbar navigation), transfer queue with real-time speed/ETA, `R` resume, `S` incremental sync, `X` cancel task, and `e` to call `$VISUAL`/`$EDITOR` to edit remote files and auto-upload. CLI `--sftp` interactive mode also supports `cd -`/`lcd -`/`lcd ~` switching.
 
-### SSH config 互转
+### SSH config import/export
 
 ```bash
-# 导入 ~/.ssh/config 中的 Host 条目（支持 Include、多别名 Host 与缺省 HostName）
+# Import Host entries from ~/.ssh/config (supports Include, multiple Host aliases, and default HostName)
 sshm --import-ssh-config ~/.ssh/config
 
-# 导出节点为 ~/.ssh/config 格式
+# Export nodes to ~/.ssh/config format
 sshm --export-ssh-config
 ```
 
-## Shell 补全
+### Shell completion
 
-安装后自动部署到系统路径：
+Installed automatically to system paths after installation:
 
-| Shell | 路径 |
+| Shell | Path |
 |-------|------|
 | bash | `/usr/share/bash-completion/completions/sshm` |
 | zsh  | `/usr/share/zsh/site-functions/_sshm` |
 | fish | `/usr/share/fish/vendor_completions.d/sshm.fish` |
 
-`sshm <Tab>` 补全节点名和选项。
+`sshm <Tab>` completes node names and options.
 
-## 开发
+## Development
 
 ```bash
-cargo run                   # 从源码运行
-cargo test                  # 运行 Rust 单元与 Mock SSH / TUI 集成测试
-./scripts/ci-check.sh       # 完整 CI 检查 (fmt + clippy + test + bats)
+cargo run                   # Run from source
+cargo test                  # Run Rust unit + Mock SSH / TUI integration tests
+./scripts/ci-check.sh       # Full CI check (fmt + clippy + test + bats)
 ```
 
 ## CI/CD
 
-每次 push 触发 `Tests` 工作流：
+Every push triggers the `Tests` workflow:
 
-- `lint-and-test`：`cargo fmt`、`cargo clippy`、`cargo test`、ShellCheck 与 Bats CLI 黑盒测试（Ubuntu 与 macOS 双平台）
-- `package-verify`：deb/rpm/run/tarball/arch 五种包格式的安装→运行→卸载循环
+- `lint-and-test`: `cargo fmt`, `cargo clippy`, `cargo test`, ShellCheck, and Bats CLI black-box tests (Ubuntu & macOS dual-platform).
+- `package-verify`: deb/rpm/run/tarball/arch five package formats install → run → uninstall cycle.
 
-tag `v*` 触发 Release 自动构建 Linux（`x86_64`/`aarch64`）与 macOS（`x86_64`/`aarch64`）全格式包并发布到 GitHub Releases。
+Tag `v*` triggers Release to auto-build Linux (`x86_64`/`aarch64`) and macOS (`x86_64`/`aarch64`) full-format packages and publish to GitHub Releases.
 
-## 安全
+## Security
 
-- 配置文件权限自动设为 `600`
-- 所有修改操作前自动备份并保留最近 5 份（`config.yaml.bak.<timestamp>`）
-- 校验 `known_hosts` 主机密钥，密钥变更时中止连接并返回退出码 `5`
-- 支持 `(env:VAR)` / `${VAR}` 环境变量引用，以及 `(cmd:...)` 动态命令取密，避免明文落盘
-- 推荐使用 SSH 密钥认证或跳板机配置
+- Config file permissions automatically set to `600`
+- All modify operations auto-backup and keep recent 5 copies (`config.yaml.bak.<timestamp>`)
+- Validates `known_hosts` host keys; connection aborted and exit code `5` returned on key change
+- Supports `(env:VAR)` / `${VAR}` environment variable references, and `(cmd:...)` dynamic command secret retrieval to avoid plaintext at rest
+- Recommended to use SSH key authentication or jump host configuration
 
-### 密码存储警告
+### Password storage warning
 
-本工具在 `config.yaml` 中以**明文**存储密码。请确保：
+This tool stores passwords in **plaintext** in `config.yaml`. Please ensure:
 
-- 配置文件权限为 `600`（工具已自动设置）
-- 不要将 `config.yaml` 提交到版本控制系统
-- 导出/分享配置时注意 Base64 编码内容包含明文密码
-- 推荐使用 SSH **密钥认证**，避免在配置中保存密码
+- Config file permissions are `600` (tool sets this automatically)
+- Do not commit `config.yaml` to version control
+- When exporting/sharing config, note that Base64-encoded content contains plaintext passwords
+- Recommended to use SSH **key authentication** to avoid saving passwords in config
 
-## 卸载
+## Uninstall
 
 ```bash
-sudo sshm-uninstall          # makeself/install.sh 安装
-sudo apt remove ssh-manager  # 包管理器安装
+sudo sshm-uninstall          # makeself / install.sh installation
+sudo apt remove ssh-manager  # package manager installation
 ```
 
 ---
