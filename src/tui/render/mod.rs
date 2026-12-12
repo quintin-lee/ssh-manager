@@ -1560,7 +1560,7 @@ fn render_tab_bar(
     } else {
         Style::default().fg(theme.muted).bg(theme.badge_bg)
     };
-    spans.push(Span::styled(" 0:详情 ", insp_style));
+    spans.push(Span::styled(t!("ui.details"), insp_style));
     spans.push(Span::styled(" ", Style::default().bg(theme.surface)));
 
     for (idx, tab) in sessions.tabs.iter().enumerate() {
@@ -1642,7 +1642,7 @@ fn render_terminal_pane(
                 .connecting_since
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(0);
-            format!("连接中 {secs}s · ESC/Ctrl+W 取消")
+            t!("ui.connecting_status", "secs", &secs.to_string())
         }
         TabStatus::Active => {
             if tab.auto_reconnect {
@@ -1670,18 +1670,19 @@ fn render_terminal_pane(
                 let rem = next_at
                     .saturating_duration_since(std::time::Instant::now())
                     .as_secs();
-                format!(
-                    "错误: {err} · 自动重连 #{} ({}s) · Enter/r 重连",
-                    tab.reconnect_attempts + 1,
-                    rem
+                t!(
+                    "ui.reconnect_error",
+                    "err", err,
+                    "attempts", &(tab.reconnect_attempts + 1).to_string(),
+                    "rem", &rem.to_string()
                 )
             } else {
-                format!("错误: {err} · Enter/r 重连")
+                t!("ui.reconnect_simple", "err", err)
             }
         }
     };
     let scroll_note = if tab.screen.view_offset() > 0 {
-        format!(" · [回滚 +{} 行]", tab.screen.view_offset())
+        t!("ui.scrollback", "count", &tab.screen.view_offset().to_string())
     } else {
         String::new()
     };
@@ -1693,16 +1694,16 @@ fn render_terminal_pane(
                 cm.matches.len()
             )
         } else if !cm.search_query.is_empty() {
-            " (无匹配)".to_string()
+            t!("ui.no_match").to_string()
         } else {
             String::new()
         };
         if cm.search_typing {
-            format!(" · [搜索: {}▎{match_info}]", cm.search_query)
+            t!("ui.search_match", "query", &cm.search_query, "match_info", &match_info)
         } else if cm.anchor.is_some() {
-            format!(" · [选区中{match_info} · y复制 Esc取消]")
+            t!("ui.copy_mode_selection", "match_info", &match_info)
         } else {
-            format!(" · [复制模式{match_info} · Space选区 y复制 /搜索 Esc退出]")
+            t!("ui.copy_mode", "match_info", &match_info)
         }
     } else {
         String::new()
@@ -1752,13 +1753,17 @@ fn render_terminal_pane(
             .connecting_since
             .map(|t| t.elapsed().as_secs())
             .unwrap_or(0);
+        let conn_title = t!(
+            "ui.connecting_node",
+            "spin", &spin,
+            "name", &tab.node.name,
+            "host", &tab.node.host,
+            "port", &tab.node.port.to_string()
+        );
         let msg = vec![
             Line::from(""),
             Line::from(Span::styled(
-                format!(
-                    "{spin}  正在连接 {} ({}:{})",
-                    tab.node.name, tab.node.host, tab.node.port
-                ),
+                conn_title,
                 Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
             )),
             Line::from(""),
@@ -1823,31 +1828,31 @@ fn render_inspector(
             let grp_color = group_badge_color(group, theme);
             let mut lines = vec![
                 Line::from(vec![
-                    Span::styled(" 分组Name: ", Style::default().fg(theme.muted)),
+                    Span::styled(t!("ui.group_name"), Style::default().fg(theme.muted)),
                     Span::styled(
                         group.clone(),
                         Style::default().fg(grp_color).add_modifier(Modifier::BOLD),
                     ),
                 ]),
                 Line::from(vec![
-                    Span::styled(" 节点统计: ", Style::default().fg(theme.muted)),
+                    Span::styled(t!("ui.node_stats"), Style::default().fg(theme.muted)),
                     Span::styled(
-                        format!("{total} 个节点  "),
+                        t!("ui.node_count", "count", &total.to_string()),
                         Style::default().fg(theme.bold).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        format!("● {up_count} 在线  "),
+                        t!("ui.online", "up_count", &up_count.to_string()),
                         Style::default().fg(theme.green),
                     ),
                     Span::styled(
-                        format!("● {} 离线/待测", total.saturating_sub(*up_count)),
+                        t!("ui.offline", "count", &(total.saturating_sub(*up_count)).to_string()),
                         Style::default().fg(theme.muted),
                     ),
                 ]),
                 Line::from(vec![
-                    Span::styled(" 展开状态: ", Style::default().fg(theme.muted)),
+                    Span::styled(t!("ui.expand_status"), Style::default().fg(theme.muted)),
                     Span::styled(
-                        if *collapsed { "Collapsed" } else { "Expanded" },
+                        if *collapsed { t!("ui.collapsed") } else { t!("ui.expanded") },
                         Style::default().fg(theme.yellow),
                     ),
                 ]),
@@ -1968,7 +1973,7 @@ fn render_inspector(
             match resolve_jump_chain(ctx.cfg, n) {
                 Ok(hops) if hops.is_empty() => {
                     lines.push(Line::from(vec![
-                        Span::styled("  本机 ", Style::default().fg(theme.muted)),
+                        Span::styled(t!("ui.local"), Style::default().fg(theme.muted)),
                         Span::styled("───▶ ", Style::default().fg(theme.accent)),
                         Span::styled(
                             format!("{} ({}:{})", n.name, n.host, n.port),
@@ -1976,12 +1981,12 @@ fn render_inspector(
                                 .fg(theme.green)
                                 .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled("  [直连]", Style::default().fg(theme.muted)),
+                        Span::styled(t!("ui.direct"), Style::default().fg(theme.muted)),
                     ]));
                 }
                 Ok(hops) => {
                     let mut chain_spans =
-                        vec![Span::styled("  本机", Style::default().fg(theme.muted))];
+                        vec![Span::styled(t!("ui.local_node"), Style::default().fg(theme.muted))];
                     for hop in &hops {
                         chain_spans.push(Span::styled(" ──▶ ", Style::default().fg(theme.yellow)));
                         let label = hop
@@ -2015,7 +2020,7 @@ fn render_inspector(
 
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                "最近连接记录",
+                t!("ui.recent"),
                 Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
             )));
             let node_history: Vec<&HistoryEntry> = ctx
@@ -2026,7 +2031,7 @@ fn render_inspector(
                 .collect();
             if node_history.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    "  暂无该节点的历史连接记录",
+                    t!("ui.no_history_conn"),
                     Style::default().fg(theme.muted),
                 )));
             } else {
@@ -2047,12 +2052,12 @@ fn render_inspector(
             }
 
             lines.push(Line::from(""));
-            let mut action_hints = keycap_spans("Enter", "SSH 连接", theme);
+            let mut action_hints = keycap_spans("Enter", t!("ui.connect_short"), theme);
             action_hints.extend(keycap_spans("Alt+F", "SFTP", theme));
             action_hints.extend(keycap_spans("Ctrl+P", "Command Panel", theme));
-            action_hints.extend(keycap_spans("e", "编辑", theme));
-            action_hints.extend(keycap_spans("c", "克隆", theme));
-            action_hints.extend(keycap_spans("d", "删除", theme));
+            action_hints.extend(keycap_spans("e", t!("ui.edit"), theme));
+            action_hints.extend(keycap_spans("c", t!("ui.clone"), theme));
+            action_hints.extend(keycap_spans("d", t!("ui.delete"), theme));
             lines.push(Line::from(action_hints));
 
             frame.render_widget(
@@ -2111,8 +2116,8 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 theme.bg,
             ));
             spans.push(Span::styled("  │ ", Style::default().fg(theme.border)));
-            spans.extend(keycap_spans("Enter", "广播", theme));
-            spans.extend(keycap_spans("ESC", "退出广播", theme));
+            spans.extend(keycap_spans("Enter", t!("ui.broadcast_short"), theme));
+            spans.extend(keycap_spans("ESC", t!("ui.exit_broadcast"), theme));
             frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
             return;
         }
@@ -2226,45 +2231,60 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         ));
     } else if ctx.searching {
         let hints = [
-            ("Enter", "锁定筛选"),
-            ("↑↓", "选择"),
-            ("←→/Ctrl+U", "编辑"),
-            ("ESC", "清除退出"),
+            ("Enter", t!("ui.filter_lock")),
+            ("↑↓", t!("ui.select")),
+            ("←→/Ctrl+U", t!("ui.edit_field")),
+            ("ESC", t!("ui.clear_exit")),
         ];
         append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
     } else if is_terminal_focus {
-        let hints = [
-            ("F2/Ctrl+B", "侧栏"),
-            ("Alt+F/F11", "SFTP"),
-            ("Alt+K", "Command Panel"),
-            ("Alt+-/=", "栏宽"),
-            ("Alt+1-9", "切Tab"),
-            ("F3/Alt+X", "分屏"),
-            ("F7/Alt+/", "搜索"),
-            ("F8/Alt+V", "复制"),
-            ("F9/Alt+S", "片段"),
-            ("F6", "广播"),
-            ("Alt+M", "鼠标"),
-            ("Ctrl+W", "关Tab"),
-            ("Alt+0", "详情"),
+        let hints = vec![
+            ("F2/Ctrl+B".to_string(), t!("ui.sidebar")),
+            ("Alt+F/F11".to_string(), "SFTP".to_string()),
+            ("Alt+K".to_string(), "Command Panel".to_string()),
+            ("Alt+-/=".to_string(), t!("ui.col_width")),
+            ("Alt+1-9".to_string(), t!("ui.switch_tab")),
+            ("F3/Alt+X".to_string(), t!("ui.split_pane")),
+            ("F7/Alt+/".to_string(), t!("ui.search_short")),
+            ("F8/Alt+V".to_string(), t!("ui.copy")),
+            ("F9/Alt+S".to_string(), t!("ui.snippets")),
+            ("F6".to_string(), t!("ui.broadcast_short")),
+            ("Alt+M".to_string(), t!("ui.mouse")),
+            ("Ctrl+W".to_string(), t!("ui.close_tab")),
+            ("Alt+0".to_string(), t!("ui.details_short")),
+        ];
+        append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
+    } else if is_terminal_focus {
+        let hints = vec![
+            ("Enter".to_string(), t!("ui.connect_short")),
+            ("Alt+F".to_string(), "SFTP".to_string()),
+            ("Ctrl+P".to_string(), "Command".to_string()),
+            ("< >".to_string(), t!("ui.col_width")),
+            ("/".to_string(), t!("ui.search_short")),
+            ("Tab/[]".to_string(), t!("ui.split_pane")),
+            ("a/e/c/d".to_string(), t!("ui.add_edit_clone")),
+            ("o".to_string(), t!("ui.native_pty")),
+            ("s".to_string(), t!("ui.sort")),
+            ("r".to_string(), t!("ui.history")),
+            ("t".to_string(), t!("ui.theme_short")),
         ];
         append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
     } else {
-        let hints = [
-            ("Enter", "连接"),
-            ("Alt+F", "SFTP"),
-            ("Ctrl+P", "Command"),
-            ("< >", "栏宽"),
-            ("/", "搜索"),
-            ("Tab/[]", "分组"),
-            ("a/e/c/d", "增改克隆删"),
-            ("o", "原生PTY"),
-            ("s", "排序"),
-            ("r", "历史"),
-            ("t", "主题"),
-            ("F5", "探活"),
-            ("h", "帮助"),
-            ("q", "退出"),
+        let hints = vec![
+            ("Enter".to_string(), t!("ui.connect_short")),
+            ("Alt+F".to_string(), "SFTP".to_string()),
+            ("Ctrl+P".to_string(), "Command".to_string()),
+            ("< >".to_string(), t!("ui.col_width")),
+            ("/".to_string(), t!("ui.search_short")),
+            ("Tab/[]".to_string(), t!("ui.split_pane")),
+            ("a/e/c/d".to_string(), t!("ui.add_edit_clone")),
+            ("o".to_string(), t!("ui.native_pty")),
+            ("s".to_string(), t!("ui.sort")),
+            ("r".to_string(), t!("ui.history")),
+            ("t".to_string(), t!("ui.theme_short")),
+            ("F5".to_string(), t!("ui.probe_short")),
+            ("h".to_string(), t!("ui.help")),
+            ("q".to_string(), t!("ui.quit")),
         ];
         append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
     }
@@ -2272,22 +2292,22 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
     frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
 }
 
-fn append_fitted_keycap_hints<'a>(
+fn append_fitted_keycap_hints<'a, K: AsRef<str> + Clone, V: AsRef<str> + Clone>(
     spans: &mut Vec<Span<'a>>,
-    hints: &[(&str, &str)],
+    hints: &[(K, V)],
     avail: usize,
     theme: &ThemePalette,
 ) {
     let mut cur_w = 0usize;
     for (idx, (key, label)) in hints.iter().enumerate() {
-        let item_w = UnicodeWidthStr::width(*key) + 2 + UnicodeWidthStr::width(*label) + 2;
+        let item_w = UnicodeWidthStr::width(key.as_ref()) + 2 + UnicodeWidthStr::width(label.as_ref()) + 2;
         if idx > 0 && cur_w + item_w > avail {
             if cur_w + 2 <= avail {
                 spans.push(Span::styled("…", Style::default().fg(theme.muted)));
             }
             break;
         }
-        spans.extend(keycap_spans(key, label, theme));
+        spans.extend(keycap_spans(key.as_ref(), label.as_ref(), theme));
         cur_w += item_w;
     }
 }
@@ -2393,7 +2413,11 @@ fn render_preview_modal(
     );
 }
 
-fn help_row<'a>(k1: &str, d1: &str, k2: &str, d2: &str, theme: &ThemePalette) -> Line<'a> {
+fn help_row<'a>(k1: impl AsRef<str>, d1: impl AsRef<str>, k2: impl AsRef<str>, d2: impl AsRef<str>, theme: &ThemePalette) -> Line<'a> {
+    let k1 = k1.as_ref();
+    let d1 = d1.as_ref();
+    let k2 = k2.as_ref();
+    let d2 = d2.as_ref();
     let mut spans = vec![
         Span::styled(
             format!(" {} ", pad_to_display_width(k1, 15)),
@@ -2429,7 +2453,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
 
     let lines = vec![
         Line::from(Span::styled(
-            format!("SSH Manager v{VERSION} 快捷键指南"),
+            t!("ui.help_title", "VERSION", VERSION),
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
@@ -2441,30 +2465,30 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         )),
         help_row(
             "↑↓ / jk / PgUp",
-            "选择节点",
+            t!("ui.help_select"),
             "g G / Home End",
-            "跳到首/尾",
+            t!("ui.help_jump_end"),
             theme,
         ),
         help_row(
             "Enter / Shift+↵",
-            "智能连接/新开Tab",
+            t!("ui.help_smart_connect"),
             "/ / Ctrl+F",
-            "搜索 (#tag/@分组)",
+            t!("ui.help_search_group"),
             theme,
         ),
         help_row(
             "Tab / [ ]",
-            "切换分组过滤",
+            t!("ui.help_cycle_group"),
             "←→ / Space",
-            "折叠/展开分组",
+            t!("ui.help_fold_expand"),
             theme,
         ),
         help_row(
             "\\ / F2 / Ctrl+B",
-            "侧边栏 ↔ 终端焦点",
+            t!("ui.help_sidebar_toggle"),
             "Alt+1-9 / ←→",
-            "切换会话标签页",
+            t!("ui.help_switch_tab"),
             theme,
         ),
         help_row(

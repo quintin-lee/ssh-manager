@@ -186,6 +186,8 @@
   "ui.offline": "● {} Offline/Pending  ",
   "ui.expand_status": " Expand status: ",
   "ui.expand_collapse": "Expand/Collapse",
+  "ui.collapsed": "Collapsed",
+  "ui.expanded": "Expanded",
   "ui.enter_group": "Enter group",
   "ui.add_node": "Add node",
   "ui.node": "Node",
@@ -282,5 +284,6 @@
   "ui.select_hint": "Select",
   "ui.cancel_hint": "Cancel",
   "ui.confirm_short": "Confirm",
-  "ui.connecting_node_title": "Connecting: {host} ({addr}:{port})"
+  "ui.connecting_node_title": "Connecting: {host} ({addr}:{port})",
+  "ui.connecting_node": "{spin}  Connecting to {name} ({host}:{port})"
 }

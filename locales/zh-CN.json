@@ -186,6 +186,8 @@
   "ui.offline": "● {} 离线/待测",
   "ui.expand_status": " 展开状态: ",
   "ui.expand_collapse": "折叠/展开",
+  "ui.collapsed": "折叠",
+  "ui.expanded": "展开",
   "ui.enter_group": "进入组内",
   "ui.add_node": "新增节点",
   "ui.node": "节点",
@@ -282,5 +284,6 @@
   "ui.select_hint": "选择",
   "ui.cancel_hint": "取消",
   "ui.confirm_short": "确认",
-  "ui.connecting_node_title": "连接中: {host} ({addr}:{port})"
+  "ui.connecting_node_title": "连接中: {host} ({addr}:{port})",
+  "ui.connecting_node": "{spin}  正在连接 {name} ({host}:{port})"
 }
