@@ -306,5 +306,18 @@
   "ui.theme_confirm": "Confirm",
   "ui.theme_clear": "Clear",
   "ui.form_input_key": "Input",
-  "ui.form_input_label": "Edit"
+  "ui.form_input_label": "Edit",
+  "err.config_not_found": "Config file not found: {0}",
+  "err.config_unreadable": "Config file unreadable: {0}",
+  "err.missing_nodes_header": "Config missing nodes: header",
+  "err.yaml_parse": "YAML parse failed: {0}",
+  "err.config_validation": "Config validation failed: {0}",
+  "err.jump_config_invalid": "Jump config invalid: {0}",
+  "err.connection_timeout": "Connection timeout: {0}",
+  "err.auth_failed": "Auth failed: {0}",
+  "err.connection_refused": "Connection refused: {0}",
+  "err.host_unreachable": "Host unreachable: {0}",
+  "err.host_key_mismatch": "Host key verification failed: {0}",
+  "err.config_validation.node_id_must_start_from_1": "Node ID must start from 1",
+  "err.config_validation.node_not_found": "Node {id} not found"
 }

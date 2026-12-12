@@ -26,37 +26,37 @@ pub enum AppError {
     #[error("{0}")]
     Message(String),
 
-    #[error("配置文件不存在: {0}")]
+    #[error("Config file not found: {0}")]
     ConfigNotFound(String),
 
-    #[error("配置文件不可读: {0}")]
+    #[error("Config file unreadable: {0}")]
     ConfigUnreadable(String),
 
-    #[error("配置缺少 nodes: 头部")]
+    #[error("Config missing nodes: header")]
     MissingNodesHeader,
 
-    #[error("YAML 解析失败: {0}")]
+    #[error("YAML parse failed: {0}")]
     YamlParse(#[from] serde_yaml::Error),
 
-    #[error("配置校验失败: {0}")]
+    #[error("Config validation failed: {0}")]
     ConfigValidation(String),
 
-    #[error("跳板机配置无效: {0}")]
+    #[error("Jump config invalid: {0}")]
     JumpConfig(String),
 
-    #[error("连接超时: {0}")]
+    #[error("Connection timeout: {0}")]
     Timeout(String),
 
-    #[error("认证失败: {0}")]
+    #[error("Auth failed: {0}")]
     AuthFailed(String),
 
-    #[error("连接被拒绝: {0}")]
+    #[error("Connection refused: {0}")]
     ConnectionRefused(String),
 
-    #[error("主机不可达: {0}")]
+    #[error("Host unreachable: {0}")]
     HostUnreachable(String),
 
-    #[error("主机密钥验证失败: {0}")]
+    #[error("Host key verification failed: {0}")]
     HostKeyMismatch(String),
 
     #[error("Failed to resolve hostname: {0}")]

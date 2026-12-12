@@ -1,5 +1,6 @@
 use crate::config::model::Node;
 use crate::error::AppError;
+use crate::t;
 
 pub fn format_yaml_scalar(val: &str) -> String {
     if val.is_empty() {
@@ -298,7 +299,9 @@ pub fn replace_node_preserving_comments(
     node: &Node,
 ) -> Result<String, AppError> {
     if one_based_id == 0 {
-        return Err(AppError::ConfigValidation("节点 ID 必须从 1 开始".into()));
+        return Err(AppError::ConfigValidation(
+            t!("err.config_validation.node_id_must_start_from_1").to_string(),
+        ));
     }
     let eol = detect_eol(content);
     let raw_lines = split_lines_preserving(content);
@@ -307,7 +310,12 @@ pub fn replace_node_preserving_comments(
         .spans
         .get(one_based_id - 1)
         .copied()
-        .ok_or_else(|| AppError::ConfigValidation(format!("未找到第 {one_based_id} 个节点")))?;
+        .ok_or_else(|| {
+            AppError::ConfigValidation(
+                t!("err.config_validation.node_not_found", "id", &one_based_id.to_string())
+                    .to_string(),
+            )
+        })?;
 
     let block = render_node_block_with_layout(node, eol, layout.list_indent);
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
@@ -323,7 +331,9 @@ pub fn delete_node_preserving_comments(
     one_based_id: usize,
 ) -> Result<String, AppError> {
     if one_based_id == 0 {
-        return Err(AppError::ConfigValidation("节点 ID 必须从 1 开始".into()));
+        return Err(AppError::ConfigValidation(
+            t!("err.config_validation.node_id_must_start_from_1").to_string(),
+        ));
     }
     let eol = detect_eol(content);
     let raw_lines = split_lines_preserving(content);
@@ -332,7 +342,12 @@ pub fn delete_node_preserving_comments(
         .spans
         .get(one_based_id - 1)
         .copied()
-        .ok_or_else(|| AppError::ConfigValidation(format!("未找到第 {one_based_id} 个节点")))?;
+        .ok_or_else(|| {
+            AppError::ConfigValidation(
+                t!("err.config_validation.node_not_found", "id", &one_based_id.to_string())
+                    .to_string(),
+            )
+        })?;
 
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
     let mut prev_blank = false;

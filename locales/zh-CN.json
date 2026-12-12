@@ -306,5 +306,18 @@
   "ui.theme_confirm": "确认",
   "ui.theme_clear": "清空",
   "ui.form_input_key": "输入",
-  "ui.form_input_label": "编辑"
+  "ui.form_input_label": "编辑",
+  "err.config_not_found": "配置文件不存在: {0}",
+  "err.config_unreadable": "配置文件不可读: {0}",
+  "err.missing_nodes_header": "配置缺少 nodes: 头部",
+  "err.yaml_parse": "YAML 解析失败: {0}",
+  "err.config_validation": "配置校验失败: {0}",
+  "err.jump_config_invalid": "跳板机配置无效: {0}",
+  "err.connection_timeout": "连接超时: {0}",
+  "err.auth_failed": "认证失败: {0}",
+  "err.connection_refused": "连接被拒绝: {0}",
+  "err.host_unreachable": "主机不可达: {0}",
+  "err.host_key_mismatch": "主机密钥验证失败: {0}",
+  "err.config_validation.node_id_must_start_from_1": "节点 ID 必须从 1 开始",
+  "err.config_validation.node_not_found": "未找到第 {id} 个节点"
 }
