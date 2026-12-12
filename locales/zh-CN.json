@@ -329,5 +329,7 @@
   "err.secret_cmd_exit": "凭据命令退出码 {:?}",
   "ssh.auth.host_key_verify": "无法验证主机 '{host}:{port}' 的真实性。\n{key_type} 密钥指纹为 {fingerprint}。",
   "ssh.auth.prompt_yes_no": "确定要继续连接并信任该主机吗？(yes/no): ",
-  "ssh.auth.enter_yes_no": "请输入 'yes' 或 'no'。"
+  "ssh.auth.enter_yes_no": "请输入 'yes' 或 'no'。",
+  "ssh.client.host_key_confirm_interrupted": "主机密钥确认中断 ({host}:{port})",
+  "ssh.client.known_hosts_write_failed": "写入 known_hosts 失败 ({path}): {e}"
 }

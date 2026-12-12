@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::t;
 use crate::ssh::forward::{lookup_remote_forward, RemoteForwardRegistry};
 use async_trait::async_trait;
 use russh::client::{self, Msg};
@@ -86,10 +87,9 @@ impl client::Handler for SshClientHandler {
                     }
                     Ok(Err(e)) => return Err(e),
                     Err(_) => {
-                        return Err(AppError::HostKeyMismatch(format!(
-                            "主机密钥确认中断 ({}:{})",
-                            self.host, self.port
-                        )));
+                        return Err(AppError::HostKeyMismatch(
+                            t!("ssh.client.host_key_confirm_interrupted", "host", &self.host, "port", &self.port.to_string())
+                        ));
                     }
                 }
             }
@@ -101,10 +101,9 @@ impl client::Handler for SshClientHandler {
             server_public_key,
             &self.known_hosts_path,
         ) {
-            return Err(AppError::Message(format!(
-                "写入 known_hosts 失败 ({}): {e}",
-                self.known_hosts_path.display()
-            )));
+            return Err(AppError::Message(
+                t!("ssh.client.known_hosts_write_failed", "path", &self.known_hosts_path.display().to_string(), "e", &e.to_string())
+            ));
         }
         Ok(true)
     }

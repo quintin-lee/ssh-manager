@@ -329,5 +329,7 @@
   "err.secret_cmd_exit": "Credential command exit code {:?}",
   "ssh.auth.host_key_verify": "Cannot verify authenticity of host '{host}:{port}'.\n{key_type} key fingerprint is {fingerprint}.",
   "ssh.auth.prompt_yes_no": "Do you want to continue connecting and trust this host? (yes/no): ",
-  "ssh.auth.enter_yes_no": "Please enter 'yes' or 'no'."
+  "ssh.auth.enter_yes_no": "Please enter 'yes' or 'no'.",
+  "ssh.client.host_key_confirm_interrupted": "Host key confirmation interrupted ({host}:{port})",
+  "ssh.client.known_hosts_write_failed": "Failed to write known_hosts ({path}): {e}"
 }
