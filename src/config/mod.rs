@@ -193,7 +193,7 @@ pub fn enforce_permissions_600(path: &Path) -> Result<PermissionNote, AppError> 
 
     if path.starts_with("/etc/") && current_uid != 0 {
         return Ok(PermissionNote::Notice(
-            "Notice: config file is in /etc directory, non-root user cannot set 600 permissions".to_string(),
+            t!("config.etc_notice").to_string(),
         ));
     }
 

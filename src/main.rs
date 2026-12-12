@@ -388,11 +388,8 @@ fn handle_put_matched(
             eprintln!();
         }
         println!(
-            "Uploaded {} -> {}:{remote} ({} files, {} bytes)",
-            local.display(),
-            node.name,
-            summary.files,
-            summary.bytes
+            "{}",
+            t!("cli.uploaded_summary", "local", local.display().to_string(), "host", node.name.clone(), "remote", remote.clone(), "count", summary.files.to_string(), "bytes", summary.bytes.to_string())
         );
         return Ok(0);
     }
@@ -418,7 +415,7 @@ fn handle_put_matched(
         OutputFormat::Text => {
             for o in &outcomes {
                 if o.ok {
-                    println!("[{}] Uploaded {} files ({} bytes)", o.node, o.files, o.bytes);
+                    println!("{}", t!("cli.uploaded_node_summary", "node", o.node.clone(), "count", o.files.to_string(), "bytes", o.bytes.to_string()));
                 } else if let Some(err) = &o.error {
                     eprintln!(
                         "{}",
@@ -468,11 +465,8 @@ fn handle_get_matched(
         eprintln!();
     }
     println!(
-        "Downloaded {}:{remote} -> {} ({} files, {} bytes)",
-        node.name,
-        local.display(),
-        summary.files,
-        summary.bytes
+        "{}",
+        t!("cli.downloaded_summary", "host", node.name.clone(), "remote", remote.clone(), "local", local.display().to_string(), "count", summary.files.to_string(), "bytes", summary.bytes.to_string())
     );
     Ok(0)
 }

@@ -123,9 +123,7 @@ pub fn parse_tunnel_rule(raw: &str) -> Result<TunnelRule, AppError> {
     {
         return Ok(TunnelRule::Remote(parse_remote_forward(rest.trim())?));
     }
-    Err(AppError::JumpConfig(format!(
-        "Invalid tunnel rule '{raw}', use L:[bind:]lp:host:hp / D:[bind:]port / R:[bind:]rp:lhost:lp"
-    )))
+    Err(AppError::JumpConfig(t!("ssh.forward.invalid_tunnel_rule", "raw", raw)))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -219,20 +217,16 @@ pub fn parse_local_forward(raw: &str) -> Result<LocalForwardSpec, AppError> {
             (bind, lp.as_str(), th.as_str(), tp.as_str())
         }
         _ => {
-            return Err(AppError::JumpConfig(format!(
-                "Invalid local forward argument '-L {raw}', format should be [bind:]lport:rhost:rport"
-            )));
+            return Err(AppError::JumpConfig(t!("ssh.forward.invalid_local", "raw", raw)));
         }
     };
 
     let target_host = target_host.trim();
     if target_host.is_empty() {
-        return Err(AppError::JumpConfig(format!(
-            "Local forward '-L {raw}' missing target host"
-        )));
+        return Err(AppError::JumpConfig(t!("ssh.forward.local_missing_target", "raw", raw)));
     }
-    let bind_port = parse_port_str(bind_port_str, true, "local listen")?;
-    let target_port = parse_port_str(target_port_str, false, "remote target")?;
+    let bind_port = parse_port_str(bind_port_str, true, &t!("ssh.forward.local_listen"))?;
+    let target_port = parse_port_str(target_port_str, false, &t!("ssh.forward.remote_target"))?;
 
     Ok(LocalForwardSpec {
         bind_addr,
@@ -256,12 +250,10 @@ pub fn parse_dynamic_forward(raw: &str) -> Result<DynamicForwardSpec, AppError> 
             (bind, lp.as_str())
         }
         _ => {
-            return Err(AppError::JumpConfig(format!(
-                "Invalid dynamic proxy argument '-D {raw}', format should be [bind:]port"
-            )));
+            return Err(AppError::JumpConfig(t!("ssh.forward.invalid_dynamic", "raw", raw)));
         }
     };
-    let bind_port = parse_port_str(bind_port_str, true, "SOCKS5 listen")?;
+    let bind_port = parse_port_str(bind_port_str, true, &t!("ssh.forward.socks5_listen"))?;
     Ok(DynamicForwardSpec {
         bind_addr,
         bind_port,
@@ -287,20 +279,16 @@ pub fn parse_remote_forward(raw: &str) -> Result<RemoteForwardSpec, AppError> {
             (bind, rp.as_str(), lh.as_str(), lp.as_str())
         }
         _ => {
-            return Err(AppError::JumpConfig(format!(
-                "Invalid remote forward argument '-R {raw}', format should be [bind:]rport:lhost:lport"
-            )));
+            return Err(AppError::JumpConfig(t!("ssh.forward.invalid_remote", "raw", raw)));
         }
     };
 
     let target_host = target_host.trim();
     if target_host.is_empty() {
-        return Err(AppError::JumpConfig(format!(
-            "Remote forward '-R {raw}' missing local target host"
-        )));
+        return Err(AppError::JumpConfig(t!("ssh.forward.remote_missing_target", "raw", raw)));
     }
-    let bind_port = parse_port_str(bind_port_str, true, "remote listen")?;
-    let target_port = parse_port_str(target_port_str, false, "local target")?;
+    let bind_port = parse_port_str(bind_port_str, true, &t!("ssh.forward.remote_listen"))?;
+    let target_port = parse_port_str(target_port_str, false, &t!("ssh.forward.local_target"))?;
 
     Ok(RemoteForwardSpec {
         bind_addr,

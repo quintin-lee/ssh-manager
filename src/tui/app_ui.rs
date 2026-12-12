@@ -246,7 +246,7 @@ pub fn handle_form_key(
                                 }
                                 *form_opt = None;
                                 *view = AppView::List;
-                                *status_message = Some("Node saved".to_string());
+                                *status_message = Some(t!("ui.node_saved"));
                             } else {
                                 *status_message = Some(t!("tui.save_write_failed"));
                             }
@@ -896,10 +896,7 @@ pub fn handle_snippets_key(
         KeyCode::Char('b' | 'B') => {
             if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 let sent = session_mgr.broadcast_command(&snip.command);
-                *status_message = Some(format!(
-                    "Broadcast snippet '{}' to {} active sessions",
-                    snip.title, sent
-                ));
+                *status_message = Some(t!("tui.broadcast_sent", "name", snip.title, "count", sent.to_string()));
             }
             *view = AppView::List;
         }

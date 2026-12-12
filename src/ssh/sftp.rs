@@ -112,9 +112,7 @@ pub fn sanitize_relative_component(name: &str) -> Result<&str, AppError> {
         || name.contains('\\')
         || name.contains('\0')
     {
-        return Err(AppError::Message(format!(
-            "Unsafe remote filename (path traversal blocked): '{name}'"
-        )));
+        return Err(AppError::Message(t!("sftp.path_traversal", "name", name)));
     }
     Ok(name)
 }
@@ -599,9 +597,7 @@ impl SftpClient {
 
         let meta = self.stat(remote).await?;
         if meta.is_dir() {
-            return Err(AppError::Message(format!(
-                "Remote path is a directory, use -r/--recursive to download: {remote}"
-            )));
+            return Err(AppError::Message(t!("sftp.remote_is_dir_download", "remote", remote)));
         }
         let total = meta.len();
 
@@ -656,9 +652,7 @@ impl SftpClient {
                         if !opts.resume {
                             let _ = fs::remove_file(&tmp_path);
                         }
-                        return Err(AppError::Message(format!(
-                            "SFTP seek download resume offset failed ({remote}): {e}"
-                        )));
+                        return Err(AppError::Message(t!("sftp.seek_resume_failed", "remote", remote, "e", e.to_string())));
                     }
                 }
                 f

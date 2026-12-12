@@ -219,7 +219,7 @@ fn format_probe_status_text(status: ProbeStatus, latency_ms: Option<u32>) -> Str
     match status {
         ProbeStatus::Up => match latency_ms {
             Some(ms) => format!("Online (Up · {ms}ms)"),
-            None => "Online (Up)".to_string(),
+            None => t!("ui.status_online_up").to_string(),
         },
         ProbeStatus::Down => t!("ui.status.down").to_string(),
         ProbeStatus::Checking => t!("ui.status.checking").to_string(),
@@ -595,7 +595,7 @@ fn render_snippets_modal(
             let empty_msg = if state.items.is_empty() {
                 t!("ui.no_snippets")
             } else {
-                "No matching command snippets (press ESC to clear filter)".to_string()
+                t!("ui.no_matching_snippets")
             };
             vec![ListItem::new(Line::from(Span::styled(
                 empty_msg,
@@ -1201,7 +1201,7 @@ fn render_list(
         let msg = if ctx.total_nodes == 0 {
             t!("ui.no_nodes_hint")
         } else {
-            "No matching nodes — press ESC to clear filter and group filter".to_string()
+            t!("ui.no_matching_nodes_hint")
         };
         let p = Paragraph::new(vec![
             Line::from(""),
@@ -1656,11 +1656,7 @@ fn render_terminal_pane(
                 let rem = next_at
                     .saturating_duration_since(std::time::Instant::now())
                     .as_secs();
-                format!(
-                    "Exited({code}) · Auto-reconnect #{} ({}s) · Enter/r to reconnect immediately",
-                    tab.reconnect_attempts + 1,
-                    rem
-                )
+                format!("{}", t!("ui.tab_exited_reconnect", "code", code.to_string(), "count", (tab.reconnect_attempts + 1).to_string(), "secs", rem.to_string()))
             } else {
                 format!("Exited({code}) · Enter/r to reconnect · Ctrl+W to close")
             }
@@ -2537,7 +2533,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         ),
         help_row(
             "p / s / F5",
-            "Preview / sort / probe",
+            t!("ui.help.preview_sort_probe"),
             "r / t",
             t!("ui.help_history_theme"),
             theme,

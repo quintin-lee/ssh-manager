@@ -141,19 +141,11 @@ pub(crate) fn attach_tab_from_established(
                     }
                 }
                 if let Some(warn) = first_warn {
-                    *status_message = Some(format!(
-                        "Tab opened ({started_cnt} tunnels started, partial failure: {warn})"
-                    ));
+                    *status_message = Some(t!("tui.tab_opened_tunnels_partial", "started", started_cnt.to_string(), "warn", warn));
                 } else if started_cnt > 0 {
-                    *status_message = Some(format!(
-                        "Tab opened: {} (auto-started {started_cnt} tunnels · Alt+T to manage)",
-                        node.name
-                    ));
+                    *status_message = Some(t!("tui.tab_opened_tunnels", "name", node.name.clone(), "started", started_cnt.to_string()));
                 } else {
-                    *status_message = Some(format!(
-                        "Tab opened: {} (F2/Ctrl+B to switch back to sidebar)",
-                        node.name
-                    ));
+                    *status_message = Some(t!("tui.tab_opened_simple", "name", node.name.clone()));
                 }
             }
         }
@@ -339,7 +331,7 @@ pub fn open_tunnels_modal(
     status_message: &mut Option<String>,
 ) {
     let Some(tab) = session_mgr.focused_tab() else {
-        *status_message = Some("Please open at least one active SSH session before managing tunnels (Alt+T)".to_string());
+        *status_message = Some(t!("tui.need_active_session_tunnel").to_string());
         return;
     };
     if tab.status != TabStatus::Active {
@@ -411,10 +403,7 @@ pub fn handle_tunnels_key(
                             {
                                 match rt.block_on(rrx) {
                                     Ok(Ok(info)) => {
-                                        *status_message = Some(format!(
-                                            "Tunnel started: {} → {}",
-                                            info.listen_display, info.target_display
-                                        ));
+                                        *status_message = Some(t!("tui.tunnel_started_pair", "src", info.listen_display.clone(), "dst", info.target_display.clone()));
                                     }
                                     Ok(Err(e)) => {
                                         state.error = Some(e.to_string());
@@ -515,10 +504,7 @@ pub fn handle_tunnels_key(
                 {
                     match rt.block_on(rrx) {
                         Ok(Ok(info)) => {
-                            *status_message = Some(format!(
-                                "Tunnel started: {} → {}",
-                                info.listen_display, info.target_display
-                            ));
+                            *status_message = Some(t!("tui.tunnel_started_pair", "src", info.listen_display.clone(), "dst", info.target_display.clone()));
                         }
                         Ok(Err(e)) => {
                             state.error = Some(e.to_string());

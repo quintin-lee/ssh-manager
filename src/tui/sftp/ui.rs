@@ -268,10 +268,7 @@ pub fn handle_sftp_key(
                 if item.is_dir {
                     state.status_line = Some(t!("ui.sftp.cannot_edit_dir"));
                 } else if item.size > crate::tui::sftp::worker::MAX_EDIT_FILE_BYTES {
-                    state.status_line = Some(format!(
-                        "File too large ({} > 5MiB), built-in edit not supported",
-                        format_byte_size(item.size)
-                    ));
+                    state.status_line = Some(t!("tui.sftp.file_too_large_edit", "size", format_byte_size(item.size)));
                 } else {
                     let remote_path = crate::ssh::sftp::remote_join(&state.remote_cwd, &item.name);
                     state.status_line = Some(format!("Downloading to edit: {remote_path}..."));

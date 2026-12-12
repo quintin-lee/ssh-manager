@@ -257,10 +257,7 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Empty => {}
         SftpShellCmd::Exit => return Ok(false),
         SftpShellCmd::Help => {
-            writeln!(
-                out,
-                "Available commands:\n  pwd / lpwd             Show remote / local current directory\n  cd / lcd [dir|~|-]     Switch remote / local directory\n  ls / lls [path]        List remote / local files\n  get [-r] <rem> [loc]   Download file or directory\n  put [-r] <loc> [rem]   Upload file or directory\n  mkdir / rmdir <dir>    Create / delete empty directory\n  rm [-r] <path>         Delete remote file (add -r to recursively delete)\n  rename <old> <new>     Rename/move remote path\n  chmod <mode> <path>    Modify remote permission (e.g. chmod 755 run.sh)\n  exit / quit / bye      Exit SFTP session"
-            )?;
+            writeln!(out, "{}", t!("sftp_shell.help_text"))?;
         }
         SftpShellCmd::Pwd => writeln!(out, "{}", t!("sftp_shell.remote_pwd", "path", state.remote_cwd))?,
         SftpShellCmd::LPwd => writeln!(
@@ -369,13 +366,13 @@ async fn execute_sftp_shell_cmd_to(
             } else {
                 client.remove_file(&resolved).await?;
             }
-            writeln!(out, "Deleted: {resolved}")?;
+            writeln!(out, "{}", t!("sftp_shell.deleted", "resolved", resolved))?;
         }
         SftpShellCmd::Rename { old, new } => {
             let old_r = state.resolve_remote(&old);
             let new_r = state.resolve_remote(&new);
             client.rename(&old_r, &new_r).await?;
-            writeln!(out, "Renamed: {old_r} -> {new_r}")?;
+            writeln!(out, "{}", t!("sftp_shell.renamed", "old_r", old_r, "new_r", new_r))?;
         }
         SftpShellCmd::Chmod { mode, path } => {
             let resolved = state.resolve_remote(&path);
@@ -471,7 +468,7 @@ pub async fn run_sftp_shell(client: SftpClient, node_name: &str) -> Result<i32, 
             Ok(cmd) => match execute_sftp_shell_cmd(&client, &mut state, cmd).await {
                 Ok(true) => {}
                 Ok(false) => break,
-                Err(err) => eprintln!("Error: {err}"),
+                Err(err) => eprintln!("{}", t!("sftp_shell.error", "err", err)),
             },
             Err(err) => eprintln!("{}", t!("sftp_shell.syntax_error", "err", err)),
         }

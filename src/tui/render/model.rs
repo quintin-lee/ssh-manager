@@ -118,7 +118,7 @@ impl CommandPaletteState {
                     action: PaletteAction::OpenSftp,
                 },
                 PaletteItem {
-                    label: "Open common command snippets (Snippets)".to_string(),
+                    label: t!("tui.help_snippets_label"),
                     shortcut: "F9 / Alt+S",
                     keywords: "snippets commands template pianduan",
                     action: PaletteAction::OpenSnippets,
@@ -130,19 +130,19 @@ impl CommandPaletteState {
                     action: PaletteAction::OpenTunnels,
                 },
                 PaletteItem {
-                    label: "Toggle split mode (single / left-right / top-bottom)".to_string(),
+                    label: t!("tui.help_split_toggle"),
                     shortcut: "F3 / Ctrl+\\",
                     keywords: "split pane layout window",
                     action: PaletteAction::ToggleSplitMode,
                 },
                 PaletteItem {
-                    label: "Swap split left-right / top-bottom panes".to_string(),
+                    label: t!("tui.help_swap_panes"),
                     shortcut: "Alt+X",
                     keywords: "swap exchange split pane",
                     action: PaletteAction::SwapSplitPanes,
                 },
                 PaletteItem {
-                    label: "Show/hide or focus left session tree".to_string(),
+                    label: t!("tui.help_sidebar_focus"),
                     shortcut: "F2 / Ctrl+B",
                     keywords: "sidebar tree focus toggle",
                     action: PaletteAction::ToggleSidebar,
@@ -220,13 +220,13 @@ impl CommandPaletteState {
                     action: PaletteAction::CloneSelected,
                 },
                 PaletteItem {
-                    label: "Preview selected node connection info and jump chain".to_string(),
+                    label: t!("tui.help_preview_label"),
                     shortcut: "p",
                     keywords: "preview info jump probe",
                     action: PaletteAction::PreviewSelected,
                 },
                 PaletteItem {
-                    label: "Refresh probe status of all nodes immediately".to_string(),
+                    label: t!("tui.help_refresh_label"),
                     shortcut: "F5",
                     keywords: "probe refresh ping tcp health",
                     action: PaletteAction::RefreshProbe,

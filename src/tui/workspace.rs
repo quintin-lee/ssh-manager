@@ -23,7 +23,7 @@ pub fn workspace_toggle_sidebar(
         *status_message = Some(if list_state.sidebar_visible {
             t!("ui.sidebar_shown")
         } else {
-            "Left session tree hidden (press \\ or Ctrl+B to restore)".to_string()
+            t!("tui.sidebar_hidden")
         });
     }
 }
@@ -91,9 +91,9 @@ pub fn workspace_toggle_compose(
 pub fn workspace_toggle_mouse(list_state: &mut ListUiState, status_message: &mut Option<String>) {
     list_state.mouse_enabled = !list_state.mouse_enabled;
     *status_message = Some(if list_state.mouse_enabled {
-        "Terminal mouse support enabled (wheel/click/drag-select copy)".to_string()
+        t!("tui.mouse_enabled")
     } else {
-        "Terminal mouse capture paused (convenient for native terminal word selection copy, press Alt+M to resume)".to_string()
+        t!("tui.mouse_paused")
     });
 }
 

@@ -300,7 +300,7 @@ impl SessionManager {
         tab.last_exit_reason = None;
         if tab.has_connected {
             tab.screen
-                .feed_bytes("\r\n\x1b[32m--- Reconnected ---\x1b[0m\r\n".as_bytes());
+                .feed_bytes(format!("\r\n\x1b[32m{}\x1b[0m\r\n", t!("tui.reconnected")).as_bytes());
         }
         tab.has_connected = true;
         let cols = size.0.max(10);
@@ -603,9 +603,9 @@ impl SessionManager {
         }
     }
 
-    pub fn swap_split_panes(&mut self) -> Result<(), &'static str> {
+    pub fn swap_split_panes(&mut self) -> Result<(), String> {
         if self.split_mode == SplitMode::Single || self.tabs.len() < 2 {
-            return Err("Not currently in split mode");
+            return Err(t!("tui.not_in_split_mode").into());
         }
         std::mem::swap(&mut self.active_tab, &mut self.secondary_tab);
         Ok(())

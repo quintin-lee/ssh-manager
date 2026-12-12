@@ -138,9 +138,7 @@ fn find_unique_node_index(cfg: &ConfigFile, name: &str) -> Result<usize, AppErro
     match matches.len() {
         0 => Err(AppError::JumpConfig(format!("Jump node '{name}' not found"))),
         1 => Ok(matches[0]),
-        _ => Err(AppError::JumpConfig(format!(
-            "Jump reference '{name}' has multiple same-named nodes, please keep names unique"
-        ))),
+        _ => Err(AppError::JumpConfig(t!("ssh.jump.duplicate_name", "name", name))),
     }
 }
 
@@ -165,9 +163,7 @@ fn expand_node_jumps(
             JumpSpec::NodeRef(ref_name) => {
                 let target_idx = find_unique_node_index(cfg, &ref_name)?;
                 if visiting.contains(&target_idx) {
-                    return Err(AppError::JumpConfig(format!(
-                        "Detected jump host circular reference: '{ref_name}'"
-                    )));
+                    return Err(AppError::JumpConfig(t!("ssh.jump.circular", "ref_name", ref_name)));
                 }
                 let target = &cfg.nodes[target_idx];
                 visiting.insert(target_idx);

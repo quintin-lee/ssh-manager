@@ -42,10 +42,7 @@ impl SshClientHandler {
                 self.port,
                 path.display()
             ))),
-            Err(err) => Err(AppError::Message(format!(
-                "Failed to verify known_hosts ({}): {err}",
-                path.display()
-            ))),
+            Err(err) => Err(AppError::Message(format!("{}", t!("ssh.client.known_hosts_verify_failed", "path", path.display().to_string(), "err", err.to_string())))),
         }
     }
 }
@@ -80,10 +77,7 @@ impl client::Handler for SshClientHandler {
                 match reply_rx.await {
                     Ok(Ok(true)) => {}
                     Ok(Ok(false)) => {
-                        return Err(AppError::HostKeyMismatch(format!(
-                            "User refused to trust host key of {}:{}",
-                            self.host, self.port
-                        )));
+                        return Err(AppError::HostKeyMismatch(t!("ssh.client.host_key_refused", "host", self.host.clone(), "port", self.port.to_string())));
                     }
                     Ok(Err(e)) => return Err(e),
                     Err(_) => {

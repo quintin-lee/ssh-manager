@@ -488,10 +488,7 @@ pub(crate) fn connect_or_focus_node(
     if !native_pty && !force_new_tab && term_area.width >= 90 {
         if let Some(tab_idx) = session_mgr.find_active_tab_for_node(node) {
             session_mgr.select_tab(tab_idx);
-            *status_message = Some(format!(
-                "Switched to active tab #{} (Shift+Enter to open independent session)",
-                tab_idx + 1
-            ));
+            *status_message = Some(t!("tui.switched_to_tab", "idx", (tab_idx + 1).to_string()));
             return;
         }
     }

@@ -362,9 +362,9 @@ pub fn handle_list_key_event(
     if (ctrl && matches!(key.code, KeyCode::Char('b' | 'B'))) || key.code == KeyCode::Char('\\') {
         state.sidebar_visible = !state.sidebar_visible;
         let msg = if state.sidebar_visible {
-            "Left session tree shown"
+            t!("tui.sidebar_shown")
         } else {
-            "Left session tree hidden (press \\ or Ctrl+B to restore)"
+            t!("tui.sidebar_hidden")
         };
         return (ListCommand::None, Some(msg.to_string()));
     }
@@ -586,9 +586,7 @@ pub fn handle_list_key_event(
             state.sidebar_width_pct = SIDEBAR_WIDTH_DEFAULT_PCT;
             (
                 ListCommand::None,
-                Some(format!(
-                    "Reset left session tree width: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
-                )),
+                Some(t!("tui.sidebar_reset_width", "pct", SIDEBAR_WIDTH_DEFAULT_PCT.to_string())),
             )
         }
         KeyCode::Char('q' | 'Q') => (ListCommand::Quit, None),

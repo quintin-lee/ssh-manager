@@ -954,7 +954,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 tab.screen.enter_copy_mode(false);
                                 session_mgr.focus = WorkspaceFocus::Terminal;
                                 status_message = Some(
-                                    "Entered terminal selection copy mode (Space/v select, y/Enter copy, ESC exit)"
+                                    t!("tui.copy_mode_entered")
                                         .to_string(),
                                 );
                             }
@@ -1153,7 +1153,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                     }
                                 }
                                 TerminalCopyAction::Exited => {
-                                    status_message = Some("Exited terminal copy/search mode".to_string());
+                                    status_message = Some(t!("tui.copy_mode_exited").to_string());
                                 }
                                 TerminalCopyAction::None => {}
                             }
