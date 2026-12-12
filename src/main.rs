@@ -227,19 +227,26 @@ fn handle_import_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
         fs::write(&resolved.path, updated)?;
         let _ = enforce_permissions_600(&resolved.path);
         let skipped_note = if skipped > 0 {
-            format!(" (跳过 {skipped} 个重复项)")
+            t!("cli.import_skipped", "skipped", &skipped.to_string())
         } else {
             String::new()
         };
         println!(
-            "从 {} 导入了 {} 个主机{skipped_note}",
-            ssh_path.display(),
-            imported.len()
+            "{}",
+            t!(
+                "cli.imported",
+                "count",
+                &imported.len().to_string(),
+                "path",
+                &ssh_path.display().to_string(),
+                "skipped_note",
+                &skipped_note
+            )
         );
     } else if skipped > 0 {
         println!("All {skipped} hosts already exist, no duplicates imported");
     } else {
-        println!("未找到可导入的主机条目");
+        println!("{}", t!("cli.no_importable"));
     }
     Ok(0)
 }
@@ -333,7 +340,7 @@ fn dispatch_matched_nodes(
     home: &std::path::Path,
 ) -> Result<i32, AppError> {
     if matches.is_empty() {
-        return Err(AppError::Message("无匹配节点".to_string()));
+        return Err(AppError::Message(t!("cli.no_match").to_string()));
     }
     if args.put.is_some() {
         return handle_put_matched(matches, args, cfg, home);
@@ -366,7 +373,7 @@ fn handle_put_matched(
         let (_idx, node) = matches[0];
         let cancel = AtomicBool::new(false);
         let is_tty = io::stderr().is_terminal();
-        let mut progress_cb = make_tty_progress_cb("上传", &node.name);
+        let mut progress_cb = make_tty_progress_cb(t!("cli.progress_upload").as_str(), &node.name);
         let summary = rt.block_on(upload_path_to_node(
             cfg,
             node,
@@ -415,7 +422,10 @@ fn handle_put_matched(
                 if o.ok {
                     println!("[{}] Uploaded {} files ({} bytes)", o.node, o.files, o.bytes);
                 } else if let Some(err) = &o.error {
-                    eprintln!("[{}] 上传失败: {err}", o.node);
+                    eprintln!(
+                        "{}",
+                        t!("cli.upload_failed", "node", &o.node, "err", err)
+                    );
                 }
             }
         }
@@ -444,7 +454,7 @@ fn handle_get_matched(
     let rt = tokio::runtime::Runtime::new()?;
     let cancel = AtomicBool::new(false);
     let is_tty = io::stderr().is_terminal();
-    let mut progress_cb = make_tty_progress_cb("下载", &node.name);
+    let mut progress_cb = make_tty_progress_cb(t!("cli.progress_download").as_str(), &node.name);
     let summary = rt.block_on(download_path_from_node(
         cfg,
         node,
@@ -540,9 +550,18 @@ fn handle_exec_matched(
                 print_prefixed_output(&outcome.name, &outcome.stdout, false);
                 print_prefixed_output(&outcome.name, &outcome.stderr, true);
                 if let Some(err) = &outcome.error {
-                    eprintln!("[{}] 错误: {err}", outcome.name);
+                    eprintln!("{}", t!("cli.error_node", "node", &outcome.name, "err", err));
                 } else if outcome.exit_code != 0 && outcome.stderr.trim().is_empty() {
-                    eprintln!("[{}] 退出码: {}", outcome.name, outcome.exit_code);
+                    eprintln!(
+                        "{}",
+                        t!(
+                            "cli.exit_code",
+                            "node",
+                            &outcome.name,
+                            "code",
+                            &outcome.exit_code.to_string()
+                        )
+                    );
                 }
             }
         }
@@ -566,7 +585,10 @@ fn handle_interactive_matched(
 ) -> Result<i32, AppError> {
     let count = matches.len();
     if count > 1 && (args.command.is_empty() || args.format == OutputFormat::Text) {
-        println!("找到 {count} 个匹配节点:");
+        println!(
+            "{}",
+            t!("cli.found_nodes", "count", &count.to_string())
+        );
         for (idx, node) in matches {
             println!(
                 "  [{}] {} ({}:{}) [{}]",
@@ -577,7 +599,10 @@ fn handle_interactive_matched(
                 node.group
             );
         }
-        println!("\n请运行 sshm 进入交互界面选择,或输入更精确的关键词");
+        println!(
+            "\n{}",
+            t!("cli.run_interactive")
+        );
         return Ok(1);
     }
 
@@ -591,10 +616,32 @@ fn handle_interactive_matched(
     let rt = tokio::runtime::Runtime::new()?;
 
     let mode = if args.no_shell && args.command.is_empty() {
-        eprintln!("建立隧道连接: {} ({}:{})", node.name, node.host, node.port);
+        eprintln!(
+            "{}",
+            t!(
+                "cli.tunnel_connect",
+                "name",
+                &node.name,
+                "host",
+                &node.host,
+                "port",
+                &node.port.to_string()
+            )
+        );
         TunnelSessionMode::NoCommand
     } else if args.command.is_empty() {
-        println!("连接: {} ({}:{})", node.name, node.host, node.port);
+        println!(
+            "{}",
+            t!(
+                "cli.connect",
+                "name",
+                &node.name,
+                "host",
+                &node.host,
+                "port",
+                &node.port.to_string()
+            )
+        );
         TunnelSessionMode::Interactive(SessionIo::Stdio)
     } else {
         TunnelSessionMode::Exec {

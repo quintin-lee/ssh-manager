@@ -8,6 +8,7 @@ pub mod sftp_shell;
 pub mod transfer;
 
 use crate::config::model::{ConfigFile, Node};
+use crate::t;
 use crate::error::AppError;
 use crate::ssh::jump::{connect_session_chain, ConnectedChain};
 use crate::ssh::pty::{run_exec_session, run_interactive_session};
@@ -197,12 +198,21 @@ pub async fn run_node_with_forwards(
 
     if matches!(mode, TunnelSessionMode::NoCommand) && (!forwards.is_empty()) {
         for t in &_tunnels {
-            eprintln!("隧道监听中: {} (按 Ctrl+C 停止)", t.local_addr);
+            eprintln!(
+                "{}",
+                t!("ssh.tunnel.listening", "local_addr", &t.local_addr.to_string())
+            );
         }
         for rg in &remote_guards {
             eprintln!(
-                "远程隧道监听中: {}:{} (按 Ctrl+C 停止)",
-                rg.bind_addr, rg.bound_port
+                "{}",
+                t!(
+                    "ssh.tunnel.remote_listening",
+                    "addr",
+                    &rg.bind_addr.to_string(),
+                    "port",
+                    &rg.bound_port.to_string()
+                )
             );
         }
     }
