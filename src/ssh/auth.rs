@@ -3,6 +3,7 @@ use crate::config::secret::{
     expand_tilde, resolve_password_with, run_secret_command, SecretResult,
 };
 use crate::error::AppError;
+use crate::t;
 use crate::ssh::client::SshClientHandler;
 use russh::client::{Handle, KeyboardInteractiveAuthResponse};
 use russh_keys::agent::client::AgentClient;
@@ -97,16 +98,17 @@ impl InteractionPrompt for TtyPrompter {
         let mut stderr = io::stderr();
         writeln!(
             stderr,
-            "无法验证主机 '{host}:{port}' 的真实性。\n{key_type} 密钥指纹为 {fingerprint}。"
+            "{}",
+            t!("ssh.auth.host_key_verify", "host", &host, "port", &port.to_string(), "key_type", key_type, "fingerprint", fingerprint)
         )?;
         for _ in 0..3 {
-            let answer = self.prompt_text("确定要继续连接并信任该主机吗？(yes/no): ")?;
+            let answer = self.prompt_text(t!("ssh.auth.prompt_yes_no").as_str())?;
             match answer.trim().to_ascii_lowercase().as_str() {
                 "yes" | "y" => return Ok(true),
                 "no" | "n" => return Ok(false),
                 "" => return Ok(false),
                 _ => {
-                    writeln!(stderr, "请输入 'yes' 或 'no'。")?;
+                    writeln!(stderr, "{}", t!("ssh.auth.enter_yes_no"))?;
                 }
             }
         }

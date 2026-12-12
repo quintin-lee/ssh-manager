@@ -326,5 +326,8 @@
   "err.config_invalid_filename": "Invalid config filename",
   "err.secret_empty_cmd": "Empty credential command",
   "err.secret_cmd_failed": "Failed to execute credential command '{cmd}': {e}",
-  "err.secret_cmd_exit": "Credential command exit code {:?}"
+  "err.secret_cmd_exit": "Credential command exit code {:?}",
+  "ssh.auth.host_key_verify": "Cannot verify authenticity of host '{host}:{port}'.\n{key_type} key fingerprint is {fingerprint}.",
+  "ssh.auth.prompt_yes_no": "Do you want to continue connecting and trust this host? (yes/no): ",
+  "ssh.auth.enter_yes_no": "Please enter 'yes' or 'no'."
 }

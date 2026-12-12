@@ -326,5 +326,8 @@
   "err.config_invalid_filename": "无效配置文件名",
   "err.secret_empty_cmd": "空凭据命令",
   "err.secret_cmd_failed": "无法执行凭据命令 '{cmd}': {e}",
-  "err.secret_cmd_exit": "凭据命令退出码 {:?}"
+  "err.secret_cmd_exit": "凭据命令退出码 {:?}",
+  "ssh.auth.host_key_verify": "无法验证主机 '{host}:{port}' 的真实性。\n{key_type} 密钥指纹为 {fingerprint}。",
+  "ssh.auth.prompt_yes_no": "确定要继续连接并信任该主机吗？(yes/no): ",
+  "ssh.auth.enter_yes_no": "请输入 'yes' 或 'no'。"
 }
