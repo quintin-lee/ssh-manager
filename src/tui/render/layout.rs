@@ -1,3 +1,4 @@
+use crate::t;
 use crate::tui::session::{SessionManager, SplitMode};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use unicode_width::UnicodeWidthStr;
@@ -154,7 +155,7 @@ pub fn compute_workspace_layout(
         out.tab_bar = Some(tab_bar);
 
         let mut x = tab_bar.x;
-        let insp_w = UnicodeWidthStr::width(" 0:详情 ") as u16;
+        let insp_w = UnicodeWidthStr::width(t!("ui.details_tab").as_str()) as u16;
         out.tab_hitboxes.push((x, x.saturating_add(insp_w), None));
         x = x.saturating_add(insp_w).saturating_add(1);
         for (idx, tab) in sess.tabs.iter().enumerate() {

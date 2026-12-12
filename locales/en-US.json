@@ -558,5 +558,16 @@
   "tui.help_import": "Import config (~/.ssh/config / YAML / Base64)",
   "tui.help_shortcuts": "Open keyboard shortcut guide",
   "import.empty_input": "Input is empty, import failed",
-  "ui.form_hint": "Form hint: type to edit · ←→ select group/jump/key · Ctrl+T toggle password · Ctrl+S save"
+  "ui.form_hint": "Form hint: type to edit · ←→ select group/jump/key · Ctrl+T toggle password · Ctrl+S save",
+  "config.port_out_of_range": "Port out of range (1-65535): {v}",
+  "config.invalid_port": "Invalid port number: {trimmed}",
+  "auth.warn_env_not_set": "Warning: environment variable {name} is not set",
+  "auth.warn_secret_cmd_failed": "Warning: dynamic credential command failed: {err}",
+  "auth.interactive_timeout": "{user} interactive auth timeout",
+  "auth.key_decrypt_failed": "Key decryption failed: {e}",
+  "auth.key_load_failed": "Failed to load key: {e}",
+  "auth.key_sign_alg_init_failed": "Key signing algorithm initialization failed: {e}",
+  "auth.key_file_not_found": "Private key file does not exist: {path}",
+  "auth.auth_failed_user_host": "{user}@{host} authentication failed",
+  "ui.details_tab": " 0: Details "
 }

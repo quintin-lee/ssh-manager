@@ -131,11 +131,11 @@ fn resolve_pass_field(raw: &str) -> String {
     match resolve_password_with(raw, |name| std::env::var(name).ok(), run_secret_command) {
         SecretResult::Resolved(val) => val,
         SecretResult::MissingEnv(name) => {
-            eprintln!("警告：环境变量 {name} 未设置");
+            eprintln!("{}", t!("auth.warn_env_not_set", "name", name));
             String::new()
         }
         SecretResult::CommandFailed(err) => {
-            eprintln!("警告：动态凭据命令失败: {err}");
+            eprintln!("{}", t!("auth.warn_secret_cmd_failed", "err", err));
             String::new()
         }
     }
@@ -156,7 +156,7 @@ async fn try_keyboard_interactive(
         Ok(Ok(r)) => r,
         Ok(Err(russh::Error::Disconnect | russh::Error::NoAuthMethod)) => return Ok(false),
         Ok(Err(e)) => return Err(e.into()),
-        Err(_) => return Err(AppError::Timeout(format!("{user} 交互认证超时"))),
+        Err(_) => return Err(AppError::Timeout(t!("auth.interactive_timeout", "user", user))),
     };
 
     let mut used_initial = false;
@@ -216,9 +216,9 @@ async fn authenticate_key_file(
             let prompt = format!("Enter passphrase for key '{}': ", key_path.display());
             let entered = prompter.prompt_secret(&prompt)?;
             load_secret_key(key_path, Some(entered.as_str()))
-                .map_err(|e| AppError::AuthFailed(format!("密钥解密失败: {e}")))?
+                .map_err(|e| AppError::AuthFailed(t!("auth.key_decrypt_failed", "e", e.to_string())))?
         }
-        Err(e) => return Err(AppError::AuthFailed(format!("加载密钥失败: {e}"))),
+        Err(e) => return Err(AppError::AuthFailed(t!("auth.key_load_failed", "e", e.to_string()))),
     };
 
     let key = Arc::new(key);
@@ -230,7 +230,7 @@ async fn authenticate_key_file(
 
     for hash in hash_candidates {
         let with_alg = PrivateKeyWithHashAlg::new(Arc::clone(&key), hash)
-            .map_err(|e| AppError::AuthFailed(format!("密钥签名算法初始化失败: {e}")))?;
+            .map_err(|e| AppError::AuthFailed(t!("auth.key_sign_alg_init_failed", "e", e.to_string())))?;
         if handle.authenticate_publickey(user, with_alg).await? {
             return Ok(true);
         }
@@ -301,10 +301,7 @@ pub async fn authenticate_session(
             if !target.keypath.trim().is_empty() {
                 let key_path = expand_tilde(target.keypath.trim(), home);
                 if !key_path.is_file() {
-                    return Err(AppError::AuthFailed(format!(
-                        "私钥文件不存在: {}",
-                        key_path.display()
-                    )));
+                    return Err(AppError::AuthFailed(t!("auth.key_file_not_found", "path", key_path.display().to_string())));
                 }
                 if authenticate_key_file(handle, &target.user, &key_path, &resolved_pass, prompter)
                     .await?
@@ -365,10 +362,7 @@ pub async fn authenticate_keyboard_interactive_only(
     match try_keyboard_interactive(handle, &target.user, initial_pass, prompter).await {
         Ok(true) => Ok(()),
         Ok(false) | Err(AppError::Ssh(russh::Error::Disconnect | russh::Error::NoAuthMethod)) => {
-            Err(AppError::AuthFailed(format!(
-                "{}@{} 认证失败",
-                target.user, target.host
-            )))
+            Err(AppError::AuthFailed(t!("auth.auth_failed_user_host", "user", target.user, "host", target.host)))
         }
         Err(e) => Err(e),
     }

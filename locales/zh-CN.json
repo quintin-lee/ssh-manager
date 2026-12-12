@@ -559,5 +559,16 @@
   "transfer.sftp_session_init_failed": "初始化 SFTP 会话失败",
   "transfer.sftp_channel_open_failed": "打开 SFTP 会话通道失败",
   "ui.no_history": "该节点暂无连接历史",
-  "ui.form_hint": "表单提示: 输入编辑 · ←→ 选择分组/跳板/密钥 · Ctrl+T 切换密码 · Ctrl+S 保存"
+  "ui.form_hint": "表单提示: 输入编辑 · ←→ 选择分组/跳板/密钥 · Ctrl+T 切换密码 · Ctrl+S 保存",
+  "config.port_out_of_range": "端口超出范围 (1-65535): {v}",
+  "config.invalid_port": "无效端口号: {trimmed}",
+  "auth.warn_env_not_set": "警告：环境变量 {name} 未设置",
+  "auth.warn_secret_cmd_failed": "警告：动态凭据命令失败: {err}",
+  "auth.interactive_timeout": "{user} 交互认证超时",
+  "auth.key_decrypt_failed": "密钥解密失败: {e}",
+  "auth.key_load_failed": "加载密钥失败: {e}",
+  "auth.key_sign_alg_init_failed": "密钥签名算法初始化失败: {e}",
+  "auth.key_file_not_found": "私钥文件不存在: {path}",
+  "auth.auth_failed_user_host": "{user}@{host} 认证失败",
+  "ui.details_tab": " 0:详情 "
 }
