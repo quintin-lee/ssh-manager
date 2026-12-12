@@ -1,5 +1,6 @@
 use crate::config::model::Node;
 use crate::error::AppError;
+use crate::t;
 use crate::ssh::jump::ConnectedChain;
 use crate::tui::input::TextInput;
 use crate::tui::render::{AuthPromptKind, AuthPromptModalState, SIDEBAR_WIDTH_DEFAULT_PCT};
@@ -311,7 +312,7 @@ pub fn handle_list_key_event(
     if (ctrl && matches!(key.code, KeyCode::Char('r' | 'R'))) || key.code == KeyCode::F(5) {
         return (
             ListCommand::RefreshProbes,
-            Some("正在刷新节点探活状态...".to_string()),
+            Some(t!("tui.refreshing_probe")),
         );
     }
 
@@ -519,7 +520,7 @@ pub fn handle_list_key_event(
             state.sort_mode = state.sort_mode.next();
             (
                 ListCommand::None,
-                Some(format!("排序方式: 按{}", state.sort_mode.label())),
+                Some(t!("tui.sort_mode", "0", state.sort_mode.label())),
             )
         }
         KeyCode::Char('d' | 'D') => {
@@ -529,7 +530,7 @@ pub fn handle_list_key_event(
             ) {
                 (
                     ListCommand::None,
-                    Some("请先展开并选中具体节点再删除".to_string()),
+                    Some(t!("tui.delete_select_node")),
                 )
             } else {
                 state.delete_mode = !state.delete_mode;
@@ -568,7 +569,7 @@ pub fn handle_list_key_event(
             );
             (
                 ListCommand::None,
-                Some(format!("左侧会话树宽度: {}%", state.sidebar_width_pct)),
+                Some(t!("tui.sidebar_width", "0", state.sidebar_width_pct.to_string())),
             )
         }
         KeyCode::Char('>' | '+' | '=') => {
@@ -578,7 +579,7 @@ pub fn handle_list_key_event(
             );
             (
                 ListCommand::None,
-                Some(format!("左侧会话树宽度: {}%", state.sidebar_width_pct)),
+                Some(t!("tui.sidebar_width", "0", state.sidebar_width_pct.to_string())),
             )
         }
         KeyCode::Char('0') => {

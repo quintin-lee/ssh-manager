@@ -1,3 +1,4 @@
+use crate::t;
 use crate::error::AppError;
 use ratatui::style::Color;
 use std::fs;
@@ -21,7 +22,7 @@ pub const THEME_NAMES: [&str; 12] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemePalette {
     pub name: &'static str,
-    pub label: &'static str,
+    pub label: String,
     pub bg: Color,
     pub surface: Color,
     pub border: Color,
@@ -54,7 +55,7 @@ impl ThemePalette {
         let palette = match name {
             "dark" => Self {
                 name: static_name,
-                label: "深色",
+                label: t!("tui.theme_dark"),
                 bg: rgb(0x0F1117),
                 surface: rgb(0x161922),
                 border: rgb(0x2D3343),
@@ -74,7 +75,7 @@ impl ThemePalette {
             },
             "light" => Self {
                 name: static_name,
-                label: "亮色",
+                label: t!("tui.theme_light"),
                 bg: rgb(0xF8FAFC),
                 surface: rgb(0xEEF2F7),
                 border: rgb(0xCBD5E1),
@@ -94,7 +95,7 @@ impl ThemePalette {
             },
             "ocean" => Self {
                 name: static_name,
-                label: "海洋",
+                label: t!("tui.theme_ocean"),
                 bg: rgb(0x0A1525),
                 surface: rgb(0x0F2038),
                 border: rgb(0x1E3A5F),
@@ -114,7 +115,7 @@ impl ThemePalette {
             },
             "sunset" => Self {
                 name: static_name,
-                label: "日落",
+                label: t!("tui.theme_sunset"),
                 bg: rgb(0x1A1116),
                 surface: rgb(0x24171F),
                 border: rgb(0x4A2B3A),
@@ -134,7 +135,7 @@ impl ThemePalette {
             },
             "forest" => Self {
                 name: static_name,
-                label: "森林",
+                label: t!("tui.theme_forest"),
                 bg: rgb(0x0E1913),
                 surface: rgb(0x14241B),
                 border: rgb(0x254231),
@@ -154,7 +155,7 @@ impl ThemePalette {
             },
             "monokai" => Self {
                 name: static_name,
-                label: "Monokai",
+                label: "Monokai".to_string(),
                 bg: rgb(0x272822),
                 surface: rgb(0x2E2F29),
                 border: rgb(0x49483E),
@@ -174,7 +175,7 @@ impl ThemePalette {
             },
             "nord" => Self {
                 name: static_name,
-                label: "Nord",
+                label: "Nord".to_string(),
                 bg: rgb(0x2E3440),
                 surface: rgb(0x3B4252),
                 border: rgb(0x4C566A),
@@ -194,7 +195,7 @@ impl ThemePalette {
             },
             "dracula" => Self {
                 name: static_name,
-                label: "Dracula",
+                label: "Dracula".to_string(),
                 bg: rgb(0x282A36),
                 surface: rgb(0x21222C),
                 border: rgb(0x44475A),
@@ -214,7 +215,7 @@ impl ThemePalette {
             },
             "gruvbox" => Self {
                 name: static_name,
-                label: "Gruvbox",
+                label: "Gruvbox".to_string(),
                 bg: rgb(0x282828),
                 surface: rgb(0x32302F),
                 border: rgb(0x504945),
@@ -234,7 +235,7 @@ impl ThemePalette {
             },
             "tokyo-night" => Self {
                 name: static_name,
-                label: "TokyoNight",
+                label: "TokyoNight".to_string(),
                 bg: rgb(0x1A1B26),
                 surface: rgb(0x24283B),
                 border: rgb(0x3B4261),
@@ -254,7 +255,7 @@ impl ThemePalette {
             },
             "catppuccin" => Self {
                 name: static_name,
-                label: "Catppuccin",
+                label: "Catppuccin".to_string(),
                 bg: rgb(0x1E1E2E),
                 surface: rgb(0x262637),
                 border: rgb(0x45475A),
@@ -274,7 +275,7 @@ impl ThemePalette {
             },
             "ayu" => Self {
                 name: static_name,
-                label: "Ayu",
+                label: "Ayu".to_string(),
                 bg: rgb(0x1F2430),
                 surface: rgb(0x242936),
                 border: rgb(0x3B4254),

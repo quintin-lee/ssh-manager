@@ -1,3 +1,4 @@
+use crate::t;
 use crate::tui::app_state::ListUiState;
 use crate::tui::render::{SIDEBAR_WIDTH_DEFAULT_PCT, SIDEBAR_WIDTH_MAX_PCT, SIDEBAR_WIDTH_MIN_PCT};
 use crate::tui::session::{SessionManager, WorkspaceFocus};
@@ -34,7 +35,7 @@ pub fn workspace_toggle_split(
 ) {
     match session_mgr.cycle_split_mode() {
         Ok(mode) => {
-            *status_message = Some(format!("视图布局: {}", mode.label()));
+            *status_message = Some(t!("tui.layout_mode", "0", mode.label()));
         }
         Err(msg) => {
             *status_message = Some(msg.to_string());

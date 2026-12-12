@@ -1,3 +1,4 @@
+use crate::t;
 use crate::ssh::sftp::TransferProgress;
 use crate::tui::input::TextInput;
 use ratatui::layout::Rect;
@@ -323,7 +324,7 @@ impl SftpModalState {
             jobs: Vec::new(),
             next_job_id: 1,
             pending_edit: None,
-            status_line: Some("正在初始化 SFTP 会话...".to_string()),
+            status_line: Some(t!("tui.sftp_init")),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cmd_tx: None,
             event_rx: None,
@@ -448,7 +449,7 @@ impl SftpModalState {
                 }
             }
             Err(err) => {
-                self.status_line = Some(format!("读取本地目录失败: {err}"));
+                self.status_line = Some(t!("tui.sftp_read_local_failed", "err", err.to_string()));
             }
         }
     }
@@ -570,7 +571,7 @@ impl SftpModalState {
                         job.status = TransferJobStatus::Running;
                         job.started_at = Some(Instant::now());
                     }
-                    self.status_line = Some("正在传输...".to_string());
+                    self.status_line = Some(t!("tui.sftp_transferring"));
                 }
                 SftpWorkerEvent::JobProgress {
                     job_id,
@@ -622,7 +623,7 @@ impl SftpModalState {
                     self.status_line = Some(if cancelled {
                         "Transfer cancelled".to_string()
                     } else {
-                        format!("传输失败: {error}")
+                        t!("tui.sftp_transfer_failed", "error", error)
                     });
                 }
                 SftpWorkerEvent::ReadyToEdit {

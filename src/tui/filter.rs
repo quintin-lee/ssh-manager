@@ -1,3 +1,4 @@
+use crate::t;
 use crate::config::model::{node_matches_filter, Node};
 use crate::probe::ProbeStatus;
 use std::cmp::Ordering;
@@ -19,11 +20,11 @@ impl SortMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Group => "分组",
-            Self::Name => "名称",
-            Self::Status => "状态",
+            Self::Group => t!("tui.filter_group_label"),
+            Self::Name => t!("tui.filter_name_label"),
+            Self::Status => t!("tui.filter_status_label"),
         }
     }
 }

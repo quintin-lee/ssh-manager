@@ -1,3 +1,4 @@
+use crate::t;
 use crate::config::model::{AuthType, Node, ProbeMode};
 use crate::error::AppError;
 
@@ -31,19 +32,19 @@ impl FormField {
         Self::Probe,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Name => "名称",
-            Self::Group => "分组",
-            Self::Host => "主机",
-            Self::Port => "端口",
-            Self::User => "User",
-            Self::AuthType => "认证",
-            Self::Pass => "密码/口令",
-            Self::Keypath => "私钥路径",
-            Self::Tags => "标签",
-            Self::Jump => "跳板机",
-            Self::Probe => "探活",
+            Self::Name => t!("tui.field_name"),
+            Self::Group => t!("tui.field_group"),
+            Self::Host => t!("tui.field_host"),
+            Self::Port => t!("tui.field_port"),
+            Self::User => "User".to_string(),
+            Self::AuthType => t!("tui.field_auth"),
+            Self::Pass => t!("tui.field_pass"),
+            Self::Keypath => t!("tui.field_keypath"),
+            Self::Tags => t!("tui.field_tags"),
+            Self::Jump => t!("tui.field_jump"),
+            Self::Probe => t!("tui.field_probe"),
         }
     }
 
@@ -216,10 +217,10 @@ impl NodeFormState {
         let name = self.get_field(FormField::Name).trim();
         let host = self.get_field(FormField::Host).trim();
         if name.is_empty() {
-            return Err(AppError::ConfigValidation("名称不能为空".to_string()));
+            return Err(AppError::ConfigValidation(t!("tui.name_empty").to_string()));
         }
         if host.is_empty() {
-            return Err(AppError::ConfigValidation("主机不能为空".to_string()));
+            return Err(AppError::ConfigValidation(t!("tui.host_empty").to_string()));
         }
 
         let port_raw = self.get_field(FormField::Port).trim();
@@ -228,11 +229,11 @@ impl NodeFormState {
         } else {
             port_raw
                 .parse::<u16>()
-                .map_err(|_| AppError::ConfigValidation(format!("无效端口号: {port_raw}")))?
+                .map_err(|_| AppError::ConfigValidation(t!("tui.invalid_port", "port_raw", port_raw)))?
         };
         if port == 0 {
             return Err(AppError::ConfigValidation(
-                "端口必须在 1-65535 之间".to_string(),
+                t!("tui.port_range").to_string(),
             ));
         }
 
@@ -249,9 +250,7 @@ impl NodeFormState {
             "" | "pass" => AuthType::Pass,
             "key" => AuthType::Key,
             other => {
-                return Err(AppError::ConfigValidation(format!(
-                    "认证类型必须为 pass 或 key，当前: {other}"
-                )))
+                return Err(AppError::ConfigValidation(t!("tui.auth_type_invalid", "other", other)))
             }
         };
 
@@ -271,9 +270,7 @@ impl NodeFormState {
             "icmp" => Some(ProbeMode::Icmp),
             "none" => Some(ProbeMode::None),
             other => {
-                return Err(AppError::ConfigValidation(format!(
-                    "探活模式必须为 tcp / icmp / none（或留空），当前: {other}"
-                )))
+                return Err(AppError::ConfigValidation(t!("tui.probe_mode_invalid", "other", other)))
             }
         };
 

@@ -1,3 +1,4 @@
+use crate::t;
 use crate::ssh::sftp::format_byte_size;
 use crate::tui::input::TextInput;
 use crate::tui::sftp::model::{
@@ -28,7 +29,7 @@ pub fn handle_sftp_key(
     {
         if state.has_active_job() {
             state.cancel_flag.store(true, Ordering::Relaxed);
-            state.status_line = Some("正在取消当前传输任务...".to_string());
+            state.status_line = Some(t!("tui.sftp_cancelling"));
         } else if ctrl {
             state.shutdown();
             *view = crate::tui::render::AppView::List;
@@ -40,7 +41,7 @@ pub fn handle_sftp_key(
         state.reload_local();
         let cwd = state.remote_cwd.clone();
         state.send_cmd(super::SftpWorkerCmd::ListRemote(cwd));
-        state.status_line = Some("正在刷新双栏目录...".to_string());
+        state.status_line = Some(t!("tui.sftp_refreshing"));
         return;
     }
 
@@ -172,7 +173,7 @@ pub fn handle_sftp_key(
                 self_reset_cursors(state);
             } else if state.has_active_job() {
                 state.cancel_flag.store(true, Ordering::Relaxed);
-                state.status_line = Some("正在取消当前传输任务...".to_string());
+                state.status_line = Some(t!("tui.sftp_cancelling"));
             } else {
                 state.shutdown();
                 *view = crate::tui::render::AppView::List;
@@ -550,9 +551,9 @@ pub fn render_sftp_modal(
 
     // Header bar.
     let status_text = if state.connecting {
-        "连接中…"
+        t!("tui.sftp_connecting")
     } else {
-        "就绪"
+        t!("tui.sftp_ready")
     };
     let reuse_tag = if state.reused_tab { "Reused session" } else { "" };
     // Path length varies greatly across platforms (macOS temp dir can reach /var/folders/...),
@@ -587,7 +588,7 @@ pub fn render_sftp_modal(
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .title("SFTP 文件管理器"),
+                .title(t!("tui.sftp_title")),
         ),
         rects.header,
     );
@@ -615,7 +616,7 @@ pub fn render_sftp_modal(
     // Bottom status.
     let status_text = state.status_line.as_deref().unwrap_or("");
     frame.render_widget(
-        Paragraph::new(status_text).block(Block::default().borders(Borders::TOP).title("状态")),
+        Paragraph::new(status_text).block(Block::default().borders(Borders::TOP).title(t!("tui.sftp_status"))),
         rects.bottom,
     );
 
@@ -640,8 +641,8 @@ fn render_sftp_pane(
     theme: &ThemePalette,
 ) {
     let title = match pane {
-        SftpPane::Local => "本地",
-        SftpPane::Remote => "远程",
+        SftpPane::Local => t!("tui.sftp_local"),
+        SftpPane::Remote => t!("tui.sftp_remote"),
     };
     let items = state.visible_entries(pane);
     let cursor = state.cursor(pane);
@@ -676,8 +677,8 @@ fn render_sftp_pane(
     frame.render_widget(list, list_rect);
 
     let status_text = match pane {
-        SftpPane::Local => format!("本地: {} 条目", items.len()),
-        SftpPane::Remote => format!("远程: {} 条目", items.len()),
+        SftpPane::Local => t!("tui.sftp_local_count", "0", items.len().to_string()),
+        SftpPane::Remote => t!("tui.sftp_remote_count", "0", items.len().to_string()),
     };
     frame.render_widget(
         Paragraph::new(status_text).block(Block::default().borders(Borders::TOP)),
@@ -698,7 +699,7 @@ fn render_transfer_overlay(
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title("传输进度")
+                .title(t!("tui.sftp_progress"))
                 .border_type(BorderType::Rounded),
         )
         .style(Style::default().fg(theme.accent))
@@ -713,7 +714,7 @@ fn render_transfer_overlay(
         let speed = job.speed_bps;
         let eta = job.eta_secs.unwrap_or(0);
         let queued = state.queued_count();
-        let info = format!("速度: {}B/s   ETA {}s   队列:{}", speed, eta, queued);
+        let info = t!("tui.sftp_speed", "0", speed.to_string(), "1", eta.to_string(), "2", queued.to_string());
         frame.render_widget(
             Paragraph::new(info),
             Rect {
@@ -737,12 +738,12 @@ fn render_sftp_prompt_overlay(
     let lines = vec![
         Line::from(Span::styled(
             match prompt.mode {
-                SftpPromptMode::Mkdir => "新建远程目录:".to_string(),
-                SftpPromptMode::Rename { ref old_name } => format!("重命名 {} 为:", old_name),
-                SftpPromptMode::Chmod { ref target } => format!("修改 {} 权限:", target),
-                SftpPromptMode::GotoPath => "跳转路径:".to_string(),
+                SftpPromptMode::Mkdir => t!("tui.sftp_mkdir"),
+                SftpPromptMode::Rename { ref old_name } => t!("tui.sftp_rename", "0", old_name.clone()),
+                SftpPromptMode::Chmod { ref target } => t!("tui.sftp_chmod", "0", target.clone()),
+                SftpPromptMode::GotoPath => t!("tui.sftp_goto"),
                 SftpPromptMode::ConfirmDelete { ref targets } => {
-                    format!("确认删除 {} 个条目 (yes/no):", targets.len())
+                    t!("tui.sftp_confirm_delete", "0", targets.len().to_string())
                 }
             },
             Style::default()
@@ -782,9 +783,9 @@ fn execute_sftp_prompt(
                         let p = state.local_dir.join(&name);
                         if std::fs::create_dir_all(&p).is_ok() {
                             state.reload_local();
-                            *status_message = Some(format!("正在创建本地目录: {name}"));
+                            *status_message = Some(t!("tui.sftp_creating_local_dir", "name", name));
                         } else {
-                            *status_message = Some(format!("创建本地目录失败: {name}"));
+                            *status_message = Some(t!("tui.sftp_create_local_dir_failed", "name", name));
                         }
                     }
                     SftpPane::Remote => {
@@ -794,7 +795,7 @@ fn execute_sftp_prompt(
                             format!("{}/{}", state.remote_cwd, name)
                         };
                         state.send_cmd(super::SftpWorkerCmd::MkdirRemote(remote_path));
-                        *status_message = Some(format!("正在创建目录: {name}"));
+                        *status_message = Some(t!("tui.sftp_creating_dir", "name", name));
                     }
                 }
             }
@@ -816,7 +817,7 @@ fn execute_sftp_prompt(
                     old: old_path,
                     new: new_path,
                 });
-                *status_message = Some(format!("正在重命名: {old_name} → {new_name}"));
+                *status_message = Some(t!("tui.sftp_renaming", "old_name", old_name, "new_name", new_name));
             }
         }
         SftpPromptMode::Chmod { target } => {
@@ -831,7 +832,7 @@ fn execute_sftp_prompt(
                     path: path.clone(),
                     mode,
                 });
-                *status_message = Some(format!("正在修改权限: {path} → {:03o}", mode));
+                *status_message = Some(t!("tui.sftp_changing_mode", "path", path, "0", format!("{:03o}", mode)));
             }
         }
         SftpPromptMode::GotoPath => {
@@ -847,7 +848,7 @@ fn execute_sftp_prompt(
                         state.navigate_remote(path.clone(), None);
                     }
                 }
-                *status_message = Some(format!("跳转到: {path}"));
+                *status_message = Some(t!("tui.sftp_goto_path", "path", path));
             }
         }
         SftpPromptMode::ConfirmDelete { targets } => {
@@ -864,7 +865,7 @@ fn execute_sftp_prompt(
                     })
                     .collect();
                 state.send_cmd(super::SftpWorkerCmd::DeleteRemote(remote_targets));
-                *status_message = Some(format!("正在删除 {} 个条目", targets.len()));
+                *status_message = Some(t!("tui.sftp_deleting", "0", targets.len().to_string()));
             }
         }
     }
@@ -988,7 +989,7 @@ fn trigger_pane_transfer(
     let selected_names: Vec<String> = {
         let selected = state.selected_mut(pane);
         if selected.is_empty() {
-            *status_message = Some("请先选中要传输的文件".to_string());
+            *status_message = Some(t!("tui.sftp_select_file"));
             return;
         }
         selected.iter().cloned().collect()
@@ -1000,7 +1001,7 @@ fn trigger_pane_transfer(
         } else {
             crate::tui::sftp::model::TransferDirection::Download
         },
-        if upload { "上传" } else { "下载" }.to_string(),
+        if upload { t!("tui.sftp_upload") } else { t!("tui.sftp_download") },
         resume,
     );
 
@@ -1022,7 +1023,7 @@ fn trigger_pane_transfer(
             items: transfer_items,
             resume,
         });
-        *status_message = Some(format!("上传 {item_count} 个文件"));
+        *status_message = Some(t!("tui.sftp_uploading_files", "item_count", item_count.to_string()));
     } else {
         let remote_items: Vec<(String, std::path::PathBuf)> = selected_names
             .iter()
@@ -1039,7 +1040,7 @@ fn trigger_pane_transfer(
             items: remote_items,
             resume,
         });
-        *status_message = Some(format!("下载 {remote_count} 个文件"));
+        *status_message = Some(t!("tui.sftp_downloading_files", "remote_count", remote_count.to_string()));
     }
 
     state.selected_mut(pane).clear();
@@ -1060,13 +1061,13 @@ fn trigger_sync_transfer(state: &mut SftpModalState, status_message: &mut Option
     let (direction, label, desc) = match pane {
         SftpPane::Local => (
             crate::tui::sftp::model::TransferDirection::SyncUp,
-            "同步上传",
-            "正在同步上传（增量）",
+            t!("tui.sftp_sync_upload"),
+            t!("tui.sftp_sync_uploading"),
         ),
         SftpPane::Remote => (
             crate::tui::sftp::model::TransferDirection::SyncDown,
-            "同步下载",
-            "正在同步下载（增量）",
+            t!("tui.sftp_sync_download"),
+            t!("tui.sftp_sync_downloading"),
         ),
     };
     let job_id = state.allocate_job(direction, label.to_string(), true);

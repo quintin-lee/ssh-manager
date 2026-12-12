@@ -1,3 +1,4 @@
+use crate::t;
 use crate::ssh::sftp::{format_byte_size, SftpClient, TransferOptions, TransferProgress};
 use crate::ssh::ConnectOptions;
 use crate::tui::session::SftpReqTx;
@@ -36,7 +37,7 @@ pub fn spawn_sftp_worker_from_tab(
                 return;
             }
             Err(_) => {
-                let _ = ev_tx.send(SftpWorkerEvent::Error("SFTP 通道请求被中断".to_string()));
+                let _ = ev_tx.send(SftpWorkerEvent::Error(t!("tui.sftp_channel_interrupted")));
                 return;
             }
         };
@@ -128,9 +129,7 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::ListRemote(path) => {
                 let resolved = client.canonicalize(&path).await.unwrap_or(path);
                 if !client.is_dir(&resolved).await {
-                    let _ = ev_tx.send(SftpWorkerEvent::Error(format!(
-                        "远程目录不存在或不是目录: {resolved}"
-                    )));
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(t!("tui.sftp_remote_not_dir", "resolved", resolved)));
                     continue;
                 }
                 match client.list_dir(&resolved).await {
@@ -210,11 +209,7 @@ pub(crate) async fn run_sftp_worker_loop(
                 } else {
                     let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                         job_id,
-                        summary: format!(
-                            "{}完成: {total_items} 项 ({total_files} 文件, {})",
-                            if resume { "断点续传" } else { "上传" },
-                            format_byte_size(total_bytes)
-                        ),
+                        summary: t!("tui.sftp_upload_done", "verb", if resume { t!("tui.sftp_resume") } else { t!("tui.sftp_upload") }, "total_items", total_items.to_string(), "total_files", total_files.to_string(), "size", format_byte_size(total_bytes)),
                     });
                 }
             }
@@ -283,15 +278,7 @@ pub(crate) async fn run_sftp_worker_loop(
                 } else {
                     let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                         job_id,
-                        summary: format!(
-                            "{}完成: {total_items} 项 ({total_files} 文件, {})",
-                            if resume {
-                                "断点续传下载"
-                            } else {
-                                "下载"
-                            },
-                            format_byte_size(total_bytes)
-                        ),
+                        summary: t!("tui.sftp_upload_done", "verb", if resume { t!("tui.sftp_download_resume") } else { t!("tui.sftp_download") }, "total_items", total_items.to_string(), "total_files", total_files.to_string(), "size", format_byte_size(total_bytes)),
                     });
                 }
             }
@@ -336,12 +323,7 @@ pub(crate) async fn run_sftp_worker_loop(
                     Ok(sync) => {
                         let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                             job_id,
-                            summary: format!(
-                                "增量同步上传完成: 传输 {}, 跳过 {}, {}",
-                                sync.transferred_files,
-                                sync.skipped_files,
-                                format_byte_size(sync.bytes)
-                            ),
+                            summary: t!("tui.sftp_sync_upload_done", "transferred", sync.transferred_files.to_string(), "skipped", sync.skipped_files.to_string(), "size", format_byte_size(sync.bytes)),
                         });
                     }
                     Err(err) => {
@@ -394,12 +376,7 @@ pub(crate) async fn run_sftp_worker_loop(
                     Ok(sync) => {
                         let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                             job_id,
-                            summary: format!(
-                                "增量同步下载完成: 传输 {}, 跳过 {}, {}",
-                                sync.transferred_files,
-                                sync.skipped_files,
-                                format_byte_size(sync.bytes)
-                            ),
+                            summary: t!("tui.sftp_sync_download_done", "transferred", sync.transferred_files.to_string(), "skipped", sync.skipped_files.to_string(), "size", format_byte_size(sync.bytes)),
                         });
                     }
                     Err(err) => {
@@ -413,13 +390,10 @@ pub(crate) async fn run_sftp_worker_loop(
             }
             SftpWorkerCmd::PrepareEdit { remote_path } => match client.stat(&remote_path).await {
                 Ok(meta) if meta.is_dir() => {
-                    let _ = ev_tx.send(SftpWorkerEvent::Error("不能编辑目录".to_string()));
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(t!("tui.sftp_cannot_edit_dir")));
                 }
                 Ok(meta) if meta.len() > MAX_EDIT_FILE_BYTES => {
-                    let _ = ev_tx.send(SftpWorkerEvent::Error(format!(
-                        "文件过大 ({} > 5MiB)，不支持内置快速编辑",
-                        format_byte_size(meta.len())
-                    )));
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(t!("tui.sftp_file_too_large", "size", format_byte_size(meta.len()))));
                 }
                 Ok(_) => {
                     let tmp = crate::tui::sftp::model::remote_edit_temp_path(&remote_path);

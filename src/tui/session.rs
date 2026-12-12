@@ -1,3 +1,4 @@
+use crate::t;
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
 use crate::ssh::jump::{connect_session_chain, ConnectedChain};
@@ -67,11 +68,11 @@ impl SplitMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Single => "单窗",
-            Self::Horizontal => "Horizontal split",
-            Self::Vertical => "上下分屏",
+            Self::Single => t!("tui.layout_single"),
+            Self::Horizontal => "Horizontal split".to_string(),
+            Self::Vertical => t!("tui.layout_vertical"),
         }
     }
 }
@@ -328,7 +329,7 @@ impl SessionManager {
         tab.next_reconnect_at = None;
         tab.cancel_handle = Some(cancel_handle);
         tab.screen
-            .feed_bytes("\r\n\x1b[90m--- 正在重连... ---\x1b[0m\r\n".as_bytes());
+            .feed_bytes(t!("tui.reconnecting_status").as_bytes());
         true
     }
 
@@ -490,7 +491,7 @@ impl SessionManager {
                         tab.tunnel_req_tx = None;
                         tab.connecting_since = None;
                         tab.cancel_handle = None;
-                        tab.last_exit_reason = Some(format!("退出码 {code}"));
+                        tab.last_exit_reason = Some(t!("tui.exit_code", "code", code.to_string()));
                         tab.status = TabStatus::Exited(code);
                         if tab.auto_reconnect && code != 0 && tab.reconnect_attempts < 5 {
                             let secs = 2u64.pow(tab.reconnect_attempts.min(4));
@@ -569,11 +570,11 @@ impl SessionManager {
         self.select_tab(next);
     }
 
-    pub fn cycle_split_mode(&mut self) -> Result<SplitMode, &'static str> {
+    pub fn cycle_split_mode(&mut self) -> Result<SplitMode, String> {
         if self.tabs.len() < 2 {
             self.split_mode = SplitMode::Single;
             self.active_pane = SplitPane::Primary;
-            return Err("至少打开 2 个会话标签页后才可分屏");
+            return Err(t!("tui.need_two_tabs"));
         }
         self.split_mode = self.split_mode.next();
         self.show_inspector = false;
@@ -835,9 +836,7 @@ pub fn spawn_tab_channel_task(
                                 }
                                 let _ = reply.send(Ok(()));
                             } else {
-                                let _ = reply.send(Err(AppError::Message(format!(
-                                    "未找到隧道 #{id}"
-                                ))));
+                                let _ = reply.send(Err(AppError::Message(t!("tui.tunnel_not_found", "id", id.to_string()))));
                             }
                         }
                         TunnelReq::List { reply } => {

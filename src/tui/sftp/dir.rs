@@ -1,3 +1,4 @@
+use crate::t;
 use crate::error::AppError;
 use crate::tui::sftp::model::FileItem;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ pub fn resolve_local_goto_path(
 ) -> Result<PathBuf, AppError> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err(AppError::Message("路径不能为空".into()));
+        return Err(AppError::Message(t!("tui.sftp_path_empty").into()));
     }
 
     let result: PathBuf = if trimmed == "~" {
@@ -70,7 +71,7 @@ pub fn resolve_remote_goto_path(
 ) -> Result<String, AppError> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err(AppError::Message("路径不能为空".into()));
+        return Err(AppError::Message(t!("tui.sftp_path_empty").into()));
     }
 
     let result: String = if trimmed == "~" {

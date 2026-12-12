@@ -1,3 +1,4 @@
+use crate::t;
 use crate::config::model::{AuthType, ConfigFile, Node};
 use crate::config::secret::is_secret_reference;
 use crate::config::writer::append_node_preserving_comments;
@@ -423,7 +424,7 @@ pub fn encode_config_base64(raw: &str) -> String {
 pub fn decode_config_base64(input: &str) -> Result<String, AppError> {
     let cleaned: String = input.chars().filter(|c| !c.is_whitespace()).collect();
     if cleaned.is_empty() {
-        return Err(AppError::Message("输入为空，导入失败".to_string()));
+        return Err(AppError::Message(t!("import.empty_input")));
     }
     let bytes = STANDARD
         .decode(cleaned.as_bytes())

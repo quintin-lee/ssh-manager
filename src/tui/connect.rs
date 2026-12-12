@@ -2,6 +2,7 @@ use crate::config::model::{parse_config_str, ConfigFile, Node};
 use crate::config::writer::replace_node_preserving_comments;
 use crate::config::{backup_config, enforce_permissions_600, ResolvedConfig};
 use crate::error::AppError;
+use crate::t;
 use crate::history::{load_recent_connections, record_connection};
 use crate::probe::ProbeManager;
 use crate::ssh::jump::ConnectedChain;
@@ -55,9 +56,11 @@ pub(crate) fn reconnect_tab_by_id(
     });
     let abort_handle = join.abort_handle();
     if session_mgr.begin_reconnect_tab(tab_id, abort_handle) {
-        *status_message = Some(format!(
-            "正在重连 {} ({}:{})… (保留历史输出，按 ESC 取消)",
-            node.name, node.host, node.port
+        *status_message = Some(t!(
+            "tui.reconnecting",
+            "0", node.name,
+            "1", node.host,
+            "2", node.port.to_string()
         ));
     }
 }
@@ -156,7 +159,7 @@ pub(crate) fn attach_tab_from_established(
         }
         Err(err) => {
             session_mgr.mark_tab_error(tab_id, err.to_string());
-            *status_message = Some(format!("打开会话通道失败: {err}"));
+            *status_message = Some(t!("tui.open_channel_failed", "err", err));
         }
     }
 }
@@ -186,7 +189,7 @@ pub(crate) fn launch_ssh_from_established(
             *status_message = Some(format!("Session ended: {} ({})", node.name, node.host));
         }
         Ok(c) => {
-            *status_message = Some(format!("会话退出码: {c}"));
+            *status_message = Some(t!("tui.session_exit_code", "c", c));
         }
         Err(err) => {
             *status_message = Some(format!("Session error (exit code {}): {err}", err.exit_code()));
@@ -238,7 +241,7 @@ pub(crate) fn open_sftp_workspace(
         ));
         *view = AppView::Sftp;
     } else {
-        *status_message = Some("请先打开会话标签页或选中具体节点".to_string());
+        *status_message = Some(t!("tui.select_session_or_node"));
     }
 }
 
@@ -279,7 +282,7 @@ pub(crate) fn run_remote_editor_for_sftp(
                     local_temp_path: pending.local_temp_path,
                     remote_path: remote_path.clone(),
                 });
-                let msg = format!("检测到修改，正在回传: {remote_path}");
+                let msg = t!("tui.syncing_remote", "remote_path", remote_path);
                 sftp.status_line = Some(msg.clone());
                 *status_message = Some(msg);
             }
@@ -291,7 +294,7 @@ pub(crate) fn run_remote_editor_for_sftp(
             }
             Err(e) => {
                 let _ = fs::remove_file(&pending.local_temp_path);
-                let msg = format!("读取编辑后文件失败: {e}");
+                let msg = t!("tui.read_edited_file_failed", "e", e.to_string());
                 sftp.status_line = Some(msg.clone());
                 *status_message = Some(msg);
             }
@@ -304,7 +307,7 @@ pub(crate) fn run_remote_editor_for_sftp(
         }
         Err(e) => {
             let _ = fs::remove_file(&pending.local_temp_path);
-            let msg = format!("无法启动编辑器 '{bin}': {e}");
+            let msg = t!("tui.editor_start_failed", "bin", bin, "e", e.to_string());
             sftp.status_line = Some(msg.clone());
             *status_message = Some(msg);
         }
@@ -344,7 +347,7 @@ pub fn open_tunnels_modal(
         return;
     }
     let Some(tx) = tab.tunnel_req_tx.as_ref() else {
-        *status_message = Some("当前标签页不支持隧道管理".to_string());
+        *status_message = Some(t!("tui.tunnel_unsupported_tab"));
         return;
     };
     let active = query_tab_tunnels(rt, tx);
@@ -546,11 +549,11 @@ pub fn handle_tunnels_key(
         KeyCode::Char('s' | 'S') => {
             state.error = None;
             if resolved.read_only {
-                state.error = Some("只读配置无法持久化隧道".to_string());
+                state.error = Some(t!("tui.readonly_no_tunnel"));
                 return;
             }
             let Some(node_id) = state.original_node_id else {
-                state.error = Some("当前节点未绑定到可写配置".to_string());
+                state.error = Some(t!("tui.no_writable_config"));
                 return;
             };
             let Some(row) = state.rows.get_mut(state.cursor) else {
@@ -571,7 +574,7 @@ pub fn handle_tunnels_key(
                     if let Err(e) = backup_config(&resolved.path)
                         .and_then(|_| fs::write(&resolved.path, &next_yaml).map_err(Into::into))
                     {
-                        state.error = Some(format!("写入配置失败: {e}"));
+                        state.error = Some(t!("tui.write_config_failed", "e", e.to_string()));
                         return;
                     }
                     let _ = enforce_permissions_600(&resolved.path);
@@ -590,7 +593,7 @@ pub fn handle_tunnels_key(
                     });
                 }
                 Err(e) => {
-                    state.error = Some(format!("更新配置失败: {e}"));
+                    state.error = Some(t!("tui.update_config_failed", "e", e.to_string()));
                 }
             }
         }

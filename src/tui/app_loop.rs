@@ -2,6 +2,7 @@ use crate::config::model::{parse_config_str, ConfigFile};
 use crate::config::writer::delete_node_preserving_comments;
 use crate::config::{backup_config, enforce_permissions_600, ResolvedConfig};
 use crate::error::AppError;
+use crate::t;
 use crate::history::{default_history_path, load_recent_connections, record_connection};
 use crate::probe::{resolve_probe_target, ProbeManager};
 use crate::ssh::default_known_hosts_path;
@@ -366,7 +367,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     Err(err) => {
                         if session_mgr.mark_tab_error(tab_id, err.to_string()) {
-                            status_message = Some(format!("连接失败 ({}): {err}", msg.node.name));
+                            status_message = Some(t!("tui.connect_failed_node", "name", msg.node.name, "err", err));
                         }
                     }
                 }
@@ -421,7 +422,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                     Err(err) => {
-                        status_message = Some(format!("连接失败: {err}"));
+                        status_message = Some(t!("tui.connect_failed", "err", err));
                     }
                 }
             }
@@ -674,7 +675,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 }
                 KeyCode::Char('e' | 'E') => {
                     if resolved.read_only {
-                        status_message = Some("只读配置无法编辑".to_string());
+                        status_message = Some(t!("tui.readonly_no_edit"));
                         view = AppView::List;
                     } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
                     {
@@ -684,7 +685,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 }
                 KeyCode::Char('c' | 'C') => {
                     if resolved.read_only {
-                        status_message = Some("只读配置无法添加".to_string());
+                        status_message = Some(t!("tui.readonly_no_add"));
                         view = AppView::List;
                     } else if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx)
                     {
@@ -981,7 +982,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                         Some(format!("Terminal log saved: {}", path.display()));
                                 }
                                 Err(e) => {
-                                    status_message = Some(format!("保存日志失败: {e}"));
+                                    status_message = Some(t!("tui.save_log_failed", "e", e.to_string()));
                                 }
                             }
                         } else {
@@ -997,7 +998,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             let is_active = matches!(tab.status, TabStatus::Active);
                             if is_connecting {
                                 status_message =
-                                    Some(format!("{} 正在连接中 (按 ESC 取消)", node.name));
+                                    Some(t!("tui.connecting_cancel", "0", node.name));
                             } else {
                                 if is_active {
                                     let _ = tab.cmd_tx.send(SessionCmd::Close);
@@ -1027,7 +1028,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         if let Some((name, enabled)) = session_mgr.toggle_focused_auto_reconnect() {
                             status_message = Some(format!(
                                 "Auto-reconnect on disconnection {} {}",
-                                if enabled { "开启" } else { "关闭" },
+                                if enabled { t!("tui.enabled") } else { t!("tui.disabled") },
                                 name
                             ));
                         } else {
@@ -1159,7 +1160,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                                 Some(format!("Terminal log saved: {}", path.display()));
                                         }
                                         Err(e) => {
-                                            status_message = Some(format!("保存日志失败: {e}"));
+                                            status_message = Some(t!("tui.save_log_failed", "e", e.to_string()));
                                         }
                                     }
                                 }
@@ -1181,7 +1182,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             match tab.status {
                                 TabStatus::Connecting => {
                                     status_message =
-                                        Some(format!("{} 正在连接中 (按 ESC 取消)", node.name));
+                                        Some(t!("tui.connecting_cancel", "0", node.name));
                                 }
                                 TabStatus::Active => {
                                     let _ = tab.cmd_tx.send(SessionCmd::Close);
@@ -1308,8 +1309,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     list_state.selected_idx = 0;
                     list_state.scroll_offset = 0;
                     status_message = Some(match list_state.group_filter.as_deref() {
-                        Some(g) => format!("筛选分组: {g}"),
-                        None => "显示全部分组".to_string(),
+                        Some(g) => t!("tui.filter_group", "g", g),
+                        None => t!("tui.show_all_groups"),
                     });
                 }
                 ListCommand::ConnectSelected
@@ -1483,7 +1484,7 @@ fn dispatch_mutation_cmd(
                             .selected_idx
                             .min(cfg.nodes.len().saturating_sub(1));
                     } else {
-                        *status_message = Some("删除写入失败".to_string());
+                        *status_message = Some(t!("tui.delete_write_failed"));
                     }
                 }
             }
@@ -1528,7 +1529,7 @@ fn dispatch_modal_cmd(
     match cmd {
         ListCommand::OpenAdd => {
             if resolved.read_only {
-                *status_message = Some("只读配置无法添加".to_string());
+                *status_message = Some(t!("tui.readonly_no_add"));
             } else {
                 *form = Some(NodeFormState::new_add());
                 *view = AppView::Form;
@@ -1536,7 +1537,7 @@ fn dispatch_modal_cmd(
         }
         ListCommand::OpenEdit => {
             if resolved.read_only {
-                *status_message = Some("只读配置无法编辑".to_string());
+                *status_message = Some(t!("tui.readonly_no_edit"));
             } else if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
                 *form = Some(NodeFormState::from_node(v.original_id, &v.node));
                 *view = AppView::Form;
@@ -1544,7 +1545,7 @@ fn dispatch_modal_cmd(
         }
         ListCommand::OpenClone => {
             if resolved.read_only {
-                *status_message = Some("只读配置无法添加".to_string());
+                *status_message = Some(t!("tui.readonly_no_add"));
             } else if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
                 *form = Some(NodeFormState::new_clone(&v.node));
                 *view = AppView::Form;

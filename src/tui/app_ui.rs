@@ -1,3 +1,4 @@
+use crate::t;
 use crate::config::model::{parse_config_str, ConfigFile};
 use crate::config::secret::expand_tilde;
 use crate::config::writer::append_node_preserving_comments;
@@ -216,7 +217,7 @@ pub fn handle_form_key(
                 match form.to_node() {
                     Ok(node) => {
                         if resolved.read_only {
-                            *status_message = Some("只读配置无法保存".to_string());
+                            *status_message = Some(t!("tui.readonly_save"));
                         } else {
                             // 保存或新建节点到配置
                             let new_yaml = if let Some(id) = form.edit_id {
@@ -247,7 +248,7 @@ pub fn handle_form_key(
                                 *view = AppView::List;
                                 *status_message = Some("Node saved".to_string());
                             } else {
-                                *status_message = Some("保存写入失败".to_string());
+                                *status_message = Some(t!("tui.save_write_failed"));
                             }
                         }
                     }
@@ -268,9 +269,8 @@ pub fn handle_form_key(
 /// Build the initial export menu modal state.
 pub fn open_export_prompt() -> IoPromptState {
     IoPromptState {
-        title: "导出配置".to_string(),
-        prompt: "导出配置:\n  1) Base64 完整（含明文凭据）\n  2) Base64 脱敏（掩码明文密码）\n  3) 保存 YAML 文件\n  4) 导出 SSH Config 文件"
-            .to_string(),
+        title: t!("tui.export_title"),
+        prompt: t!("tui.export_prompt"),
         input: String::new(),
         input_cursor: 0,
         output_preview: None,
@@ -303,7 +303,7 @@ pub fn handle_export_io_key(
         IoInputMode::ChooseExport => match key.code {
             KeyCode::Char('1') => {
                 io_state.mode = IoInputMode::ShowBase64;
-                io_state.prompt = "Base64 导出内容（包含明文凭据，请妥善保管）:".to_string();
+                io_state.prompt = t!("tui.export_base64_prompt");
                 io_state.output_preview = Some(encode_config_base64(raw_yaml));
             }
             KeyCode::Char('2') => {
@@ -315,13 +315,13 @@ pub fn handle_export_io_key(
             KeyCode::Char('3') => {
                 io_state.mode = IoInputMode::ExportFilePath;
                 io_state.prompt =
-                    "请输入 YAML 导出路径 (留空默认 ./ssh-manager-config.yaml):".to_string();
+                    t!("tui.export_yaml_prompt");
                 io_state.input.clear();
                 io_state.input_cursor = 0;
             }
             KeyCode::Char('4') => {
                 io_state.mode = IoInputMode::ExportSshConfigPath;
-                io_state.prompt = "请输入 SSH Config 导出路径 (留空默认 ./ssh_config):".to_string();
+                io_state.prompt = t!("tui.export_ssh_config_prompt");
                 io_state.input.clear();
                 io_state.input_cursor = 0;
             }
@@ -360,7 +360,7 @@ pub fn handle_export_io_key(
                         *status_message = Some(format!("Exported to: {}", target_path.display()));
                     }
                     Err(e) => {
-                        *status_message = Some(format!("导出失败: {e}"));
+                        *status_message = Some(t!("tui.export_failed", "e", e.to_string()));
                     }
                 }
                 *io_opt = None;
@@ -377,9 +377,8 @@ pub fn handle_export_io_key(
 /// Build the initial import menu modal state.
 pub fn open_import_prompt() -> IoPromptState {
     IoPromptState {
-        title: "导入配置".to_string(),
-        prompt: "导入配置:\n  1) Base64 字符串（覆盖当前配置）\n  2) YAML 配置文件（覆盖当前配置）\n  3) OpenSSH Config 追加导入（默认 ~/.ssh/config）"
-            .to_string(),
+        title: t!("tui.import_title"),
+        prompt: t!("tui.import_prompt"),
         input: String::new(),
         input_cursor: 0,
         output_preview: None,
@@ -406,7 +405,7 @@ fn persist_imported_yaml(
             true
         }
         Err(e) => {
-            *status_message = Some(format!("导入写入失败: {e}"));
+            *status_message = Some(t!("tui.import_write_failed", "e", e.to_string()));
             false
         }
     }
@@ -421,17 +420,14 @@ pub fn apply_ssh_config_import_from_path(
     cfg: &mut ConfigFile,
 ) -> Result<(String, bool), AppError> {
     if !src.is_file() {
-        return Err(AppError::Message(format!(
-            "未找到 SSH 配置文件: {}",
-            src.display()
-        )));
+        return Err(AppError::Message(t!("tui.ssh_config_not_found", "path", src.display().to_string())));
     }
     let (imported, skipped) = import_ssh_config_from_path(src, cfg, home)?;
     if imported.is_empty() {
         let msg = if skipped > 0 {
             format!("All {skipped} hosts already exist, no duplicates imported")
         } else {
-            format!("未在 {} 中找到可导入的主机条目", src.display())
+            t!("tui.no_importable_hosts", "0", src.display().to_string())
         };
         return Ok((msg, false));
     }
@@ -448,16 +444,12 @@ pub fn apply_ssh_config_import_from_path(
     *cfg = new_cfg;
 
     let skipped_note = if skipped > 0 {
-        format!("（跳过 {skipped} 个重复项）")
+        t!("tui.skipped_duplicates", "skipped", skipped.to_string())
     } else {
         String::new()
     };
     Ok((
-        format!(
-            "从 {} 导入 {} 个主机{skipped_note}",
-            src.display(),
-            imported.len()
-        ),
+        t!("tui.imported_hosts", "src", src.display().to_string(), "count", imported.len().to_string(), "skipped_note", skipped_note),
         true,
     ))
 }
@@ -484,20 +476,20 @@ pub fn handle_import_io_key(
         IoInputMode::ChooseImport => match key.code {
             KeyCode::Char('1') => {
                 io_state.mode = IoInputMode::ImportBase64;
-                io_state.prompt = "粘贴 Base64 字符串（将覆盖当前配置）:".to_string();
+                io_state.prompt = t!("tui.import_base64_prompt");
                 io_state.input.clear();
                 io_state.input_cursor = 0;
             }
             KeyCode::Char('2') => {
                 io_state.mode = IoInputMode::ImportFilePath;
-                io_state.prompt = "请输入待导入 YAML 文件路径（将覆盖当前配置）:".to_string();
+                io_state.prompt = t!("tui.import_yaml_prompt");
                 io_state.input.clear();
                 io_state.input_cursor = 0;
             }
             KeyCode::Char('3') => {
                 io_state.mode = IoInputMode::ImportSshConfigPath;
                 io_state.prompt =
-                    "请输入 OpenSSH Config 路径 (留空默认 ~/.ssh/config，将追加导入):".to_string();
+                    t!("tui.import_ssh_config_prompt");
                 io_state.input.clear();
                 io_state.input_cursor = 0;
             }
@@ -523,12 +515,12 @@ pub fn handle_import_io_key(
                             config_path,
                             raw_yaml,
                             cfg,
-                            "Base64 配置导入成功".to_string(),
+                            t!("tui.import_base64_success"),
                             status_message,
                         );
                     }
                     Err(e) => {
-                        *status_message = Some(format!("导入失败: {e}"));
+                        *status_message = Some(t!("tui.import_failed", "e", e.to_string()));
                     }
                 }
                 *io_opt = None;
@@ -557,12 +549,12 @@ pub fn handle_import_io_key(
                             config_path,
                             raw_yaml,
                             cfg,
-                            format!("配置导入成功: {}", src.display()),
+                            t!("tui.import_success", "0", src.display().to_string()),
                             status_message,
                         );
                     }
                     Err(e) => {
-                        *status_message = Some(format!("导入失败: {e}"));
+                        *status_message = Some(t!("tui.import_failed", "e", e.to_string()));
                     }
                 }
                 *io_opt = None;
@@ -589,7 +581,7 @@ pub fn handle_import_io_key(
                         *status_message = Some(msg);
                     }
                     Err(e) => {
-                        *status_message = Some(format!("导入失败: {e}"));
+                        *status_message = Some(t!("tui.import_failed", "e", e.to_string()));
                     }
                 }
                 *io_opt = None;
@@ -704,14 +696,14 @@ pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState 
     }
 
     let defaults = [
-        ("System load & memory", "uptime && free -h"),
-        ("磁盘空间统计", "df -hT"),
-        ("监听端口排查", "ss -tulpn"),
-        ("近期系统日志", "journalctl -n 50 --no-pager"),
-        ("Failed service check", "systemctl --failed"),
+        ("System load & memory".to_string(), "uptime && free -h".to_string()),
+        (t!("tui.snippet_disk_usage"), "df -hT".to_string()),
+        (t!("tui.snippet_listen_ports"), "ss -tulpn".to_string()),
+        (t!("tui.snippet_recent_logs"), "journalctl -n 50 --no-pager".to_string()),
+        ("Failed service check".to_string(), "systemctl --failed".to_string()),
         (
-            "运行中容器",
-            "docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"",
+            t!("tui.snippet_running_containers"),
+            "docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"".to_string(),
         ),
     ];
     for (title, command) in defaults {
@@ -761,7 +753,7 @@ pub fn handle_snippets_key(
                     let title = draft.title.as_str().trim().to_string();
                     let command = draft.command.as_str().trim().to_string();
                     if title.is_empty() || command.is_empty() {
-                        *status_message = Some("片段名称和命令不能为空".to_string());
+                        *status_message = Some(t!("tui.snippet_name_cmd_empty"));
                     } else {
                         state.items.insert(
                             0,
@@ -780,7 +772,7 @@ pub fn handle_snippets_key(
                                 *status_message = Some(format!("Saved custom snippet: {title}"));
                             }
                             Err(e) => {
-                                *status_message = Some(format!("保存片段失败: {e}"));
+                                *status_message = Some(t!("tui.save_snippet_failed", "e", e.to_string()));
                             }
                         }
                     }
@@ -866,7 +858,7 @@ pub fn handle_snippets_key(
             if let Some(idx) = real_idx {
                 if let Some(snip) = state.items.get(idx) {
                     if snip.builtin {
-                        *status_message = Some("内置默认片段不可删除".to_string());
+                        *status_message = Some(t!("tui.builtin_snippet_no_delete"));
                     } else {
                         let removed = state.items.remove(idx);
                         let new_len = state.filtered_indices().len();
@@ -880,7 +872,7 @@ pub fn handle_snippets_key(
                                 *status_message = Some(format!("Deleted snippet: {}", removed.title));
                             }
                             Err(e) => {
-                                *status_message = Some(format!("删除同步失败: {e}"));
+                                *status_message = Some(t!("tui.delete_sync_failed", "e", e.to_string()));
                             }
                         }
                     }

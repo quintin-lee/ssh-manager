@@ -534,7 +534,7 @@ fn render_command_palette_modal(
                 let row_bg = if is_sel { theme.sel_bg } else { theme.surface };
                 let marker = if is_sel { "▎ " } else { "  " };
                 let label_padded =
-                    pad_to_display_width(&truncate_display_width(item.label, label_w), label_w);
+                    pad_to_display_width(&truncate_display_width(&item.label, label_w), label_w);
                 let spans = vec![
                     Span::styled(
                         marker,
@@ -2709,7 +2709,7 @@ fn render_theme_modal(
                 name_style,
             ),
             Span::styled(
-                format!("{} ", pad_to_display_width(palette.label, 11)),
+                format!("{} ", pad_to_display_width(&palette.label, 11)),
                 Style::default().fg(theme.muted).bg(row_bg),
             ),
             Span::styled("██", Style::default().fg(palette.red).bg(row_bg)),
@@ -2806,7 +2806,7 @@ fn render_form_modal(
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{}: ", pad_to_display_width(field.label(), 9)),
+                format!("{}: ", pad_to_display_width(&field.label(), 9)),
                 label_style,
             ),
         ];
