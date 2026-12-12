@@ -1921,33 +1921,29 @@ fn render_inspector(
             } else {
                 format!("{status_dot} {status_text}")
             };
+            let auth_str = match n.auth_type {
+                crate::config::model::AuthType::Key => t!("ui.auth_key"),
+                crate::config::model::AuthType::Pass => t!("ui.auth_pass"),
+            };
 
             let mut lines = vec![
                 kv_line(
-                    "节点",
+                    t!("ui.node"),
                     &format!("{}  (#{})", n.name, v.original_id),
                     theme.bold,
                     theme,
                 ),
-                kv_line("分组", &n.group, group_badge_color(&n.group, theme), theme),
+                kv_line(t!("ui.group"), &n.group, group_badge_color(&n.group, theme), theme),
                 kv_line(
-                    "连接地址",
+                    t!("ui.address"),
                     &format!("{}@{}:{}", n.user, n.host, n.port),
                     theme.green,
                     theme,
                 ),
-                kv_line("探活状态", &probe_desc, status_color, theme),
+                kv_line(t!("ui.status_label"), &probe_desc, status_color, theme),
+                kv_line(t!("ui.auth_type"), &auth_str, theme.magenta, theme),
                 kv_line(
-                    "认证方式",
-                    match n.auth_type {
-                        crate::config::model::AuthType::Key => "SSH 私钥 (key)",
-                        crate::config::model::AuthType::Pass => "密码 / 交互 (pass)",
-                    },
-                    theme.magenta,
-                    theme,
-                ),
-                kv_line(
-                    "私钥路径",
+                    t!("ui.keypath"),
                     if n.keypath.is_empty() {
                         "-"
                     } else {
@@ -1957,7 +1953,7 @@ fn render_inspector(
                     theme,
                 ),
                 kv_line(
-                    "标签",
+                    t!("ui.tags"),
                     if n.tags.is_empty() { "-" } else { &n.tags },
                     theme.cyan,
                     theme,
