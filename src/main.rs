@@ -199,10 +199,7 @@ fn handle_import_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
         PathBuf::from(raw)
     };
     if !ssh_path.is_file() {
-        return Err(AppError::Message(format!(
-            "SSH config not found: {}",
-            ssh_path.display()
-        )));
+        return Err(AppError::Message(t!("cli.ssh_config_not_found", "path", ssh_path.display().to_string())));
     }
 
     let resolved = init_config(
@@ -244,7 +241,7 @@ fn handle_import_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
             )
         );
     } else if skipped > 0 {
-        println!("All {skipped} hosts already exist, no duplicates imported");
+        println!("{}", t!("cli.all_exist", "skipped", skipped.to_string()));
     } else {
         println!("{}", t!("cli.no_importable"));
     }
@@ -443,9 +440,7 @@ fn handle_get_matched(
 ) -> Result<i32, AppError> {
     let count = matches.len();
     if count != 1 {
-        return Err(AppError::Message(format!(
-            "--get download requires unique matching node (currently {count} matches), please use a more precise keyword"
-        )));
+        return Err(AppError::Message(t!("cli.get_needs_unique", "count", count.to_string())));
     }
     let (_idx, node) = matches[0];
     let get_args = args.get.as_ref().unwrap();
@@ -490,9 +485,7 @@ fn handle_sftp_matched(
 ) -> Result<i32, AppError> {
     let count = matches.len();
     if count != 1 {
-        return Err(AppError::Message(format!(
-            "--sftp interactive mode requires unique matching node (currently {count} matches), please use a more precise keyword"
-        )));
+        return Err(AppError::Message(t!("cli.sftp_needs_unique", "count", count.to_string())));
     }
     let (_idx, node) = matches[0];
     let known_hosts = default_known_hosts_path(home);

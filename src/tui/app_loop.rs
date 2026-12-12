@@ -474,7 +474,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     MouseAction::Copied(text) => {
                         copy_to_clipboard(&text);
                         status_message =
-                            Some(format!("Copied {} characters to clipboard", text.chars().count()));
+                            Some(t!("tui.copied_chars", "count", text.chars().count().to_string()));
                     }
                     MouseAction::ConnectSelected => {
                         if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
@@ -731,10 +731,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 &mut status_message,
                             );
                         } else {
-                            status_message = Some(format!(
-                                "History node '{}' ({}) no longer in current config",
-                                entry.name, entry.host
-                            ));
+                            status_message = Some(t!("tui.history_node_gone", "name", entry.name, "host", entry.host));
                             view = AppView::List;
                         }
                     } else {
@@ -940,9 +937,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     PaletteAction::ResetSidebarWidth => {
                         list_state.sidebar_width_pct = SIDEBAR_WIDTH_DEFAULT_PCT;
-                        status_message = Some(format!(
-                            "Reset left session tree width: {SIDEBAR_WIDTH_DEFAULT_PCT}%"
-                        ));
+                        status_message = Some(t!("tui.sidebar_reset", "pct", SIDEBAR_WIDTH_DEFAULT_PCT.to_string()));
                         None
                     }
                     PaletteAction::ToggleComposeBar => {
@@ -1026,11 +1021,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     PaletteAction::ToggleAutoReconnect => {
                         if let Some((name, enabled)) = session_mgr.toggle_focused_auto_reconnect() {
-                            status_message = Some(format!(
-                                "Auto-reconnect on disconnection {} {}",
-                                if enabled { t!("tui.enabled") } else { t!("tui.disabled") },
-                                name
-                            ));
+                            status_message = Some(t!("tui.auto_reconnect_toggle", "state", if enabled { t!("tui.enabled") } else { t!("tui.disabled") }, "name", name));
                         } else {
                             status_message = Some(t!("tui.need_session_tab"));
                         }
@@ -1141,10 +1132,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             match action {
                                 TerminalCopyAction::Copied(text) => {
                                     copy_to_clipboard(&text);
-                                    status_message = Some(format!(
-                                        "Copied {} characters to clipboard",
-                                        text.chars().count()
-                                    ));
+                                    status_message = Some(t!("tui.copied_chars", "count", text.chars().count().to_string()));
                                 }
                                 TerminalCopyAction::SaveLog => {
                                     let log_dir = home.join(".cache").join("ssh-manager");

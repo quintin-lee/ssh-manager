@@ -8,6 +8,14 @@ use ssh_manager::ssh::{
     parse_dynamic_forward, parse_local_forward, parse_remote_forward, parse_tunnel_rule, TunnelRule,
 };
 
+fn init_i18n() {
+    use std::sync::Once;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = ssh_manager::i18n::I18n::init("en-US");
+    });
+}
+
 fn mk_node(name: &str, host: &str, jump: Option<&str>) -> Node {
     Node {
         name: name.to_string(),
@@ -28,6 +36,7 @@ fn mk_node(name: &str, host: &str, jump: Option<&str>) -> Node {
 
 #[test]
 fn test_jump_spec_bare_string_is_strictly_node_ref() {
+    init_i18n();
     assert_eq!(
         parse_jump_list("bastion").unwrap(),
         vec![JumpSpec::NodeRef("bastion".to_string())]
@@ -46,6 +55,7 @@ fn test_jump_spec_bare_string_is_strictly_node_ref() {
 
 #[test]
 fn test_jump_spec_inline_formats_including_ipv4_and_ipv6() {
+    init_i18n();
     assert_eq!(
         parse_jump_list("ops@10.0.1.1:2222").unwrap(),
         vec![JumpSpec::Inline {
@@ -82,6 +92,7 @@ fn test_jump_spec_inline_formats_including_ipv4_and_ipv6() {
 
 #[test]
 fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
+    init_i18n();
     let self_loop = ConfigFile {
         nodes: vec![mk_node("A", "10.0.0.1", Some("A"))],
     };
@@ -127,6 +138,7 @@ fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
 
 #[test]
 fn test_import_ssh_config_inherits_host_star_and_proxyjump() {
+    init_i18n();
     let existing = parse_config_str("nodes:\n  - name: existing\n    host: 10.0.0.1\n").unwrap();
     let ssh_cfg = "\
 Host *
@@ -171,6 +183,7 @@ Host direct
 
 #[test]
 fn test_base64_roundtrip_and_invalid_input() {
+    init_i18n();
     let raw = "nodes:\n  - name: test\n    pass: \"p@ss!with#special\"\n";
     let encoded = encode_config_base64(raw);
     let decoded = decode_config_base64(&format!("  {encoded}\n")).unwrap();
@@ -180,6 +193,7 @@ fn test_base64_roundtrip_and_invalid_input() {
 
 #[test]
 fn test_import_ssh_config_multi_alias_omitted_hostname_and_include() {
+    init_i18n();
     let tmp = tempfile::TempDir::new().unwrap();
     let ssh_dir = tmp.path().join(".ssh");
     let conf_d = ssh_dir.join("conf.d");
@@ -244,6 +258,7 @@ Host db-alias
 
 #[test]
 fn test_redact_config_passwords_preserves_env_and_masks_plaintext() {
+    init_i18n();
     let mut n1 = mk_node("plain", "10.0.0.1", None);
     n1.pass = "My$ecret!".to_string();
     let mut n2 = mk_node("env1", "10.0.0.2", None);
@@ -274,6 +289,7 @@ fn test_redact_config_passwords_preserves_env_and_masks_plaintext() {
 
 #[test]
 fn test_forward_spec_parsing_ipv4_ipv6_and_errors() {
+    init_i18n();
     let f1 = parse_local_forward("8080:127.0.0.1:80").unwrap();
     assert_eq!(f1.bind_addr, "127.0.0.1");
     assert_eq!(f1.bind_port, 8080);

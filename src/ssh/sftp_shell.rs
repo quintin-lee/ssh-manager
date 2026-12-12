@@ -219,9 +219,7 @@ pub fn parse_sftp_command(line: &str) -> Result<SftpShellCmd, String> {
                 remote: pos.get(1).cloned(),
             })
         }
-        other => Err(format!(
-            "Unknown SFTP command: '{other}' (type help to see available commands)"
-        )),
+        other => Err(t!("sftp_shell.unknown_cmd", "other", other)),
     }
 }
 
@@ -264,11 +262,11 @@ async fn execute_sftp_shell_cmd_to(
                 "Available commands:\n  pwd / lpwd             Show remote / local current directory\n  cd / lcd [dir|~|-]     Switch remote / local directory\n  ls / lls [path]        List remote / local files\n  get [-r] <rem> [loc]   Download file or directory\n  put [-r] <loc> [rem]   Upload file or directory\n  mkdir / rmdir <dir>    Create / delete empty directory\n  rm [-r] <path>         Delete remote file (add -r to recursively delete)\n  rename <old> <new>     Rename/move remote path\n  chmod <mode> <path>    Modify remote permission (e.g. chmod 755 run.sh)\n  exit / quit / bye      Exit SFTP session"
             )?;
         }
-        SftpShellCmd::Pwd => writeln!(out, "Remote working directory: {}", state.remote_cwd)?,
+        SftpShellCmd::Pwd => writeln!(out, "{}", t!("sftp_shell.remote_pwd", "path", state.remote_cwd))?,
         SftpShellCmd::LPwd => writeln!(
             out,
-            "Local working directory: {}",
-            state.local_cwd.display()
+            "{}", t!("sftp_shell.local_pwd", "path", state.local_cwd.display().to_string()),
+            // dummy
         )?,
         SftpShellCmd::Cd(opt) => {
             let is_dash = opt.as_deref().is_some_and(|s| s.trim() == "-");
@@ -306,10 +304,7 @@ async fn execute_sftp_shell_cmd_to(
                 Some(s) => state.resolve_local(std::path::Path::new(s)),
             };
             if !next.is_dir() {
-                return Err(AppError::Message(format!(
-                    "Local directory does not exist: {}",
-                    next.display()
-                )));
+                return Err(AppError::Message(t!("sftp_shell.local_not_exist", "path", next.display().to_string())));
             }
             let canonical = next.canonicalize().unwrap_or(next);
             if canonical != state.local_cwd {
@@ -360,12 +355,12 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Mkdir(path) => {
             let resolved = state.resolve_remote(&path);
             client.mkdir(&resolved).await?;
-            writeln!(out, "Created directory: {resolved}")?;
+            writeln!(out, "{}", t!("sftp_shell.created_dir", "resolved", resolved))?;
         }
         SftpShellCmd::Rmdir(path) => {
             let resolved = state.resolve_remote(&path);
             client.remove_dir(&resolved).await?;
-            writeln!(out, "Deleted empty directory: {resolved}")?;
+            writeln!(out, "{}", t!("sftp_shell.deleted_dir", "resolved", resolved))?;
         }
         SftpShellCmd::Rm { recursive, path } => {
             let resolved = state.resolve_remote(&path);
@@ -385,7 +380,7 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Chmod { mode, path } => {
             let resolved = state.resolve_remote(&path);
             client.chmod(&resolved, mode).await?;
-            writeln!(out, "Changed permissions: {resolved} -> {:03o}", mode & 0o7777)?;
+            writeln!(out, "{}", t!("sftp_shell.changed_perms", "resolved", resolved, "mode", format!("{:03o}", mode & 0o7777)))?;
         }
         SftpShellCmd::Get {
             recursive,
@@ -412,10 +407,8 @@ async fn execute_sftp_shell_cmd_to(
                 .await?;
             writeln!(
                 out,
-                "Downloaded {remote_abs} -> {} ({} files, {} bytes)",
-                local_dest.display(),
-                summary.files,
-                summary.bytes
+                "{}", t!("sftp_shell.downloaded", "remote_abs", remote_abs, "local", local_dest.display().to_string(), "count", summary.files.to_string(), "bytes", summary.bytes.to_string()),
+                // dummy
             )?;
         }
         SftpShellCmd::Put {
@@ -441,10 +434,8 @@ async fn execute_sftp_shell_cmd_to(
                 .await?;
             writeln!(
                 out,
-                "Uploaded {} -> {remote_dest} ({} files, {} bytes)",
-                local_src.display(),
-                summary.files,
-                summary.bytes
+                "{}", t!("sftp_shell.uploaded", "local", local_src.display().to_string(), "remote_dest", remote_dest, "count", summary.files.to_string(), "bytes", summary.bytes.to_string()),
+                // dummy
             )?;
         }
     }
@@ -461,8 +452,8 @@ pub async fn run_sftp_shell(client: SftpClient, node_name: &str) -> Result<i32, 
     let mut state = SftpShellState::new(remote_home, local_cwd);
 
     println!(
-        "Connected to {node_name} SFTP (remote directory: {}, type help to see commands)",
-        state.remote_cwd
+        "{}", t!("sftp_shell.connected", "node_name", node_name, "cwd", state.remote_cwd),
+        // dummy
     );
 
     let mut reader = BufReader::new(tokio::io::stdin());
@@ -482,7 +473,7 @@ pub async fn run_sftp_shell(client: SftpClient, node_name: &str) -> Result<i32, 
                 Ok(false) => break,
                 Err(err) => eprintln!("Error: {err}"),
             },
-            Err(err) => eprintln!("Syntax error: {err}"),
+            Err(err) => eprintln!("{}", t!("sftp_shell.syntax_error", "err", err)),
         }
     }
 

@@ -85,7 +85,7 @@ pub fn init_config_with_etc(
     let user_conf = default_user_config_path(home);
     let user_conf_dir = user_conf
         .parent()
-        .ok_or_else(|| AppError::Message("Invalid user config path".to_string()))?;
+        .ok_or_else(|| AppError::Message(t!("config.invalid_path").to_string()))?;
 
     let (mut target, explicit) = if let Some(cli) = cli_arg {
         (cli.to_path_buf(), true)
@@ -120,7 +120,7 @@ pub fn init_config_with_etc(
                     }
                     Err(_) => {
                         read_only = true;
-                        notes.push("Using read-only system config file (cannot save changes)".to_string());
+                        notes.push(t!("config.readonly_system").to_string());
                         let raw = fs::read_to_string(&target)?;
                         model::validate_config_str(&raw)?;
                     }
@@ -141,10 +141,7 @@ pub fn init_config_with_etc(
             if !explicit && !is_dir_readonly(user_conf_dir) {
                 target = user_conf;
             } else {
-                return Err(AppError::Message(format!(
-                    "Error: directory {} is not writable",
-                    parent.display()
-                )));
+                return Err(AppError::Message(t!("config.dir_not_writable", "path", parent.display().to_string())));
             }
         }
         if let Some(p) = target.parent() {
@@ -204,10 +201,7 @@ pub fn enforce_permissions_600(path: &Path) -> Result<PermissionNote, AppError> 
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         Ok(PermissionNote::Ok)
     } else {
-        Ok(PermissionNote::Notice(format!(
-            "Notice: config file {} does not belong to current user, cannot set 600 permissions",
-            path.display()
-        )))
+        Ok(PermissionNote::Notice(t!("config.not_owner", "path", path.display().to_string())))
     }
 }
 

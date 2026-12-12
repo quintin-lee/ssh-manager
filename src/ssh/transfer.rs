@@ -147,7 +147,7 @@ pub async fn upload_path_to_node(
             if !is_sftp_subsystem_unavailable(&err) {
                 return Err(err);
             }
-            eprintln!("Hint: remote SFTP subsystem not enabled ({err}), auto-fallback to exec pipe transfer");
+            eprintln!("{}", t!("transfer.sftp_hint", "err", err.to_string()));
         }
     }
 
@@ -278,7 +278,7 @@ pub async fn download_path_from_node(
             if recursive || !is_sftp_subsystem_unavailable(&err) {
                 return Err(err);
             }
-            eprintln!("Hint: remote SFTP subsystem not enabled ({err}), auto-fallback to exec pipe transfer");
+            eprintln!("{}", t!("transfer.sftp_hint", "err", err.to_string()));
         }
     }
 
