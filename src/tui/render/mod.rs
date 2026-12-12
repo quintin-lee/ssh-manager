@@ -1895,9 +1895,9 @@ fn render_inspector(
             }
 
             lines.push(Line::from(""));
-            let mut hints = keycap_spans("Enter/Space", "折叠/展开", theme);
-            hints.extend(keycap_spans("→", "进入组内", theme));
-            hints.extend(keycap_spans("a", "新增节点", theme));
+            let mut hints = keycap_spans("Enter/Space", t!("ui.expand_collapse"), theme);
+            hints.extend(keycap_spans("→", t!("ui.enter_group"), theme));
+            hints.extend(keycap_spans("a", t!("ui.add_node"), theme));
             lines.push(Line::from(hints));
 
             frame.render_widget(
@@ -2493,35 +2493,35 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         ),
         help_row(
             "F3 / Alt+P / X",
-            "分屏 / 切/换窗格",
+            t!("ui.help_split"),
             "< > 0 / Alt+- =",
-            "栏宽调节(支持拖拽)",
+            t!("ui.help_col_width"),
             theme,
         ),
         help_row(
             "F6 / Ctrl+W / M",
-            "广播 / 关Tab / 鼠标",
+            t!("ui.help_broadcast"),
             "Alt+0 / F4 / ShPg",
-            "详情 / 原生 / 回滚",
+            t!("ui.help_details"),
             theme,
         ),
         help_row(
             "F7 / Alt+/",
-            "终端搜索 (n/N)",
+            t!("ui.help_terminal_search"),
             "F8 / Alt+V",
-            "选区复制 (鼠标拖选)",
+            t!("ui.help_selection_copy"),
             theme,
         ),
         help_row(
             "F9 / Alt+S",
             "Command snippets (/ a d)",
             "F10 / F11 Alt+F",
-            "导出日志 / SFTP双栏",
+            t!("ui.help_export_sftp"),
             theme,
         ),
         help_row(
             "ESC / Ctrl+C",
-            "退出删除/清过滤",
+            t!("ui.help_clear"),
             "Alt+K",
             "Open command panel on any focus",
             theme,
@@ -2533,19 +2533,19 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         )),
         help_row(
             "a / e / c",
-            "添加 / 编辑 / 克隆",
+            t!("ui.help_add_edit_clone"),
             "d / u",
-            "删除 / 撤销",
+            t!("ui.help_delete_undo"),
             theme,
         ),
         help_row(
             "p / s / F5",
             "Preview / sort / probe",
             "r / t",
-            "历史重连 / 主题",
+            t!("ui.help_history_theme"),
             theme,
         ),
-        help_row("x / i", "导出 / 导入配置", "h / q", "帮助 / 退出", theme),
+        help_row("x / i", t!("ui.help_export_import"), "h / q", t!("ui.help_modal"), theme),
         Line::from(""),
         Line::from(Span::styled(
             "Form hint: type to edit · ←→ select group/jump/key · Ctrl+T toggle password · Ctrl+S save",
@@ -2555,7 +2555,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         Line::from(keycap_spans("Any key", "Return to list", theme)),
     ];
 
-    let block = modal_block("帮助", theme);
+    let block = modal_block(t!("ui.help_modal"), theme);
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
@@ -2568,7 +2568,7 @@ fn render_history_modal(
     let popup = centered_rect_bounded(68, 66, 52, 84, 14, 24, area);
     frame.render_widget(Clear, popup);
 
-    let block = modal_block("最近连接（Enter 直连）", theme);
+    let block = modal_block(t!("ui.recent_connections"), theme);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -2580,7 +2580,7 @@ fn render_history_modal(
     if ctx.history.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "暂无连接历史",
+                t!("ui.no_history_conn"),
                 Style::default().fg(theme.yellow),
             )))
             .style(Style::default().bg(theme.surface)),
