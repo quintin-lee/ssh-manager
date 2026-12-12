@@ -1,0 +1,104 @@
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use serde_json::Value;
+
+/// 全局 i18n 单例，存储已加载的语言包。
+static I18N: OnceLock<I18n> = OnceLock::new();
+
+/// i18n 管理器。
+pub struct I18n {
+    locale: String,
+    strings: Value,
+}
+
+impl I18n {
+    /// 初始化全局 i18n，从 `locales/{locale}.json` 加载语言包。
+    /// 搜索路径：当前工作目录下的 `locales/`，以及可执行文件同目录下的 `locales/`。
+    pub fn init(locale: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let strings = Self::load_locale(locale)?;
+        let i18n = I18n {
+            locale: locale.to_string(),
+            strings,
+        };
+        I18N.set(i18n).map_err(|_| "i18n already initialized".to_string())?;
+        Ok(())
+    }
+
+    /// 获取当前 locale。
+    pub fn locale() -> String {
+        I18N.get().map(|i| i.locale.clone()).unwrap_or_default()
+    }
+
+    /// 查找键并返回对应字符串，支持 `{key}` 格式的参数替换。
+    pub fn t(key: &str, args: &[(String, String)]) -> String {
+        let Some(i18n) = I18N.get() else {
+            return key.to_string();
+        };
+        let mut result = i18n
+            .strings
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or(key)
+            .to_string();
+        for (k, v) in args {
+            result = result.replace(&format!("{{{k}}}"), v);
+        }
+        result
+    }
+
+    fn load_locale(locale: &str) -> Result<Value, Box<dyn std::error::Error>> {
+        let mut candidates: Vec<PathBuf> = vec![
+            PathBuf::from(format!("locales/{locale}.json")),
+            PathBuf::from(format!("./locales/{locale}.json")),
+        ];
+        // 可执行文件同目录
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join(format!("locales/{locale}.json")));
+            }
+        }
+
+        let mut last_err = None;
+        for path in candidates {
+            if path.is_file() {
+                match std::fs::read_to_string(&path) {
+                    Ok(content) => return serde_json::from_str(&content).map_err(Into::into),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+        }
+        Err(last_err
+            .map(|e| format!("failed to load locale {locale}: {e}").into())
+            .unwrap_or_else(|| format!("locale file not found for {locale}").into()))
+    }
+}
+
+/// 便捷宏：`t!("key")` 或 `t!("key", "arg1", "val1", "arg2", "val2")`。
+#[macro_export]
+macro_rules! t {
+    ($key:expr) => {
+        $crate::i18n::I18n::t($key, &[])
+    };
+    ($key:expr, $($k:expr),*) => {
+        {
+            let mut args = Vec::new();
+            let mut iter = [$($k.to_string()),*].into_iter();
+            while let Some(k) = iter.next() {
+                if let Some(v) = iter.next() {
+                    args.push((k, v));
+                }
+            }
+            $crate::i18n::I18n::t($key, &args)
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_t_returns_key_when_not_initialized() {
+        assert_eq!(I18n::t("ui.node_saved", &[]), "ui.node_saved");
+    }
+}

@@ -17,6 +17,9 @@ pub struct CliArgs {
     #[arg(short = 'v', long = "version")]
     pub version: bool,
 
+    #[arg(long = "lang", value_name = "LOCALE", default_value = "en-US")]
+    pub lang: String,
+
     #[arg(long = "config", value_name = "PATH")]
     pub config: Option<PathBuf>,
 

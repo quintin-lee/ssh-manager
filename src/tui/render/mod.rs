@@ -83,19 +83,19 @@ pub fn pad_to_display_width(s: &str, width: usize) -> String {
 
 pub fn format_relative_time(ts: i64, now_ts: i64) -> String {
     if ts <= 0 || now_ts <= ts {
-        return "刚刚".to_string();
+        return "just now".to_string();
     }
     let diff = now_ts - ts;
     if diff < 60 {
-        "刚刚".to_string()
+        "just now".to_string()
     } else if diff < 3600 {
-        format!("{}分钟前", diff / 60)
+        format!("{} minutes ago", diff / 60)
     } else if diff < 86_400 {
-        format!("{}小时前", diff / 3600)
+        format!("{} hours ago", diff / 3600)
     } else if diff < 86_400 * 30 {
-        format!("{}天前", diff / 86_400)
+        format!("{} days ago", diff / 86_400)
     } else {
-        format!("{}个月前", diff / (86_400 * 30))
+        format!("{} months ago", diff / (86_400 * 30))
     }
 }
 
@@ -215,8 +215,8 @@ pub(crate) fn keycap_spans<'a>(key: &str, label: &str, theme: &ThemePalette) -> 
 fn format_probe_status_text(status: ProbeStatus, latency_ms: Option<u32>) -> String {
     match status {
         ProbeStatus::Up => match latency_ms {
-            Some(ms) => format!("在线 (Up · {ms}ms)"),
-            None => "在线 (Up)".to_string(),
+            Some(ms) => format!("Online (Up · {ms}ms)"),
+            None => "Online (Up)".to_string(),
         },
         ProbeStatus::Down => "不可达 (Down)".to_string(),
         ProbeStatus::Checking => "探测中...".to_string(),
@@ -315,7 +315,7 @@ fn render_tunnels_modal(
         return;
     };
 
-    let title = format!("端口转发隧道管理 — {}", state.node_name);
+    let title = format!("Port forwarding tunnel management — {}", state.node_name);
     let block = modal_block(&title, theme);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
@@ -349,7 +349,7 @@ fn render_tunnels_modal(
                 };
                 let (kind_lbl, _, _) = row.rule.describe();
                 let (dot, dot_fg, status_lbl) = if row.active_id.is_some() {
-                    ("●", theme.green, "运行中")
+                    ("●", theme.green, "Running")
                 } else {
                     ("○", theme.muted, "Stopped")
                 };
@@ -452,7 +452,7 @@ fn render_command_palette_modal(
     let popup = centered_rect_bounded(68, 70, 54, 88, 14, 24, area);
     frame.render_widget(Clear, popup);
 
-    let block = modal_block("命令面板 (Command Palette)", theme);
+    let block = modal_block("Command Panel (Command Palette)", theme);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -509,7 +509,7 @@ fn render_command_palette_modal(
     let max_rows = chunks[1].height as usize;
     let items: Vec<ListItem<'_>> = if filtered.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
-            "  无匹配命令",
+            "  No matching commands",
             Style::default().fg(theme.muted),
         )))]
     } else {
@@ -592,7 +592,7 @@ fn render_snippets_modal(
             let empty_msg = if state.items.is_empty() {
                 "No available command snippets"
             } else {
-                "无匹配命令片段（按 ESC 清除过滤）"
+                "No matching command snippets (press ESC to clear filter)"
             };
             vec![ListItem::new(Line::from(Span::styled(
                 empty_msg,
@@ -713,7 +713,7 @@ fn render_snippets_modal(
         let title_mark = if !draft.editing_command { "▎ " } else { "  " };
         let cmd_mark = if draft.editing_command { "▎ " } else { "  " };
         let mut title_spans = vec![Span::styled(
-            format!("{title_mark}名称: "),
+            format!("{title_mark}Name: "),
             Style::default().fg(theme.cyan),
         )];
         if !draft.editing_command {
@@ -733,7 +733,7 @@ fn render_snippets_modal(
         lines.push(Line::from(title_spans));
 
         let mut cmd_spans = vec![Span::styled(
-            format!("{cmd_mark}命令: "),
+            format!("{cmd_mark}Command: "),
             Style::default().fg(theme.cyan),
         )];
         if draft.editing_command {
@@ -1645,9 +1645,9 @@ fn render_terminal_pane(
         }
         TabStatus::Active => {
             if tab.auto_reconnect {
-                "在线 · 自动重连:开".to_string()
+                "Online · Auto-reconnect: On".to_string()
             } else {
-                "在线".to_string()
+                "Online".to_string()
             }
         }
         TabStatus::Exited(code) => {
@@ -1822,7 +1822,7 @@ fn render_inspector(
             let grp_color = group_badge_color(group, theme);
             let mut lines = vec![
                 Line::from(vec![
-                    Span::styled(" 分组名称: ", Style::default().fg(theme.muted)),
+                    Span::styled(" 分组Name: ", Style::default().fg(theme.muted)),
                     Span::styled(
                         group.clone(),
                         Style::default().fg(grp_color).add_modifier(Modifier::BOLD),
@@ -1963,7 +1963,7 @@ fn render_inspector(
                 ),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "连接链路拓扑",
+                    "Connection chain topology",
                     Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
                 )),
             ];
@@ -2052,7 +2052,7 @@ fn render_inspector(
             lines.push(Line::from(""));
             let mut action_hints = keycap_spans("Enter", "SSH 连接", theme);
             action_hints.extend(keycap_spans("Alt+F", "SFTP", theme));
-            action_hints.extend(keycap_spans("Ctrl+P", "命令面板", theme));
+            action_hints.extend(keycap_spans("Ctrl+P", "Command Panel", theme));
             action_hints.extend(keycap_spans("e", "编辑", theme));
             action_hints.extend(keycap_spans("c", "克隆", theme));
             action_hints.extend(keycap_spans("d", "删除", theme));
@@ -2095,7 +2095,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 .border_style(Style::default().fg(theme.accent).bg(theme.surface))
                 .style(Style::default().bg(theme.surface))
                 .title(Span::styled(
-                    format!(" 命令广播栏 (将发送到 {active_cnt} 个活跃会话) "),
+                    format!(" Command broadcast bar (will be sent to {active_cnt} active sessions) "),
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
@@ -2239,7 +2239,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         let hints = [
             ("F2/Ctrl+B", "侧栏"),
             ("Alt+F/F11", "SFTP"),
-            ("Alt+K", "命令面板"),
+            ("Alt+K", "Command Panel"),
             ("Alt+-/=", "栏宽"),
             ("Alt+1-9", "切Tab"),
             ("F3/Alt+X", "分屏"),
@@ -2256,7 +2256,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
         let hints = [
             ("Enter", "连接"),
             ("Alt+F", "SFTP"),
-            ("Ctrl+P", "命令"),
+            ("Ctrl+P", "Command"),
             ("< >", "栏宽"),
             ("/", "搜索"),
             ("Tab/[]", "分组"),
@@ -2339,7 +2339,7 @@ fn render_preview_modal(
 
     let lines = vec![
         kv_line("ID", &format!("#{}", v.original_id), theme.accent, theme),
-        kv_line("名称", &n.name, theme.bold, theme),
+        kv_line("Name", &n.name, theme.bold, theme),
         kv_line("分组", &n.group, theme.blue, theme),
         kv_line(
             "地址",
@@ -2492,7 +2492,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
         ),
         help_row(
             "F9 / Alt+S",
-            "命令片段 (/ a d)",
+            "Command snippets (/ a d)",
             "F10 / F11 Alt+F",
             "导出日志 / SFTP双栏",
             theme,

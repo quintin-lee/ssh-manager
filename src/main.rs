@@ -1,6 +1,7 @@
 use clap::Parser;
 use serde::Serialize;
 use ssh_manager::cli::{print_help, CliArgs, OutputFormat};
+use ssh_manager::t;
 use ssh_manager::config::model::{
     node_matches_filter, parse_config_str, validate_config_str, ConfigFile, Node,
 };
@@ -83,6 +84,11 @@ fn run() -> Result<i32, AppError> {
         }
     };
 
+    // 初始化 i18n（优先 CLI --lang，其次环境变量 SSH_MANAGER_LANG，默认 en-US）
+    let locale = std::env::var("SSH_MANAGER_LANG")
+        .unwrap_or_else(|_| args.lang.clone());
+    let _ = ssh_manager::i18n::I18n::init(&locale);
+
     if args.help {
         print_help();
         return Ok(0);
@@ -136,7 +142,7 @@ fn run() -> Result<i32, AppError> {
 
     if args.keyword.is_none() && has_tunnel_or_ops {
         return Err(AppError::Message(
-            "-L / -D / -R / -N / --sftp / --put / --get 需要指定目标节点关键词".to_string(),
+            t!("ui.cli.keyword_required").to_string(),
         ));
     }
 
@@ -177,7 +183,10 @@ fn handle_validate(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
     let raw = fs::read_to_string(&path)
         .map_err(|_| AppError::ConfigUnreadable(path.display().to_string()))?;
     let cfg = validate_config_str(&raw)?;
-    println!("Config valid: {} nodes", cfg.nodes.len());
+    println!(
+        "{}",
+        t!("ui.cli.config_valid", "count", cfg.nodes.len().to_string())
+    );
     Ok(0)
 }
 

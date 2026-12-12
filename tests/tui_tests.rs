@@ -492,10 +492,10 @@ fn test_history_lookup_and_interactive_modal_rendering() {
     )
     .is_none());
 
-    assert_eq!(format_relative_time(1000, 1020), "刚刚");
-    assert_eq!(format_relative_time(1000, 1300), "5分钟前");
-    assert_eq!(format_relative_time(1000, 8200), "2小时前");
-    assert_eq!(format_relative_time(1000, 1000 + 3 * 86_400), "3天前");
+    assert_eq!(format_relative_time(1000, 1020), "just now");
+    assert_eq!(format_relative_time(1000, 1300), "5 minutes ago");
+    assert_eq!(format_relative_time(1000, 8200), "2 hours ago");
+    assert_eq!(format_relative_time(1000, 1000 + 3 * 86_400), "3 days ago");
 
     let statuses = HashMap::new();
     let visible = build_visible_nodes(&nodes, "", SortMode::Group, &statuses);
@@ -927,9 +927,9 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
     let wide_text = buffer_text(wide_term.backend().buffer());
     assert!(wide_text.contains("Session details & topology"));
-    assert!(wide_text.contains("连接链路拓扑"));
+    assert!(wide_text.contains("Connection chain topology"));
     assert!(wide_text.contains("bastion(1.2.3.4:22)"));
-    assert!(wide_text.contains("2分钟前"));
+    assert!(wide_text.contains("2 minutes ago"));
 }
 
 #[test]
@@ -1152,7 +1152,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
     assert!(rendered.contains("[Horizontal split]"));
     assert!(rendered.contains("root@web-1"));
     assert!(rendered.contains("root@db-1"));
-    assert!(rendered.contains("命令广播栏"));
+    assert!(rendered.contains("Command broadcast bar"));
     assert!(rendered.contains("df -h"));
 }
 
@@ -2510,7 +2510,7 @@ fn test_command_palette_filter_and_dispatch() {
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
     assert!(
-        txt.contains("命令面板"),
+        txt.contains("Command Panel"),
         "expected command palette modal:\n{txt}"
     );
     assert!(
@@ -3769,8 +3769,8 @@ fn test_tunnels_modal_render_and_key_workflow() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
-    assert!(rendered.contains("端口转发隧道管理"), "got:\n{rendered}");
-    assert!(rendered.contains("运行中"), "got:\n{rendered}");
+    assert!(rendered.contains("Port forwarding tunnel management"), "got:\n{rendered}");
+    assert!(rendered.contains("Running"), "got:\n{rendered}");
     assert!(rendered.contains("127.0.0.1:1080"), "got:\n{rendered}");
 
     // Add a reverse tunnel via 'a' -> type rule -> Enter -> 's' persist to config.yaml
