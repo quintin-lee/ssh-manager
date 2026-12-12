@@ -337,5 +337,11 @@
   "ssh.forward.remote": "R Remote",
   "ssh.forward.listen_failed": "Port forwarding listen {bind_addr}:{bind_port} failed: {e}",
   "ssh.forward.remote_failed": "Remote port forwarding -R {rport}:{lhost}:{lport} failed: {e}",
-  "ssh.forward.invalid_port": "Remote forward returned invalid port number: {returned}"
+  "ssh.forward.invalid_port": "Remote forward returned invalid port number: {returned}",
+  "ssh.jump.invalid_port": "Invalid jump port: '{raw}'",
+  "ssh.jump.port_cannot_be_zero": "Jump port cannot be 0",
+  "ssh.jump.invalid_address": "Invalid jump address: '{token}'",
+  "ssh.jump.invalid_ipv6": "Invalid IPv6 jump address: '{token}'",
+  "ssh.jump.invalid_host": "Invalid jump host: '{token}'",
+  "ssh.jump.empty_item": "Jump config contains empty item: '{raw}'"
 }
