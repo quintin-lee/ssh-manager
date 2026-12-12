@@ -331,5 +331,11 @@
   "ssh.auth.prompt_yes_no": "确定要继续连接并信任该主机吗？(yes/no): ",
   "ssh.auth.enter_yes_no": "请输入 'yes' 或 'no'。",
   "ssh.client.host_key_confirm_interrupted": "主机密钥确认中断 ({host}:{port})",
-  "ssh.client.known_hosts_write_failed": "写入 known_hosts 失败 ({path}): {e}"
+  "ssh.client.known_hosts_write_failed": "写入 known_hosts 失败 ({path}): {e}",
+  "ssh.forward.local": "L 本地",
+  "ssh.forward.dynamic": "动态代理",
+  "ssh.forward.remote": "R 远程",
+  "ssh.forward.listen_failed": "端口转发监听 {bind_addr}:{bind_port} 失败: {e}",
+  "ssh.forward.remote_failed": "远程端口转发 -R {rport}:{lhost}:{lport} 失败: {e}",
+  "ssh.forward.invalid_port": "远程转发返回无效端口号: {returned}"
 }

@@ -331,5 +331,11 @@
   "ssh.auth.prompt_yes_no": "Do you want to continue connecting and trust this host? (yes/no): ",
   "ssh.auth.enter_yes_no": "Please enter 'yes' or 'no'.",
   "ssh.client.host_key_confirm_interrupted": "Host key confirmation interrupted ({host}:{port})",
-  "ssh.client.known_hosts_write_failed": "Failed to write known_hosts ({path}): {e}"
+  "ssh.client.known_hosts_write_failed": "Failed to write known_hosts ({path}): {e}",
+  "ssh.forward.local": "L Local",
+  "ssh.forward.dynamic": "Dynamic Proxy",
+  "ssh.forward.remote": "R Remote",
+  "ssh.forward.listen_failed": "Port forwarding listen {bind_addr}:{bind_port} failed: {e}",
+  "ssh.forward.remote_failed": "Remote port forwarding -R {rport}:{lhost}:{lport} failed: {e}",
+  "ssh.forward.invalid_port": "Remote forward returned invalid port number: {returned}"
 }

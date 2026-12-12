@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::t;
 use crate::ssh::client::SshClientHandler;
 use russh::client::Handle;
 use std::collections::HashMap;
@@ -78,20 +79,20 @@ impl TunnelRule {
         }
     }
 
-    pub fn describe(&self) -> (&'static str, String, String) {
+    pub fn describe(&self) -> (String, String, String) {
         match self {
             Self::Local(s) => (
-                "L 本地",
+                t!("ssh.forward.local").to_string(),
                 format!("{}:{}", s.bind_addr, s.bind_port),
                 format!("{}:{}", s.target_host, s.target_port),
             ),
             Self::Dynamic(s) => (
-                "D SOCKS5",
+                "D SOCKS5".to_string(),
                 format!("{}:{}", s.bind_addr, s.bind_port),
-                "动态代理".to_string(),
+                t!("ssh.forward.dynamic").to_string(),
             ),
             Self::Remote(s) => (
-                "R 远程",
+                t!("ssh.forward.remote").to_string(),
                 format!("{}:{}", s.bind_addr, s.bind_port),
                 format!("{}:{}", s.target_host, s.target_port),
             ),
@@ -313,7 +314,10 @@ async fn bind_forward_listener(bind_addr: &str, bind_port: u16) -> Result<TcpLis
     let listener = TcpListener::bind((bind_addr, bind_port))
         .await
         .map_err(|e| {
-            AppError::Message(format!("端口转发监听 {bind_addr}:{bind_port} 失败: {e}"))
+            AppError::Message(
+                t!("ssh.forward.listen_failed", "bind_addr", bind_addr, "bind_port", &bind_port.to_string(), "e", &e.to_string())
+                    .to_string(),
+            )
         })?;
     Ok(listener)
 }
@@ -486,16 +490,20 @@ pub async fn start_remote_forward(
                     guard.remove(&key_pre);
                 }
             }
-            return Err(AppError::Message(format!(
-                "远程端口转发 -R {}:{} 失败: {e}",
-                spec.bind_addr, spec.bind_port
-            )));
+            return Err(AppError::Message(
+                t!("ssh.forward.remote_failed", "rport", &spec.bind_port.to_string(), "lhost", &spec.bind_addr.to_string(), "lport", &spec.bind_port.to_string(), "e", &e.to_string())
+                    .to_string(),
+            ));
         }
     };
 
     let bound_port = if spec.bind_port == 0 {
         u16::try_from(returned)
-            .map_err(|_| AppError::Message(format!("远程转发返回无效端口号: {returned}")))?
+            .map_err(|_| {
+                AppError::Message(
+                    t!("ssh.forward.invalid_port", "returned", &returned.to_string()).to_string(),
+                )
+            })?
     } else {
         spec.bind_port
     };
