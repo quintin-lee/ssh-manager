@@ -179,6 +179,9 @@ pub struct Node {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigFile {
+    /// 界面语言（如 en-US / zh-CN），未设置时使用默认 en-US
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub nodes: Vec<Node>,
 }

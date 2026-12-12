@@ -131,6 +131,7 @@ sshm host --sftp             # Start interactive SFTP command session (sftp>)
 ### YAML format
 
 ```yaml
+lang: zh-CN   # optional: UI language (en-US / zh-CN), default en-US
 nodes:
   - name: bastion
     group: Infra
@@ -185,6 +186,25 @@ Installed automatically to system paths after installation:
 | fish | `/usr/share/fish/vendor_completions.d/sshm.fish` |
 
 `sshm <Tab>` completes node names and options.
+
+## Internationalization (i18n)
+
+UI language can be set with priority: `--lang <locale>` CLI arg > `SSH_MANAGER_LANG` env var > `lang:` field in config file > default `en-US`.
+
+```bash
+sshm --lang zh-CN          # one-off override
+SSH_MANAGER_LANG=zh-CN sshm  # session-level
+```
+
+Or persist in `~/.config/ssh-manager/config.yaml`:
+
+```yaml
+lang: zh-CN
+nodes:
+  ...
+```
+
+Supported locales: `en-US`, `zh-CN`.
 
 ## Development
 

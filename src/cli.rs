@@ -18,8 +18,8 @@ pub struct CliArgs {
     #[arg(short = 'v', long = "version")]
     pub version: bool,
 
-    #[arg(long = "lang", value_name = "LOCALE", default_value = "en-US")]
-    pub lang: String,
+    #[arg(long = "lang", value_name = "LOCALE", help = "Override UI language (en-US/zh-CN). Falls back to config lang: field, then SSH_MANAGER_LANG, then en-US")]
+    pub lang: Option<String>,
 
     #[arg(long = "config", value_name = "PATH")]
     pub config: Option<PathBuf>,

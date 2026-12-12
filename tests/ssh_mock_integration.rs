@@ -884,6 +884,7 @@ async fn test_password_auth_with_special_chars_succeeds() {
 
     let node = make_node("srv", addr, AuthType::Pass, pw);
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let (io, out) = piped_io(b"hello\nexit\n");
@@ -912,6 +913,7 @@ async fn test_wrong_password_returns_exit_code_2() {
 
     let node = make_node("srv", addr, AuthType::Pass, "bad");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let (io, _) = piped_io(b"");
@@ -950,6 +952,7 @@ async fn test_public_key_with_passphrase_succeeds() {
     let mut node = make_node("srv-key", addr, AuthType::Key, "my-phrase");
     node.keypath = key_path.to_str().unwrap().to_string();
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let (io, out) = piped_io(b"keyok\nexit\n");
@@ -985,6 +988,7 @@ async fn test_keyboard_interactive_and_2fa_prompt_succeeds() {
 
     let node = make_node("srv-2fa", addr, AuthType::Pass, "first-pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let prompter = ScriptedPrompter::new("654321");
@@ -1018,6 +1022,7 @@ async fn test_known_hosts_accept_new_and_mismatch_returns_5() {
     let addr = spawn_mock_server(5, MockAuthMode::Password("pw".to_string()), false).await;
     let node = make_node("srv-kh", addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let (io1, _) = piped_io(b"exit\n");
@@ -1043,6 +1048,7 @@ async fn test_known_hosts_accept_new_and_mismatch_returns_5() {
 
     let node2 = make_node("srv-kh", addr2, AuthType::Pass, "pw");
     let cfg2 = ConfigFile {
+        lang: None,
         nodes: vec![node2.clone()],
     };
     let (io2, _) = piped_io(b"");
@@ -1076,6 +1082,7 @@ async fn test_jump_host_direct_tcpip_forwarding() {
     target.jump = Some("bastion".to_string());
 
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![bastion, target.clone()],
     };
     let (io, out) = piped_io(b"viajump\nexit\n");
@@ -1107,6 +1114,7 @@ async fn test_connection_refused_returns_3_and_timeout_returns_1() {
 
     let refused_node = make_node("refused", refused_addr, AuthType::Pass, "pw");
     let cfg1 = ConfigFile {
+        lang: None,
         nodes: vec![refused_node.clone()],
     };
     let (io1, _) = piped_io(b"");
@@ -1132,6 +1140,7 @@ async fn test_connection_refused_returns_3_and_timeout_returns_1() {
 
     let timeout_node = make_node("slow", silent_addr, AuthType::Pass, "pw");
     let cfg2 = ConfigFile {
+        lang: None,
         nodes: vec![timeout_node.clone()],
     };
     let (io2, _) = piped_io(b"");
@@ -1173,6 +1182,7 @@ async fn test_auth_error_mappings_and_inline_jump_password_fallback() {
     ));
 
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![target.clone()],
     };
     let (io, out) = piped_io(b"inline\nexit\n");
@@ -1259,6 +1269,7 @@ async fn test_tofu_host_key_confirmation_reject_and_accept() {
     let addr = spawn_mock_server(13, MockAuthMode::Password("pw".to_string()), false).await;
     let node = make_node("srv-tofu", addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
 
@@ -1308,6 +1319,7 @@ async fn test_exec_node_command_streams_and_exit_status() {
     let addr = spawn_mock_server(14, MockAuthMode::Password("pw".to_string()), false).await;
     let node = make_node("srv-exec", addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let prompter = ScriptedPrompter::new("");
@@ -1376,6 +1388,7 @@ async fn test_exec_nodes_parallel_captures_results_and_exit_codes() {
     n3.tags = "web".to_string();
 
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![n1.clone(), n2.clone(), n3.clone()],
     };
     let targets = vec![n1, n2, n3];
@@ -1442,6 +1455,7 @@ async fn test_local_and_dynamic_socks5_forwarding_via_mock_ssh() {
     let ssh_addr = spawn_mock_server(17, MockAuthMode::Password("pw".to_string()), true).await;
     let node = make_node("tunnel-srv", ssh_addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let prompter = ScriptedPrompter::new("");
@@ -1517,6 +1531,7 @@ async fn test_upload_and_download_file_via_mock_ssh() {
     let addr = spawn_mock_server(18, MockAuthMode::Password("pw".to_string()), false).await;
     let node = make_node("xfer-srv", addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let prompter = ScriptedPrompter::new("");
@@ -1588,6 +1603,7 @@ async fn test_sftp_upload_download_list_mkdir_rename_chmod_and_remove_via_mock_s
     .await;
     let node = make_node("sftp-srv", addr, AuthType::Pass, "sftp-pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let prompter = ScriptedPrompter::new("");
@@ -1679,6 +1695,7 @@ async fn test_sftp_recursive_directory_upload_download_and_parallel_put() {
     let n1 = make_node("web-1", addr1, AuthType::Pass, "pw");
     let n2 = make_node("web-2", addr2, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![n1.clone(), n2.clone()],
     };
     let prompter = Arc::new(ScriptedPrompter::new(""));
@@ -1779,6 +1796,7 @@ async fn test_sftp_over_jump_host_and_path_traversal_protection() {
     let mut target_node = make_node("internal", target_addr, AuthType::Pass, "tgt-pw");
     target_node.jump = Some("bastion".to_string());
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![jump_node, target_node.clone()],
     };
     let prompter = ScriptedPrompter::new("");
@@ -1857,6 +1875,7 @@ async fn test_sftp_shell_parser_and_interactive_commands_via_mock_ssh() {
     .await;
     let node = make_node("shell-srv", addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let prompter = ScriptedPrompter::new("");
@@ -1932,6 +1951,7 @@ async fn test_reverse_port_forwarding_via_mock_ssh() {
     let ssh_addr = spawn_mock_server(27, MockAuthMode::Password("pw".to_string()), true).await;
     let node = make_node("rev-srv", ssh_addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
 
@@ -2005,6 +2025,7 @@ async fn test_sftp_resume_and_incremental_sync_via_mock_ssh() {
     .await;
     let node = make_node("sftp-res", addr, AuthType::Pass, "pw");
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![node.clone()],
     };
     let client = SftpClient::connect_node(

@@ -130,6 +130,7 @@ sshm host --sftp                # 启动交互式 SFTP 命令行会话（sftp>�
 ### YAML 格式
 
 ```yaml
+lang: zh-CN   # 可选：界面语言 (en-US / zh-CN)，默认 en-US
 nodes:
   - name: bastion
     group: Infra
@@ -172,6 +173,25 @@ sshm --import-ssh-config ~/.ssh/config
 # 导出节点为 ~/.ssh/config 格式
 sshm --export-ssh-config
 ```
+
+## 国际化 (i18n)
+
+界面语言优先级：`--lang <locale>` 命令行参数 > `SSH_MANAGER_LANG` 环境变量 > 配置文件 `lang:` 字段 > 默认 `en-US`。
+
+```bash
+sshm --lang en-US            # 单次覆盖
+SSH_MANAGER_LANG=en-US sshm  # 会话级别
+```
+
+或在 `~/.config/ssh-manager/config.yaml` 中持久化：
+
+```yaml
+lang: en-US
+nodes:
+  ...
+```
+
+支持的语言：`en-US`、`zh-CN`。
 
 ## Shell 补全
 

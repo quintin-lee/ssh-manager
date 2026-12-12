@@ -21,7 +21,7 @@ use ssh_manager::ssh::{
 };
 use std::fs;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -75,6 +75,19 @@ fn print_prefixed_output(name: &str, text: &str, to_stderr: bool) {
     }
 }
 
+/// 从配置文件中读取 `lang:` 字段（不存在或解析失败时返回 None）。
+fn resolve_config_lang(
+    cli_arg: Option<&Path>,
+    env_val: Option<&str>,
+    home: &Path,
+    cwd: &Path,
+) -> Option<String> {
+    let path = ssh_manager::config::resolve_existing_config(cli_arg, env_val, home, cwd)?;
+    let raw = fs::read_to_string(&path).ok()?;
+    let cfg = parse_config_str(&raw).ok()?;
+    cfg.lang.filter(|s| !s.trim().is_empty())
+}
+
 fn run() -> Result<i32, AppError> {
     let args = match CliArgs::try_parse() {
         Ok(a) => a,
@@ -84,9 +97,17 @@ fn run() -> Result<i32, AppError> {
         }
     };
 
-    // 初始化 i18n（优先 CLI --lang，其次环境变量 SSH_MANAGER_LANG，默认 en-US）
-    let locale = std::env::var("SSH_MANAGER_LANG")
-        .unwrap_or_else(|_| args.lang.clone());
+    // 初始化 i18n：优先级 CLI --lang > 环境变量 SSH_MANAGER_LANG > 配置文件 lang: 字段 > 默认 en-US
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let env_conf = std::env::var("SSH_MANAGER_CONFIG").ok();
+    let config_lang = resolve_config_lang(args.config.as_deref(), env_conf.as_deref(), &home, &cwd);
+    let locale = args
+        .lang
+        .clone()
+        .or_else(|| std::env::var("SSH_MANAGER_LANG").ok())
+        .or(config_lang)
+        .unwrap_or_else(|| "en-US".to_string());
     let _ = ssh_manager::i18n::I18n::init(&locale);
 
     if args.help {
@@ -99,9 +120,6 @@ fn run() -> Result<i32, AppError> {
         return Ok(0);
     }
 
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let env_conf = std::env::var("SSH_MANAGER_CONFIG").ok();
     let ctx = CliCtx::new(&args, &home, &cwd, &env_conf);
 
     if args.validate {

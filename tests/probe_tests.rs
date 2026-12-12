@@ -87,6 +87,7 @@ fn test_jump_node_defaults_to_probing_first_hop_and_respects_none() {
     );
 
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![
             bastion,
             app_default.clone(),

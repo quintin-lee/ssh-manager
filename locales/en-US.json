@@ -718,5 +718,6 @@
   "ssh.forward.remote_listen": "remote listen",
   "ssh.forward.local_target": "local target",
   "ui.group": "Group",
-  "ui.add_edit_clone": "Add / Edit / Clone"
+  "ui.add_edit_clone": "Add / Edit / Clone",
+  "cli.help_lang": "Override UI language (en-US/zh-CN). Falls back to config lang: field, then SSH_MANAGER_LANG, then en-US"
 }

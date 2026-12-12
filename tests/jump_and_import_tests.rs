@@ -47,6 +47,7 @@ fn test_jump_spec_bare_string_is_strictly_node_ref() {
     );
 
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![mk_node("app", "10.0.0.2", Some("bastion-typo"))],
     };
     assert!(validate_jump_graph(&cfg).is_err());
@@ -94,11 +95,13 @@ fn test_jump_spec_inline_formats_including_ipv4_and_ipv6() {
 fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
     init_i18n();
     let self_loop = ConfigFile {
+        lang: None,
         nodes: vec![mk_node("A", "10.0.0.1", Some("A"))],
     };
     assert!(validate_jump_graph(&self_loop).is_err());
 
     let two_cycle = ConfigFile {
+        lang: None,
         nodes: vec![
             mk_node("A", "10.0.0.1", Some("B")),
             mk_node("B", "10.0.0.2", Some("A")),
@@ -107,6 +110,7 @@ fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
     assert!(validate_jump_graph(&two_cycle).is_err());
 
     let dup_unused = ConfigFile {
+        lang: None,
         nodes: vec![
             mk_node("dup", "10.0.0.1", None),
             mk_node("dup", "10.0.0.2", None),
@@ -115,6 +119,7 @@ fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
     assert!(validate_jump_graph(&dup_unused).is_ok());
 
     let dup_used = ConfigFile {
+        lang: None,
         nodes: vec![
             mk_node("dup", "10.0.0.1", None),
             mk_node("dup", "10.0.0.2", None),
@@ -124,6 +129,7 @@ fn test_jump_cycle_detection_and_duplicate_name_ambiguity() {
     assert!(validate_jump_graph(&dup_used).is_err());
 
     let valid_chain = ConfigFile {
+        lang: None,
         nodes: vec![
             mk_node("j0", "10.0.0.1", None),
             mk_node("j1", "10.0.0.2", Some("j0")),
@@ -174,7 +180,7 @@ Host direct
     assert_eq!(imported[1].user, "alice");
     assert_eq!(imported[1].jump, None);
 
-    let exported = export_ssh_config_str(&ConfigFile { nodes: imported });
+    let exported = export_ssh_config_str(&ConfigFile { lang: None, nodes: imported });
     assert!(exported.contains("Host fresh"));
     assert!(exported.contains("IdentityFile ~/.ssh/id_fresh"));
     assert!(exported.contains("ProxyJump bastion"));
@@ -236,7 +242,7 @@ Host db-alias
     )
     .unwrap();
 
-    let existing = ConfigFile { nodes: Vec::new() };
+    let existing = ConfigFile { lang: None, nodes: Vec::new() };
     let (imported, skipped) =
         import_ssh_config_from_path(&ssh_dir.join("config"), &existing, tmp.path()).unwrap();
     assert_eq!(skipped, 0);
@@ -270,6 +276,7 @@ fn test_redact_config_passwords_preserves_env_and_masks_plaintext() {
     let n5 = mk_node("keynode", "10.0.0.5", None);
 
     let cfg = ConfigFile {
+        lang: None,
         nodes: vec![n1, n2, n3, n4, n5],
     };
     let redacted = redact_config_passwords_str(&cfg);
