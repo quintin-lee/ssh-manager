@@ -65,7 +65,7 @@ nodes:
 EOF
     run "${SSHM_BIN}" --config "$config" --validate
     [[ "$status" -eq 0 ]]
-    [[ "$output" == *"1 个节点"* ]]
+    [[ "$output" == *"1 nodes"* ]]
 }
 
 @test "port validation rejects invalid values" {
@@ -121,7 +121,7 @@ EOF
     local config="${WORK_DIR}/missing.yaml"
     run env SSH_MANAGER_CONFIG="${config}" "${SSHM_BIN}" --validate
     [[ "$status" -eq 1 ]]
-    [[ "$output" =~ "配置文件不存在" ]]
+    [[ "$output" =~ "Config file not found" ]]
     [[ ! -f "$config" ]]
 }
 
@@ -130,5 +130,5 @@ EOF
     echo "something: else" > "$config"
     run env SSH_MANAGER_CONFIG="${config}" "${SSHM_BIN}" --validate
     [[ "$status" -eq 1 ]]
-    [[ "$output" =~ "缺少 nodes: 头部" ]]
+    [[ "$output" =~ "Config missing nodes: header" ]]
 }
