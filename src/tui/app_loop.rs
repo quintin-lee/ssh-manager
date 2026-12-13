@@ -1361,8 +1361,15 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             }
             AppView::ConfigMenu => {
                 if let Some(state) = config_menu_state.as_mut() {
-                    handle_config_menu_key(key.code, state, &cfg, &resolved, &mut status_message);
-                    if view != AppView::ConfigMenu {
+                    let should_exit = handle_config_menu_key(
+                        key.code,
+                        state,
+                        &cfg,
+                        &resolved,
+                        &mut status_message,
+                    );
+                    if should_exit {
+                        view = AppView::List;
                         config_menu_state = None;
                     }
                 } else {
@@ -1662,36 +1669,36 @@ fn dispatch_modal_cmd(
     }
 }
 
-/// 处理配置菜单按键。
+/// 处理配置菜单按键。返回 true 表示应该退出配置菜单。
 fn handle_config_menu_key(
     key: KeyCode,
     state: &mut ConfigMenuState,
     cfg: &ConfigFile,
     resolved: &ResolvedConfig,
     status_message: &mut Option<String>,
-) {
+) -> bool {
     if state.editing {
         handle_config_edit_key(key, state, status_message);
-        return;
+        return false;
     }
 
     match key {
         KeyCode::Esc => {
             // 退出配置菜单，回到列表
-            *status_message = None;
+            true
         }
-        KeyCode::Char('q' | 'Q') => {
-            *status_message = None;
-        }
+        KeyCode::Char('q' | 'Q') => true,
         KeyCode::Up | KeyCode::Char('k' | 'K') => {
             if state.cursor > 0 {
                 state.cursor -= 1;
             }
+            false
         }
         KeyCode::Down | KeyCode::Char('j' | 'J') => {
             if state.cursor < state.items.len() - 1 {
                 state.cursor += 1;
             }
+            false
         }
         KeyCode::Enter => {
             match state.items[state.cursor] {
@@ -1703,10 +1710,9 @@ fn handle_config_menu_key(
                     }
                     // 保存后退出配置菜单
                     state.cursor = 0; // 重置，避免下次打开时选中 Save
+                    true
                 }
-                ConfigMenuItem::Cancel => {
-                    *status_message = None;
-                }
+                ConfigMenuItem::Cancel => true,
                 ConfigMenuItem::Lang | ConfigMenuItem::Theme | ConfigMenuItem::ProbeMode => {
                     state.editing = true;
                     state.input_text = match state.items[state.cursor] {
@@ -1732,60 +1738,68 @@ fn handle_config_menu_key(
                         .to_string(),
                         _ => String::new(),
                     };
+                    false
                 }
                 ConfigMenuItem::SidebarWidth => {
                     state.editing = true;
                     state.input_text = state.sidebar_width.to_string();
+                    false
                 }
             }
         }
-        KeyCode::Left | KeyCode::Char('h' | 'H') => match state.items[state.cursor] {
-            ConfigMenuItem::Lang => {
-                state.lang_index = if state.lang_index > 0 { 0 } else { 1 };
+        KeyCode::Left | KeyCode::Char('h' | 'H') => {
+            match state.items[state.cursor] {
+                ConfigMenuItem::Lang => {
+                    state.lang_index = if state.lang_index > 0 { 0 } else { 1 };
+                }
+                ConfigMenuItem::Theme => {
+                    state.theme_index = if state.theme_index > 0 {
+                        state.theme_index - 1
+                    } else {
+                        3
+                    };
+                }
+                ConfigMenuItem::ProbeMode => {
+                    state.probe_index = if state.probe_index > 0 {
+                        state.probe_index - 1
+                    } else {
+                        2
+                    };
+                }
+                ConfigMenuItem::SidebarWidth => {
+                    state.sidebar_width = state.sidebar_width.saturating_sub(5);
+                }
+                _ => {}
             }
-            ConfigMenuItem::Theme => {
-                state.theme_index = if state.theme_index > 0 {
-                    state.theme_index - 1
-                } else {
-                    3
-                };
+            false
+        }
+        KeyCode::Right | KeyCode::Char('l' | 'L') => {
+            match state.items[state.cursor] {
+                ConfigMenuItem::Lang => {
+                    state.lang_index = if state.lang_index < 1 { 1 } else { 0 };
+                }
+                ConfigMenuItem::Theme => {
+                    state.theme_index = if state.theme_index < 3 {
+                        state.theme_index + 1
+                    } else {
+                        0
+                    };
+                }
+                ConfigMenuItem::ProbeMode => {
+                    state.probe_index = if state.probe_index < 2 {
+                        state.probe_index + 1
+                    } else {
+                        0
+                    };
+                }
+                ConfigMenuItem::SidebarWidth => {
+                    state.sidebar_width = state.sidebar_width.saturating_add(5).min(90);
+                }
+                _ => {}
             }
-            ConfigMenuItem::ProbeMode => {
-                state.probe_index = if state.probe_index > 0 {
-                    state.probe_index - 1
-                } else {
-                    2
-                };
-            }
-            ConfigMenuItem::SidebarWidth => {
-                state.sidebar_width = state.sidebar_width.saturating_sub(5);
-            }
-            _ => {}
-        },
-        KeyCode::Right | KeyCode::Char('l' | 'L') => match state.items[state.cursor] {
-            ConfigMenuItem::Lang => {
-                state.lang_index = if state.lang_index < 1 { 1 } else { 0 };
-            }
-            ConfigMenuItem::Theme => {
-                state.theme_index = if state.theme_index < 3 {
-                    state.theme_index + 1
-                } else {
-                    0
-                };
-            }
-            ConfigMenuItem::ProbeMode => {
-                state.probe_index = if state.probe_index < 2 {
-                    state.probe_index + 1
-                } else {
-                    0
-                };
-            }
-            ConfigMenuItem::SidebarWidth => {
-                state.sidebar_width = state.sidebar_width.saturating_add(5).min(90);
-            }
-            _ => {}
-        },
-        _ => {}
+            false
+        }
+        _ => false,
     }
 }
 
