@@ -1,6 +1,5 @@
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
-use crate::t;
 use crate::ssh::sftp::{
     temp_download_path, NodeTransferOutcome, SftpClient, TransferProgress, TransferSummary,
 };
@@ -8,6 +7,7 @@ use crate::ssh::{
     exec_node_command_with_options, ConnectOptions, ExecIo, InteractionPrompt, SerializedPrompter,
     SharedBufferWriter,
 };
+use crate::t;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -116,13 +116,16 @@ pub async fn upload_path_to_node(
     on_progress: Option<&mut (dyn FnMut(TransferProgress) + Send)>,
 ) -> Result<TransferSummary, AppError> {
     if !local_path.exists() {
-        return Err(AppError::Message(format!(
-            "{}",
-            t!("transfer.local_path_not_found", "path", local_path.display().to_string())
+        return Err(AppError::Message(t!(
+            "transfer.local_path_not_found",
+            "path",
+            local_path.display().to_string()
         )));
     }
     if remote_path.trim().is_empty() {
-        return Err(AppError::Message(t!("transfer.remote_path_empty").to_string()));
+        return Err(AppError::Message(
+            t!("transfer.remote_path_empty").to_string(),
+        ));
     }
 
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -178,9 +181,10 @@ async fn exec_upload_file_fallback(
     opts: ConnectOptions,
 ) -> Result<u64, AppError> {
     if !local_path.is_file() {
-        return Err(AppError::Message(format!(
-            "{}",
-            t!("transfer.local_file_not_found", "path", local_path.display().to_string())
+        return Err(AppError::Message(t!(
+            "transfer.local_file_not_found",
+            "path",
+            local_path.display().to_string()
         )));
     }
     let meta = fs::metadata(local_path)?;
@@ -206,7 +210,13 @@ async fn exec_upload_file_fallback(
         return Err(AppError::Message(if stderr.is_empty() {
             t!("transfer.remote_upload_failed", "code", code.to_string()).to_string()
         } else {
-            t!("transfer.remote_upload_failed_stderr", "code", code.to_string(), "stderr", stderr)
+            t!(
+                "transfer.remote_upload_failed_stderr",
+                "code",
+                code.to_string(),
+                "stderr",
+                stderr
+            )
         }));
     }
 
@@ -256,7 +266,9 @@ pub async fn download_path_from_node(
     on_progress: Option<&mut (dyn FnMut(TransferProgress) + Send)>,
 ) -> Result<TransferSummary, AppError> {
     if remote_path.trim().is_empty() {
-        return Err(AppError::Message(t!("transfer.remote_source_empty").to_string()));
+        return Err(AppError::Message(
+            t!("transfer.remote_source_empty").to_string(),
+        ));
     }
 
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -340,7 +352,13 @@ async fn exec_download_file_fallback(
             Err(AppError::Message(if stderr.is_empty() {
                 t!("transfer.remote_download_failed", "code", code.to_string()).to_string()
             } else {
-                t!("transfer.remote_download_failed_stderr", "code", code.to_string(), "stderr", stderr)
+                t!(
+                    "transfer.remote_download_failed_stderr",
+                    "code",
+                    code.to_string(),
+                    "stderr",
+                    stderr
+                )
             }))
         }
         Err(err) => {

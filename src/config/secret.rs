@@ -75,7 +75,12 @@ pub fn run_secret_command(cmd: &str) -> Result<String, String> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            t!("err.secret_cmd_exit", "code", &format!("{:?}", out.status.code())).to_string()
+            t!(
+                "err.secret_cmd_exit",
+                "code",
+                &format!("{:?}", out.status.code())
+            )
+            .to_string()
         } else {
             stderr
         });

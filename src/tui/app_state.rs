@@ -1,7 +1,7 @@
 use crate::config::model::Node;
 use crate::error::AppError;
-use crate::t;
 use crate::ssh::jump::ConnectedChain;
+use crate::t;
 use crate::tui::input::TextInput;
 use crate::tui::render::{AuthPromptKind, AuthPromptModalState, SIDEBAR_WIDTH_DEFAULT_PCT};
 use crate::tui::session::SplitPane;
@@ -71,7 +71,9 @@ impl crate::ssh::auth::InteractionPrompt for TuiPrompter {
             prompt: prompt.to_string(),
         })? {
             AuthPromptReply::Text(s) => Ok(s),
-            AuthPromptReply::Bool(_) => Err(AppError::Message(t!("tui.invalid_cred_response").to_string())),
+            AuthPromptReply::Bool(_) => Err(AppError::Message(
+                t!("tui.invalid_cred_response").to_string(),
+            )),
         }
     }
 
@@ -80,7 +82,9 @@ impl crate::ssh::auth::InteractionPrompt for TuiPrompter {
             prompt: prompt.to_string(),
         })? {
             AuthPromptReply::Text(s) => Ok(s),
-            AuthPromptReply::Bool(_) => Err(AppError::Message(t!("tui.invalid_interactive_response").to_string())),
+            AuthPromptReply::Bool(_) => Err(AppError::Message(
+                t!("tui.invalid_interactive_response").to_string(),
+            )),
         }
     }
 
@@ -164,30 +168,32 @@ impl StatusToast {
 
     pub fn infer(text: impl Into<String>) -> Self {
         let s: String = text.into();
-        let level =
-            if s.contains("fail") || s.contains("error") || s.contains("reject") || s.contains("exception")
-            {
-                crate::tui::render::ToastLevel::Error
-            } else if s.contains("cannot")
-                || s.contains("please")
-                || s.contains("not allowed")
-                || s.contains("warning")
-                || s.contains("cancel")
-            {
-                crate::tui::render::ToastLevel::Warn
-            } else if s.contains("success")
-                || s.contains("copied")
-                || s.contains("saved")
-                || s.contains("exported")
-                || s.contains("opened")
-                || s.contains("broadcast")
-                || s.contains("deleted")
-                || s.contains("undone")
-            {
-                crate::tui::render::ToastLevel::Success
-            } else {
-                crate::tui::render::ToastLevel::Info
-            };
+        let level = if s.contains("fail")
+            || s.contains("error")
+            || s.contains("reject")
+            || s.contains("exception")
+        {
+            crate::tui::render::ToastLevel::Error
+        } else if s.contains("cannot")
+            || s.contains("please")
+            || s.contains("not allowed")
+            || s.contains("warning")
+            || s.contains("cancel")
+        {
+            crate::tui::render::ToastLevel::Warn
+        } else if s.contains("success")
+            || s.contains("copied")
+            || s.contains("saved")
+            || s.contains("exported")
+            || s.contains("opened")
+            || s.contains("broadcast")
+            || s.contains("deleted")
+            || s.contains("undone")
+        {
+            crate::tui::render::ToastLevel::Success
+        } else {
+            crate::tui::render::ToastLevel::Info
+        };
         Self::new(level, s)
     }
 }
@@ -310,10 +316,7 @@ pub fn handle_list_key_event(
     }
 
     if (ctrl && matches!(key.code, KeyCode::Char('r' | 'R'))) || key.code == KeyCode::F(5) {
-        return (
-            ListCommand::RefreshProbes,
-            Some(t!("tui.refreshing_probe")),
-        );
+        return (ListCommand::RefreshProbes, Some(t!("tui.refreshing_probe")));
     }
 
     if state.searching {
@@ -528,10 +531,7 @@ pub fn handle_list_key_event(
                 tree_rows.get(state.selected_idx),
                 Some(crate::tui::tree::TreeRow::GroupHeader { .. })
             ) {
-                (
-                    ListCommand::None,
-                    Some(t!("tui.delete_select_node")),
-                )
+                (ListCommand::None, Some(t!("tui.delete_select_node")))
             } else {
                 state.delete_mode = !state.delete_mode;
                 (ListCommand::None, None)
@@ -569,7 +569,11 @@ pub fn handle_list_key_event(
             );
             (
                 ListCommand::None,
-                Some(t!("tui.sidebar_width", "0", state.sidebar_width_pct.to_string())),
+                Some(t!(
+                    "tui.sidebar_width",
+                    "0",
+                    state.sidebar_width_pct.to_string()
+                )),
             )
         }
         KeyCode::Char('>' | '+' | '=') => {
@@ -579,14 +583,22 @@ pub fn handle_list_key_event(
             );
             (
                 ListCommand::None,
-                Some(t!("tui.sidebar_width", "0", state.sidebar_width_pct.to_string())),
+                Some(t!(
+                    "tui.sidebar_width",
+                    "0",
+                    state.sidebar_width_pct.to_string()
+                )),
             )
         }
         KeyCode::Char('0') => {
             state.sidebar_width_pct = SIDEBAR_WIDTH_DEFAULT_PCT;
             (
                 ListCommand::None,
-                Some(t!("tui.sidebar_reset_width", "pct", SIDEBAR_WIDTH_DEFAULT_PCT.to_string())),
+                Some(t!(
+                    "tui.sidebar_reset_width",
+                    "pct",
+                    SIDEBAR_WIDTH_DEFAULT_PCT.to_string()
+                )),
             )
         }
         KeyCode::Char('q' | 'Q') => (ListCommand::Quit, None),

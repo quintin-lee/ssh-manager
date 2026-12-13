@@ -3,8 +3,8 @@ use crate::config::secret::{
     expand_tilde, resolve_password_with, run_secret_command, SecretResult,
 };
 use crate::error::AppError;
-use crate::t;
 use crate::ssh::client::SshClientHandler;
+use crate::t;
 use russh::client::{Handle, KeyboardInteractiveAuthResponse};
 use russh_keys::agent::client::AgentClient;
 use russh_keys::key::PrivateKeyWithHashAlg;
@@ -99,7 +99,17 @@ impl InteractionPrompt for TtyPrompter {
         writeln!(
             stderr,
             "{}",
-            t!("ssh.auth.host_key_verify", "host", &host, "port", &port.to_string(), "key_type", key_type, "fingerprint", fingerprint)
+            t!(
+                "ssh.auth.host_key_verify",
+                "host",
+                &host,
+                "port",
+                &port.to_string(),
+                "key_type",
+                key_type,
+                "fingerprint",
+                fingerprint
+            )
         )?;
         for _ in 0..3 {
             let answer = self.prompt_text(t!("ssh.auth.prompt_yes_no").as_str())?;
@@ -156,7 +166,13 @@ async fn try_keyboard_interactive(
         Ok(Ok(r)) => r,
         Ok(Err(russh::Error::Disconnect | russh::Error::NoAuthMethod)) => return Ok(false),
         Ok(Err(e)) => return Err(e.into()),
-        Err(_) => return Err(AppError::Timeout(t!("auth.interactive_timeout", "user", user))),
+        Err(_) => {
+            return Err(AppError::Timeout(t!(
+                "auth.interactive_timeout",
+                "user",
+                user
+            )))
+        }
     };
 
     let mut used_initial = false;
@@ -215,10 +231,17 @@ async fn authenticate_key_file(
         Err(russh_keys::Error::KeyIsEncrypted) | Err(_) if passphrase_hint.is_empty() => {
             let prompt = format!("Enter passphrase for key '{}': ", key_path.display());
             let entered = prompter.prompt_secret(&prompt)?;
-            load_secret_key(key_path, Some(entered.as_str()))
-                .map_err(|e| AppError::AuthFailed(t!("auth.key_decrypt_failed", "e", e.to_string())))?
+            load_secret_key(key_path, Some(entered.as_str())).map_err(|e| {
+                AppError::AuthFailed(t!("auth.key_decrypt_failed", "e", e.to_string()))
+            })?
         }
-        Err(e) => return Err(AppError::AuthFailed(t!("auth.key_load_failed", "e", e.to_string()))),
+        Err(e) => {
+            return Err(AppError::AuthFailed(t!(
+                "auth.key_load_failed",
+                "e",
+                e.to_string()
+            )))
+        }
     };
 
     let key = Arc::new(key);
@@ -229,8 +252,9 @@ async fn authenticate_key_file(
     };
 
     for hash in hash_candidates {
-        let with_alg = PrivateKeyWithHashAlg::new(Arc::clone(&key), hash)
-            .map_err(|e| AppError::AuthFailed(t!("auth.key_sign_alg_init_failed", "e", e.to_string())))?;
+        let with_alg = PrivateKeyWithHashAlg::new(Arc::clone(&key), hash).map_err(|e| {
+            AppError::AuthFailed(t!("auth.key_sign_alg_init_failed", "e", e.to_string()))
+        })?;
         if handle.authenticate_publickey(user, with_alg).await? {
             return Ok(true);
         }
@@ -301,7 +325,11 @@ pub async fn authenticate_session(
             if !target.keypath.trim().is_empty() {
                 let key_path = expand_tilde(target.keypath.trim(), home);
                 if !key_path.is_file() {
-                    return Err(AppError::AuthFailed(t!("auth.key_file_not_found", "path", key_path.display().to_string())));
+                    return Err(AppError::AuthFailed(t!(
+                        "auth.key_file_not_found",
+                        "path",
+                        key_path.display().to_string()
+                    )));
                 }
                 if authenticate_key_file(handle, &target.user, &key_path, &resolved_pass, prompter)
                     .await?
@@ -362,7 +390,13 @@ pub async fn authenticate_keyboard_interactive_only(
     match try_keyboard_interactive(handle, &target.user, initial_pass, prompter).await {
         Ok(true) => Ok(()),
         Ok(false) | Err(AppError::Ssh(russh::Error::Disconnect | russh::Error::NoAuthMethod)) => {
-            Err(AppError::AuthFailed(t!("auth.auth_failed_user_host", "user", target.user, "host", target.host)))
+            Err(AppError::AuthFailed(t!(
+                "auth.auth_failed_user_host",
+                "user",
+                target.user,
+                "host",
+                target.host
+            )))
         }
         Err(e) => Err(e),
     }

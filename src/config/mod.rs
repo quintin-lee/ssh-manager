@@ -115,7 +115,10 @@ pub fn init_config_with_etc(
                 match fs::copy(&target, &user_conf) {
                     Ok(_) => {
                         let _ = enforce_permissions_600(&user_conf);
-                        notes.push(format!("Copied system config to user dir: {}", user_conf.display()));
+                        notes.push(format!(
+                            "Copied system config to user dir: {}",
+                            user_conf.display()
+                        ));
                         target = user_conf;
                     }
                     Err(_) => {
@@ -141,7 +144,11 @@ pub fn init_config_with_etc(
             if !explicit && !is_dir_readonly(user_conf_dir) {
                 target = user_conf;
             } else {
-                return Err(AppError::Message(t!("config.dir_not_writable", "path", parent.display().to_string())));
+                return Err(AppError::Message(t!(
+                    "config.dir_not_writable",
+                    "path",
+                    parent.display().to_string()
+                )));
             }
         }
         if let Some(p) = target.parent() {
@@ -192,16 +199,18 @@ pub fn enforce_permissions_600(path: &Path) -> Result<PermissionNote, AppError> 
     let current_uid = unsafe { libc::geteuid() };
 
     if path.starts_with("/etc/") && current_uid != 0 {
-        return Ok(PermissionNote::Notice(
-            t!("config.etc_notice").to_string(),
-        ));
+        return Ok(PermissionNote::Notice(t!("config.etc_notice").to_string()));
     }
 
     if file_uid == current_uid {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         Ok(PermissionNote::Ok)
     } else {
-        Ok(PermissionNote::Notice(t!("config.not_owner", "path", path.display().to_string())))
+        Ok(PermissionNote::Notice(t!(
+            "config.not_owner",
+            "path",
+            path.display().to_string()
+        )))
     }
 }
 

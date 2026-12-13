@@ -1,6 +1,6 @@
-use crate::t;
 use crate::config::model::{AuthType, Node, ProbeMode};
 use crate::error::AppError;
+use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormField {
@@ -227,14 +227,12 @@ impl NodeFormState {
         let port: u16 = if port_raw.is_empty() {
             22
         } else {
-            port_raw
-                .parse::<u16>()
-                .map_err(|_| AppError::ConfigValidation(t!("tui.invalid_port", "port_raw", port_raw)))?
+            port_raw.parse::<u16>().map_err(|_| {
+                AppError::ConfigValidation(t!("tui.invalid_port", "port_raw", port_raw))
+            })?
         };
         if port == 0 {
-            return Err(AppError::ConfigValidation(
-                t!("tui.port_range").to_string(),
-            ));
+            return Err(AppError::ConfigValidation(t!("tui.port_range").to_string()));
         }
 
         let group = self.get_field(FormField::Group).trim();
@@ -250,7 +248,11 @@ impl NodeFormState {
             "" | "pass" => AuthType::Pass,
             "key" => AuthType::Key,
             other => {
-                return Err(AppError::ConfigValidation(t!("tui.auth_type_invalid", "other", other)))
+                return Err(AppError::ConfigValidation(t!(
+                    "tui.auth_type_invalid",
+                    "other",
+                    other
+                )))
             }
         };
 
@@ -270,7 +272,11 @@ impl NodeFormState {
             "icmp" => Some(ProbeMode::Icmp),
             "none" => Some(ProbeMode::None),
             other => {
-                return Err(AppError::ConfigValidation(t!("tui.probe_mode_invalid", "other", other)))
+                return Err(AppError::ConfigValidation(t!(
+                    "tui.probe_mode_invalid",
+                    "other",
+                    other
+                )))
             }
         };
 

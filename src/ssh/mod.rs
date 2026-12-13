@@ -8,10 +8,10 @@ pub mod sftp_shell;
 pub mod transfer;
 
 use crate::config::model::{ConfigFile, Node};
-use crate::t;
 use crate::error::AppError;
 use crate::ssh::jump::{connect_session_chain, ConnectedChain};
 use crate::ssh::pty::{run_exec_session, run_interactive_session};
+use crate::t;
 use russh::client as russh_client;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -200,7 +200,11 @@ pub async fn run_node_with_forwards(
         for t in &_tunnels {
             eprintln!(
                 "{}",
-                t!("ssh.tunnel.listening", "local_addr", &t.local_addr.to_string())
+                t!(
+                    "ssh.tunnel.listening",
+                    "local_addr",
+                    &t.local_addr.to_string()
+                )
             );
         }
         for rg in &remote_guards {

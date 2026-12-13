@@ -1,4 +1,3 @@
-use crate::t;
 use crate::config::model::{parse_config_str, ConfigFile};
 use crate::config::secret::expand_tilde;
 use crate::config::writer::append_node_preserving_comments;
@@ -9,6 +8,7 @@ use crate::import_export::{
     redact_config_passwords_str,
 };
 use crate::probe::ProbeManager;
+use crate::t;
 use crate::tui::filter::VisibleNode;
 use crate::tui::form::FormField;
 use crate::tui::form::NodeFormState;
@@ -314,8 +314,7 @@ pub fn handle_export_io_key(
             }
             KeyCode::Char('3') => {
                 io_state.mode = IoInputMode::ExportFilePath;
-                io_state.prompt =
-                    t!("tui.export_yaml_prompt");
+                io_state.prompt = t!("tui.export_yaml_prompt");
                 io_state.input.clear();
                 io_state.input_cursor = 0;
             }
@@ -420,7 +419,11 @@ pub fn apply_ssh_config_import_from_path(
     cfg: &mut ConfigFile,
 ) -> Result<(String, bool), AppError> {
     if !src.is_file() {
-        return Err(AppError::Message(t!("tui.ssh_config_not_found", "path", src.display().to_string())));
+        return Err(AppError::Message(t!(
+            "tui.ssh_config_not_found",
+            "path",
+            src.display().to_string()
+        )));
     }
     let (imported, skipped) = import_ssh_config_from_path(src, cfg, home)?;
     if imported.is_empty() {
@@ -449,7 +452,15 @@ pub fn apply_ssh_config_import_from_path(
         String::new()
     };
     Ok((
-        t!("tui.imported_hosts", "src", src.display().to_string(), "count", imported.len().to_string(), "skipped_note", skipped_note),
+        t!(
+            "tui.imported_hosts",
+            "src",
+            src.display().to_string(),
+            "count",
+            imported.len().to_string(),
+            "skipped_note",
+            skipped_note
+        ),
         true,
     ))
 }
@@ -488,8 +499,7 @@ pub fn handle_import_io_key(
             }
             KeyCode::Char('3') => {
                 io_state.mode = IoInputMode::ImportSshConfigPath;
-                io_state.prompt =
-                    t!("tui.import_ssh_config_prompt");
+                io_state.prompt = t!("tui.import_ssh_config_prompt");
                 io_state.input.clear();
                 io_state.input_cursor = 0;
             }
@@ -696,11 +706,20 @@ pub fn load_snippets_for_config(config_path: &std::path::Path) -> SnippetsState 
     }
 
     let defaults = [
-        (t!("ui.snippet_system_load"), "uptime && free -h".to_string()),
+        (
+            t!("ui.snippet_system_load"),
+            "uptime && free -h".to_string(),
+        ),
         (t!("tui.snippet_disk_usage"), "df -hT".to_string()),
         (t!("tui.snippet_listen_ports"), "ss -tulpn".to_string()),
-        (t!("tui.snippet_recent_logs"), "journalctl -n 50 --no-pager".to_string()),
-        (t!("ui.snippet_failed_service"), "systemctl --failed".to_string()),
+        (
+            t!("tui.snippet_recent_logs"),
+            "journalctl -n 50 --no-pager".to_string(),
+        ),
+        (
+            t!("ui.snippet_failed_service"),
+            "systemctl --failed".to_string(),
+        ),
         (
             t!("tui.snippet_running_containers"),
             "docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"".to_string(),
@@ -772,7 +791,8 @@ pub fn handle_snippets_key(
                                 *status_message = Some(format!("Saved custom snippet: {title}"));
                             }
                             Err(e) => {
-                                *status_message = Some(t!("tui.save_snippet_failed", "e", e.to_string()));
+                                *status_message =
+                                    Some(t!("tui.save_snippet_failed", "e", e.to_string()));
                             }
                         }
                     }
@@ -869,10 +889,12 @@ pub fn handle_snippets_key(
                         }
                         match save_custom_snippets(state) {
                             Ok(()) => {
-                                *status_message = Some(format!("Deleted snippet: {}", removed.title));
+                                *status_message =
+                                    Some(format!("Deleted snippet: {}", removed.title));
                             }
                             Err(e) => {
-                                *status_message = Some(t!("tui.delete_sync_failed", "e", e.to_string()));
+                                *status_message =
+                                    Some(t!("tui.delete_sync_failed", "e", e.to_string()));
                             }
                         }
                     }
@@ -896,7 +918,13 @@ pub fn handle_snippets_key(
         KeyCode::Char('b' | 'B') => {
             if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 let sent = session_mgr.broadcast_command(&snip.command);
-                *status_message = Some(t!("tui.broadcast_sent", "name", snip.title, "count", sent.to_string()));
+                *status_message = Some(t!(
+                    "tui.broadcast_sent",
+                    "name",
+                    snip.title,
+                    "count",
+                    sent.to_string()
+                ));
             }
             *view = AppView::List;
         }

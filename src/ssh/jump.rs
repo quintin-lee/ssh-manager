@@ -1,12 +1,12 @@
 use crate::config::model::{AuthType, ConfigFile, Node};
 use crate::error::AppError;
-use crate::t;
 use crate::ssh::auth::{
     authenticate_keyboard_interactive_only, authenticate_session, AuthOutcome, AuthTarget,
     InteractionPrompt,
 };
 use crate::ssh::client::{HostKeyConfirmRequest, SshClientHandler};
 use crate::ssh::forward::{new_remote_forward_registry, RemoteForwardRegistry};
+use crate::t;
 use russh::client::{self, Handle};
 use std::collections::HashSet;
 use std::io;
@@ -43,7 +43,9 @@ fn parse_port(raw: &str) -> Result<u16, AppError> {
         .parse()
         .map_err(|_| AppError::JumpConfig(t!("ssh.jump.invalid_port", "raw", raw).to_string()))?;
     if port == 0 {
-        return Err(AppError::JumpConfig(t!("ssh.jump.port_cannot_be_zero").to_string()));
+        return Err(AppError::JumpConfig(
+            t!("ssh.jump.port_cannot_be_zero").to_string(),
+        ));
     }
     Ok(port)
 }
@@ -52,7 +54,9 @@ fn parse_inline_target(token: &str) -> Result<JumpSpec, AppError> {
     let (user, host_part) = if let Some((u, rest)) = token.split_once('@') {
         let u = u.trim();
         if u.is_empty() || rest.trim().is_empty() {
-            return Err(AppError::JumpConfig(t!("ssh.jump.invalid_address", "token", token).to_string()));
+            return Err(AppError::JumpConfig(
+                t!("ssh.jump.invalid_address", "token", token).to_string(),
+            ));
         }
         (Some(u.to_string()), rest.trim())
     } else {
@@ -60,18 +64,22 @@ fn parse_inline_target(token: &str) -> Result<JumpSpec, AppError> {
     };
 
     if let Some(after_open) = host_part.strip_prefix('[') {
-        let (addr, rest) = after_open
-            .split_once(']')
-            .ok_or_else(|| AppError::JumpConfig(t!("ssh.jump.invalid_ipv6", "token", token).to_string()))?;
+        let (addr, rest) = after_open.split_once(']').ok_or_else(|| {
+            AppError::JumpConfig(t!("ssh.jump.invalid_ipv6", "token", token).to_string())
+        })?;
         if addr.trim().is_empty() {
-            return Err(AppError::JumpConfig(t!("ssh.jump.invalid_host", "token", token).to_string()));
+            return Err(AppError::JumpConfig(
+                t!("ssh.jump.invalid_host", "token", token).to_string(),
+            ));
         }
         let port = if rest.is_empty() {
             22
         } else if let Some(p_str) = rest.strip_prefix(':') {
             parse_port(p_str)?
         } else {
-            return Err(AppError::JumpConfig(t!("ssh.jump.invalid_address", "token", token).to_string()));
+            return Err(AppError::JumpConfig(
+                t!("ssh.jump.invalid_address", "token", token).to_string(),
+            ));
         };
         return Ok(JumpSpec::Inline {
             user,
@@ -91,7 +99,9 @@ fn parse_inline_target(token: &str) -> Result<JumpSpec, AppError> {
     if let Some((host, p_str)) = host_part.split_once(':') {
         let host = host.trim();
         if host.is_empty() {
-            return Err(AppError::JumpConfig(t!("ssh.jump.invalid_host", "token", token).to_string()));
+            return Err(AppError::JumpConfig(
+                t!("ssh.jump.invalid_host", "token", token).to_string(),
+            ));
         }
         let port = parse_port(p_str.trim())?;
         return Ok(JumpSpec::Inline {
@@ -113,7 +123,9 @@ pub fn parse_jump_list(raw: &str) -> Result<Vec<JumpSpec>, AppError> {
     for part in raw.split(',') {
         let token = part.trim();
         if token.is_empty() {
-            return Err(AppError::JumpConfig(t!("ssh.jump.empty_item", "raw", raw).to_string()));
+            return Err(AppError::JumpConfig(
+                t!("ssh.jump.empty_item", "raw", raw).to_string(),
+            ));
         }
         let is_inline = token.contains('@')
             || token.contains(':')
@@ -136,9 +148,15 @@ fn find_unique_node_index(cfg: &ConfigFile, name: &str) -> Result<usize, AppErro
         .filter_map(|(i, n)| (n.name == name).then_some(i))
         .collect();
     match matches.len() {
-        0 => Err(AppError::JumpConfig(format!("Jump node '{name}' not found"))),
+        0 => Err(AppError::JumpConfig(format!(
+            "Jump node '{name}' not found"
+        ))),
         1 => Ok(matches[0]),
-        _ => Err(AppError::JumpConfig(t!("ssh.jump.duplicate_name", "name", name))),
+        _ => Err(AppError::JumpConfig(t!(
+            "ssh.jump.duplicate_name",
+            "name",
+            name
+        ))),
     }
 }
 
@@ -163,7 +181,11 @@ fn expand_node_jumps(
             JumpSpec::NodeRef(ref_name) => {
                 let target_idx = find_unique_node_index(cfg, &ref_name)?;
                 if visiting.contains(&target_idx) {
-                    return Err(AppError::JumpConfig(t!("ssh.jump.circular", "ref_name", ref_name)));
+                    return Err(AppError::JumpConfig(t!(
+                        "ssh.jump.circular",
+                        "ref_name",
+                        ref_name
+                    )));
                 }
                 let target = &cfg.nodes[target_idx];
                 visiting.insert(target_idx);
@@ -237,7 +259,9 @@ async fn connect_tcp_with_error(
         }
     };
     if addrs.is_empty() {
-        return Err(AppError::DnsResolution(format!("{host}: did not return a valid address")));
+        return Err(AppError::DnsResolution(format!(
+            "{host}: did not return a valid address"
+        )));
     }
 
     let mut last_err: Option<io::Error> = None;

@@ -180,7 +180,10 @@ Host direct
     assert_eq!(imported[1].user, "alice");
     assert_eq!(imported[1].jump, None);
 
-    let exported = export_ssh_config_str(&ConfigFile { lang: None, nodes: imported });
+    let exported = export_ssh_config_str(&ConfigFile {
+        lang: None,
+        nodes: imported,
+    });
     assert!(exported.contains("Host fresh"));
     assert!(exported.contains("IdentityFile ~/.ssh/id_fresh"));
     assert!(exported.contains("ProxyJump bastion"));
@@ -242,7 +245,10 @@ Host db-alias
     )
     .unwrap();
 
-    let existing = ConfigFile { lang: None, nodes: Vec::new() };
+    let existing = ConfigFile {
+        lang: None,
+        nodes: Vec::new(),
+    };
     let (imported, skipped) =
         import_ssh_config_from_path(&ssh_dir.join("config"), &existing, tmp.path()).unwrap();
     assert_eq!(skipped, 0);

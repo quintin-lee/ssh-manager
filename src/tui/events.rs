@@ -1,8 +1,8 @@
-use crate::t;
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
 use crate::history::HistoryEntry;
 use crate::ssh::ConnectOptions;
+use crate::t;
 use crate::tui::app_state::{ConnectCtx, ConnectingInfo, ListUiState, MouseAction};
 use crate::tui::render::{AppView, AuthPromptKind, WorkspaceLayout};
 use crate::tui::session::{
@@ -336,7 +336,13 @@ pub fn handle_workspace_mouse_event(
                 ) as u16;
                 list_state.sidebar_width_pct = new_pct;
                 let cols = crate::tui::render::compute_sidebar_width(layout.total_width, new_pct);
-                *status_message = Some(t!("tui.sidebar_width_cols", "new_pct", new_pct.to_string(), "cols", cols.to_string()));
+                *status_message = Some(t!(
+                    "tui.sidebar_width_cols",
+                    "new_pct",
+                    new_pct.to_string(),
+                    "cols",
+                    cols.to_string()
+                ));
                 return MouseAction::None;
             }
             if let Some(pane) = mouse_state.drag_pane {

@@ -1,9 +1,9 @@
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
-use crate::t;
 use crate::ssh::client::SshClientHandler;
 use crate::ssh::jump::ConnectedChain;
 use crate::ssh::{establish_connection, ConnectOptions, InteractionPrompt};
+use crate::t;
 use russh::client::Handle;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
@@ -214,10 +214,9 @@ impl SftpClient {
             .channel_open_session()
             .await
             .map_err(|e| AppError::Message(t!("sftp.open_channel_failed", "e", &e.to_string())))?;
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.request_subsystem_failed", "e", &e.to_string())))?;
+        channel.request_subsystem(true, "sftp").await.map_err(|e| {
+            AppError::Message(t!("sftp.request_subsystem_failed", "e", &e.to_string()))
+        })?;
         let session = SftpSession::new(channel.into_stream())
             .await
             .map_err(|e| AppError::Message(t!("sftp.init_session_failed", "e", &e.to_string())))?;
@@ -249,17 +248,27 @@ impl SftpClient {
     }
 
     pub async fn canonicalize(&self, path: &str) -> Result<String, AppError> {
-        self.session
-            .canonicalize(path)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.parse_path_failed", "path", &path, "e", &e.to_string())))
+        self.session.canonicalize(path).await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.parse_path_failed",
+                "path",
+                &path,
+                "e",
+                &e.to_string()
+            ))
+        })
     }
 
     pub async fn stat(&self, path: &str) -> Result<FileAttributes, AppError> {
-        self.session
-            .metadata(path)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.read_attrs_failed", "path", &path, "e", &e.to_string())))
+        self.session.metadata(path).await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.read_attrs_failed",
+                "path",
+                &path,
+                "e",
+                &e.to_string()
+            ))
+        })
     }
 
     pub async fn is_dir(&self, path: &str) -> bool {
@@ -270,19 +279,28 @@ impl SftpClient {
     }
 
     pub async fn try_exists(&self, path: &str) -> Result<bool, AppError> {
-        self.session
-            .try_exists(path)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.check_path_failed", "path", &path, "e", &e.to_string())))
+        self.session.try_exists(path).await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.check_path_failed",
+                "path",
+                &path,
+                "e",
+                &e.to_string()
+            ))
+        })
     }
 
     /// Read directory entries (excluding `.` and `..`), sorted with directories first.
     pub async fn list_dir(&self, path: &str) -> Result<Vec<SftpEntry>, AppError> {
-        let read_dir = self
-            .session
-            .read_dir(path)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.read_dir_failed", "path", &path, "e", &e.to_string())))?;
+        let read_dir = self.session.read_dir(path).await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.read_dir_failed",
+                "path",
+                &path,
+                "e",
+                &e.to_string()
+            ))
+        })?;
         let mut entries = Vec::new();
         for entry in read_dir {
             let name = entry.file_name();
@@ -305,10 +323,15 @@ impl SftpClient {
     }
 
     pub async fn mkdir(&self, path: &str) -> Result<(), AppError> {
-        self.session
-            .create_dir(path)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.create_dir_failed", "path", &path, "e", &e.to_string())))
+        self.session.create_dir(path).await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.create_dir_failed",
+                "path",
+                &path,
+                "e",
+                &e.to_string()
+            ))
+        })
     }
 
     /// Create remote directory components if they do not already exist.
@@ -345,17 +368,27 @@ impl SftpClient {
     }
 
     pub async fn remove_file(&self, path: &str) -> Result<(), AppError> {
-        self.session
-            .remove_file(path)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.delete_file_failed", "path", &path, "e", &e.to_string())))
+        self.session.remove_file(path).await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.delete_file_failed",
+                "path",
+                &path,
+                "e",
+                &e.to_string()
+            ))
+        })
     }
 
     pub async fn remove_dir(&self, path: &str) -> Result<(), AppError> {
-        self.session
-            .remove_dir(path)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.delete_dir_failed", "path", &path, "e", &e.to_string())))
+        self.session.remove_dir(path).await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.delete_dir_failed",
+                "path",
+                &path,
+                "e",
+                &e.to_string()
+            ))
+        })
     }
 
     /// Recursively remove a remote file or directory tree without async recursion boxing.
@@ -386,7 +419,15 @@ impl SftpClient {
 
     pub async fn rename(&self, old_path: &str, new_path: &str) -> Result<(), AppError> {
         self.session.rename(old_path, new_path).await.map_err(|e| {
-            AppError::Message(t!("sftp.rename_failed", "old_path", &old_path, "new_path", &new_path, "e", &e.to_string()))
+            AppError::Message(t!(
+                "sftp.rename_failed",
+                "old_path",
+                &old_path,
+                "new_path",
+                &new_path,
+                "e",
+                &e.to_string()
+            ))
         })
     }
 
@@ -395,10 +436,9 @@ impl SftpClient {
             permissions: Some(mode & 0o7777),
             ..Default::default()
         };
-        self.session
-            .set_metadata(path, attrs)
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.chmod_failed", "path", &path, "e", &e.to_string())))
+        self.session.set_metadata(path, attrs).await.map_err(|e| {
+            AppError::Message(t!("sftp.chmod_failed", "path", &path, "e", &e.to_string()))
+        })
     }
 
     pub async fn close(&self) -> Result<(), AppError> {
@@ -450,9 +490,11 @@ impl SftpClient {
         on_progress: &mut (dyn FnMut(u64, u64) + Send),
     ) -> Result<(u64, bool), AppError> {
         if !local.is_file() {
-            return Err(AppError::Message(
-                t!("sftp.local_file_not_found", "path", local.display().to_string())
-            ));
+            return Err(AppError::Message(t!(
+                "sftp.local_file_not_found",
+                "path",
+                local.display().to_string()
+            )));
         }
         if remote.trim().is_empty() {
             return Err(AppError::Message(t!("sftp.remote_path_empty").to_string()));
@@ -496,16 +538,23 @@ impl SftpClient {
                 .session
                 .open_with_flags(remote, OpenFlags::WRITE | OpenFlags::CREATE)
                 .await
-                .map_err(|e| AppError::Message(format!("SFTP open resume write failed ({remote}): {e}")))?;
-            rf.seek(SeekFrom::Start(resume_offset))
-                .await
-                .map_err(|e| AppError::Message(format!("SFTP seek resume offset failed ({remote}): {e}")))?;
+                .map_err(|e| {
+                    AppError::Message(format!("SFTP open resume write failed ({remote}): {e}"))
+                })?;
+            rf.seek(SeekFrom::Start(resume_offset)).await.map_err(|e| {
+                AppError::Message(format!("SFTP seek resume offset failed ({remote}): {e}"))
+            })?;
             rf
         } else {
-            self.session
-                .create(remote)
-                .await
-                .map_err(|e| AppError::Message(t!("sftp.open_write_failed", "remote", &remote, "e", &e.to_string())))?
+            self.session.create(remote).await.map_err(|e| {
+                AppError::Message(t!(
+                    "sftp.open_write_failed",
+                    "remote",
+                    &remote,
+                    "e",
+                    &e.to_string()
+                ))
+            })?
         };
 
         let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
@@ -523,17 +572,27 @@ impl SftpClient {
             if n == 0 {
                 break;
             }
-            remote_file
-                .write_all(&buf[..n])
-                .await
-                .map_err(|e| AppError::Message(t!("sftp.write_failed", "remote", &remote, "e", &e.to_string())))?;
+            remote_file.write_all(&buf[..n]).await.map_err(|e| {
+                AppError::Message(t!(
+                    "sftp.write_failed",
+                    "remote",
+                    &remote,
+                    "e",
+                    &e.to_string()
+                ))
+            })?;
             sent += n as u64;
             on_progress(sent, total);
         }
-        remote_file
-            .shutdown()
-            .await
-            .map_err(|e| AppError::Message(t!("sftp.close_remote_failed", "remote", &remote, "e", &e.to_string())))?;
+        remote_file.shutdown().await.map_err(|e| {
+            AppError::Message(t!(
+                "sftp.close_remote_failed",
+                "remote",
+                &remote,
+                "e",
+                &e.to_string()
+            ))
+        })?;
 
         #[cfg(unix)]
         {
@@ -597,7 +656,11 @@ impl SftpClient {
 
         let meta = self.stat(remote).await?;
         if meta.is_dir() {
-            return Err(AppError::Message(t!("sftp.remote_is_dir_download", "remote", remote)));
+            return Err(AppError::Message(t!(
+                "sftp.remote_is_dir_download",
+                "remote",
+                remote
+            )));
         }
         let total = meta.len();
 
@@ -652,7 +715,13 @@ impl SftpClient {
                         if !opts.resume {
                             let _ = fs::remove_file(&tmp_path);
                         }
-                        return Err(AppError::Message(t!("sftp.seek_resume_failed", "remote", remote, "e", e.to_string())));
+                        return Err(AppError::Message(t!(
+                            "sftp.seek_resume_failed",
+                            "remote",
+                            remote,
+                            "e",
+                            e.to_string()
+                        )));
                     }
                 }
                 f
@@ -662,9 +731,13 @@ impl SftpClient {
                 if !opts.resume {
                     let _ = fs::remove_file(&tmp_path);
                 }
-                return Err(AppError::Message(
-                    t!("sftp.open_read_failed", "remote", &remote, "e", &e.to_string())
-                ));
+                return Err(AppError::Message(t!(
+                    "sftp.open_read_failed",
+                    "remote",
+                    &remote,
+                    "e",
+                    &e.to_string()
+                )));
             }
         };
 
@@ -697,7 +770,13 @@ impl SftpClient {
                     if !opts.resume {
                         let _ = fs::remove_file(&tmp_path);
                     }
-                    return Err(AppError::Message(t!("sftp.read_failed", "remote", &remote, "e", &e.to_string())));
+                    return Err(AppError::Message(t!(
+                        "sftp.read_failed",
+                        "remote",
+                        &remote,
+                        "e",
+                        &e.to_string()
+                    )));
                 }
             }
         }
@@ -724,15 +803,18 @@ impl SftpClient {
         on_progress: &mut (dyn FnMut(TransferProgress) + Send),
     ) -> Result<TransferSummary, AppError> {
         if !local.exists() {
-            return Err(AppError::Message(t!("sftp.local_path_not_found", "path", local.display().to_string())));
+            return Err(AppError::Message(t!(
+                "sftp.local_path_not_found",
+                "path",
+                local.display().to_string()
+            )));
         }
 
         if local.is_file() {
             let target = if remote.ends_with('/') || self.is_dir(remote).await {
-                let name = local
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .ok_or_else(|| AppError::Message(t!("sftp.cannot_extract_filename").to_string()))?;
+                let name = local.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+                    AppError::Message(t!("sftp.cannot_extract_filename").to_string())
+                })?;
                 remote_join(remote, name)
             } else {
                 remote.to_string()
@@ -757,10 +839,18 @@ impl SftpClient {
         }
 
         if !local.is_dir() {
-            return Err(AppError::Message(t!("sftp.unsupported_local_path", "path", local.display().to_string())));
+            return Err(AppError::Message(t!(
+                "sftp.unsupported_local_path",
+                "path",
+                local.display().to_string()
+            )));
         }
         if !recursive {
-            return Err(AppError::Message(t!("sftp.local_path_is_dir", "path", local.display().to_string())));
+            return Err(AppError::Message(t!(
+                "sftp.local_path_is_dir",
+                "path",
+                local.display().to_string()
+            )));
         }
 
         let remote_root = if remote.ends_with('/') {
@@ -850,7 +940,11 @@ impl SftpClient {
         }
 
         if !recursive {
-            return Err(AppError::Message(t!("sftp.remote_path_is_dir", "remote", remote)));
+            return Err(AppError::Message(t!(
+                "sftp.remote_path_is_dir",
+                "remote",
+                remote
+            )));
         }
 
         let local_root = if local.exists() && local.is_dir() && remote != "/" {
@@ -928,14 +1022,17 @@ impl SftpClient {
                 .await;
         }
         if !local.exists() {
-            return Err(AppError::Message(t!("sftp.local_path_not_found", "path", local.display().to_string())));
+            return Err(AppError::Message(t!(
+                "sftp.local_path_not_found",
+                "path",
+                local.display().to_string()
+            )));
         }
         if local.is_file() {
             let target = if remote.ends_with('/') || self.is_dir(remote).await {
-                let name = local
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .ok_or_else(|| AppError::Message(t!("sftp.cannot_extract_filename").to_string()))?;
+                let name = local.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+                    AppError::Message(t!("sftp.cannot_extract_filename").to_string())
+                })?;
                 remote_join(remote, name)
             } else {
                 remote.to_string()
@@ -959,10 +1056,18 @@ impl SftpClient {
             });
         }
         if !local.is_dir() {
-            return Err(AppError::Message(t!("sftp.unsupported_local_path", "path", local.display().to_string())));
+            return Err(AppError::Message(t!(
+                "sftp.unsupported_local_path",
+                "path",
+                local.display().to_string()
+            )));
         }
         if !recursive {
-            return Err(AppError::Message(t!("sftp.local_path_is_dir", "path", local.display().to_string())));
+            return Err(AppError::Message(t!(
+                "sftp.local_path_is_dir",
+                "path",
+                local.display().to_string()
+            )));
         }
         let remote_root = if remote.ends_with('/') {
             let dir_name = local
@@ -1024,7 +1129,11 @@ impl SftpClient {
             });
         }
         if !recursive {
-            return Err(AppError::Message(t!("sftp.remote_path_is_dir", "remote", remote)));
+            return Err(AppError::Message(t!(
+                "sftp.remote_path_is_dir",
+                "remote",
+                remote
+            )));
         }
         let local_root = if local.exists() && local.is_dir() && remote != "/" {
             local.join(remote_basename(remote)?)

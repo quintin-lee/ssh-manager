@@ -115,16 +115,17 @@ where
     let opt = Option::<PortVal>::deserialize(deserializer)?;
     match opt {
         None => Ok(default_port()),
-        Some(PortVal::Int(v)) => u16::try_from(v)
-            .map_err(|_| serde::de::Error::custom(t!("config.port_out_of_range", "v", v.to_string()))),
+        Some(PortVal::Int(v)) => u16::try_from(v).map_err(|_| {
+            serde::de::Error::custom(t!("config.port_out_of_range", "v", v.to_string()))
+        }),
         Some(PortVal::Str(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 Ok(default_port())
             } else {
-                trimmed
-                    .parse::<u16>()
-                    .map_err(|_| serde::de::Error::custom(t!("config.invalid_port", "trimmed", trimmed)))
+                trimmed.parse::<u16>().map_err(|_| {
+                    serde::de::Error::custom(t!("config.invalid_port", "trimmed", trimmed))
+                })
             }
         }
     }
@@ -222,19 +223,32 @@ pub fn validate_config(cfg: &ConfigFile) -> Result<(), AppError> {
         let pos = idx + 1;
         if node.name.trim().is_empty() {
             return Err(AppError::ConfigValidation(
-                t!("err.config_validation.node_missing_name", "pos", &pos.to_string())
-                    .to_string(),
+                t!(
+                    "err.config_validation.node_missing_name",
+                    "pos",
+                    &pos.to_string()
+                )
+                .to_string(),
             ));
         }
         if node.host.trim().is_empty() {
             return Err(AppError::ConfigValidation(
-                t!("err.config_validation.node_missing_host", "name", &node.name)
-                    .to_string(),
+                t!(
+                    "err.config_validation.node_missing_host",
+                    "name",
+                    &node.name
+                )
+                .to_string(),
             ));
         }
         if node.port == 0 {
             return Err(AppError::ConfigValidation(
-                t!("err.config_validation.node_invalid_port", "name", &node.name).to_string(),
+                t!(
+                    "err.config_validation.node_invalid_port",
+                    "name",
+                    &node.name
+                )
+                .to_string(),
             ));
         }
         for rule in &node.forwards {

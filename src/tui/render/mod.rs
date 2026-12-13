@@ -1,8 +1,8 @@
 use crate::config::secret::is_secret_reference;
 use crate::error::VERSION;
-use crate::t;
 use crate::probe::resolve_probe_target;
 use crate::ssh::jump::resolve_jump_chain;
+use crate::t;
 use crate::tui::filter::{collect_group_counts, highlight_byte_ranges};
 use crate::tui::form::FormField;
 use crate::tui::input::clamp_char_boundary;
@@ -197,7 +197,11 @@ pub(crate) fn modal_block<'a>(title: impl AsRef<str> + 'a, theme: &ThemePalette)
         ))
 }
 
-pub(crate) fn keycap_spans<'a>(key: &str, label: impl AsRef<str>, theme: &ThemePalette) -> Vec<Span<'a>> {
+pub(crate) fn keycap_spans<'a>(
+    key: &str,
+    label: impl AsRef<str>,
+    theme: &ThemePalette,
+) -> Vec<Span<'a>> {
     let label = label.as_ref();
     let mut out = vec![Span::styled(
         format!(" {key} "),
@@ -433,7 +437,11 @@ fn render_tunnels_modal(
         hint_spans.extend(keycap_spans("ESC", t!("ui.tunnel.cancel_input"), theme));
     } else {
         hint_spans.extend(keycap_spans("↑↓", t!("ui.tunnel.select"), theme));
-        hint_spans.extend(keycap_spans("Enter/Space", t!("ui.tunnel.start_stop"), theme));
+        hint_spans.extend(keycap_spans(
+            "Enter/Space",
+            t!("ui.tunnel.start_stop"),
+            theme,
+        ));
         hint_spans.extend(keycap_spans("a", t!("ui.tunnel.new"), theme));
         hint_spans.extend(keycap_spans("s", t!("ui.tunnel.save_delete"), theme));
         hint_spans.extend(keycap_spans("d", t!("ui.tunnel.delete"), theme));
@@ -806,19 +814,34 @@ fn render_auth_prompt_modal(
             fingerprint,
         } => {
             let mut hints = keycap_spans("y/Enter", t!("ui.trust_save"), theme);
-            hints.extend(keycap_spans("n/ESC", t!("ui.trust_reject_disconnect"), theme));
+            hints.extend(keycap_spans(
+                "n/ESC",
+                t!("ui.trust_reject_disconnect"),
+                theme,
+            ));
             (
                 t!("ui.tofu.title"),
                 vec![
                     Line::from(Span::styled(
-                        t!("ui.tofu.first_connect", "host", host, "port", &port.to_string()),
+                        t!(
+                            "ui.tofu.first_connect",
+                            "host",
+                            host,
+                            "port",
+                            &port.to_string()
+                        ),
                         Style::default()
                             .fg(theme.yellow)
                             .add_modifier(Modifier::BOLD),
                     )),
                     Line::from(""),
                     kv_line(t!("ui.label.key_type"), key_type, theme.cyan, theme),
-                    kv_line(t!("ui.label.sha256_fingerprint"), fingerprint, theme.bold, theme),
+                    kv_line(
+                        t!("ui.label.sha256_fingerprint"),
+                        fingerprint,
+                        theme.bold,
+                        theme,
+                    ),
                     Line::from(""),
                     Line::from(hints),
                 ],
@@ -909,7 +932,15 @@ fn render_connecting_modal(
 ) {
     let (title, spin, elapsed_secs) = match ctx.connecting {
         Some(c) => (
-            t!("ui.connecting_node_title", "host", &c.node.name, "addr", &c.node.host, "port", &c.node.port.to_string()),
+            t!(
+                "ui.connecting_node_title",
+                "host",
+                &c.node.name,
+                "addr",
+                &c.node.host,
+                "port",
+                &c.node.port.to_string()
+            ),
             spinner_for(c.started_at),
             c.started_at.elapsed().as_secs(),
         ),
@@ -923,14 +954,21 @@ fn render_connecting_modal(
         )),
         ratatui::text::Line::from(""),
         ratatui::text::Line::from(Span::styled(
-            t!("ui.connecting_detail", "elapsed_secs", &elapsed_secs.to_string()),
+            t!(
+                "ui.connecting_detail",
+                "elapsed_secs",
+                &elapsed_secs.to_string()
+            ),
             Style::default().fg(theme.muted),
         )),
         ratatui::text::Line::from(""),
         ratatui::text::Line::from(keycap_spans("ESC", t!("ui.cancel_connection"), theme)),
     ];
     let block = Block::default()
-        .title(Span::styled(t!("ui.ssh_connection"), Style::default().fg(theme.bold)))
+        .title(Span::styled(
+            t!("ui.ssh_connection"),
+            Style::default().fg(theme.bold),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .style(Style::default().bg(theme.bg));
@@ -1138,7 +1176,17 @@ fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) ->
         }) => {
             let icon = if *collapsed { "▸" } else { "▾" };
             spans.push(Span::styled(
-                t!("ui.group_online", "icon", icon, "group", group, "up_count", &up_count.to_string(), "total", &total.to_string()),
+                t!(
+                    "ui.group_online",
+                    "icon",
+                    icon,
+                    "group",
+                    group,
+                    "up_count",
+                    &up_count.to_string(),
+                    "total",
+                    &total.to_string()
+                ),
                 Style::default()
                     .fg(group_badge_color(group, theme))
                     .add_modifier(Modifier::BOLD),
@@ -1157,7 +1205,15 @@ fn build_list_bottom_title<'a>(ctx: &RenderContext<'_>, theme: &ThemePalette) ->
                 }
             }
             spans.push(Span::styled(
-                t!("ui.group_filter", "grp", grp, "grp_up", &grp_up.to_string(), "grp_total", &grp_total.to_string()),
+                t!(
+                    "ui.group_filter",
+                    "grp",
+                    grp,
+                    "grp_up",
+                    &grp_up.to_string(),
+                    "grp_total",
+                    &grp_total.to_string()
+                ),
                 Style::default()
                     .fg(group_badge_color(grp, theme))
                     .add_modifier(Modifier::BOLD),
@@ -1656,7 +1712,15 @@ fn render_terminal_pane(
                 let rem = next_at
                     .saturating_duration_since(std::time::Instant::now())
                     .as_secs();
-                format!("{}", t!("ui.tab_exited_reconnect", "code", code.to_string(), "count", (tab.reconnect_attempts + 1).to_string(), "secs", rem.to_string()))
+                t!(
+                    "ui.tab_exited_reconnect",
+                    "code",
+                    code.to_string(),
+                    "count",
+                    (tab.reconnect_attempts + 1).to_string(),
+                    "secs",
+                    rem.to_string()
+                )
             } else {
                 format!("Exited({code}) · Enter/r to reconnect · Ctrl+W to close")
             }
@@ -1668,9 +1732,12 @@ fn render_terminal_pane(
                     .as_secs();
                 t!(
                     "ui.reconnect_error",
-                    "err", err,
-                    "attempts", &(tab.reconnect_attempts + 1).to_string(),
-                    "rem", &rem.to_string()
+                    "err",
+                    err,
+                    "attempts",
+                    &(tab.reconnect_attempts + 1).to_string(),
+                    "rem",
+                    &rem.to_string()
                 )
             } else {
                 t!("ui.reconnect_simple", "err", err)
@@ -1678,7 +1745,11 @@ fn render_terminal_pane(
         }
     };
     let scroll_note = if tab.screen.view_offset() > 0 {
-        t!("ui.scrollback", "count", &tab.screen.view_offset().to_string())
+        t!(
+            "ui.scrollback",
+            "count",
+            &tab.screen.view_offset().to_string()
+        )
     } else {
         String::new()
     };
@@ -1695,7 +1766,13 @@ fn render_terminal_pane(
             String::new()
         };
         if cm.search_typing {
-            t!("ui.search_match", "query", &cm.search_query, "match_info", &match_info)
+            t!(
+                "ui.search_match",
+                "query",
+                &cm.search_query,
+                "match_info",
+                &match_info
+            )
         } else if cm.anchor.is_some() {
             t!("ui.copy_mode_selection", "match_info", &match_info)
         } else {
@@ -1751,10 +1828,14 @@ fn render_terminal_pane(
             .unwrap_or(0);
         let conn_title = t!(
             "ui.connecting_node",
-            "spin", &spin,
-            "name", &tab.node.name,
-            "host", &tab.node.host,
-            "port", &tab.node.port.to_string()
+            "spin",
+            &spin,
+            "name",
+            &tab.node.name,
+            "host",
+            &tab.node.host,
+            "port",
+            &tab.node.port.to_string()
         );
         let msg = vec![
             Line::from(""),
@@ -1841,14 +1922,22 @@ fn render_inspector(
                         Style::default().fg(theme.green),
                     ),
                     Span::styled(
-                        t!("ui.offline", "count", &(total.saturating_sub(*up_count)).to_string()),
+                        t!(
+                            "ui.offline",
+                            "count",
+                            &(total.saturating_sub(*up_count)).to_string()
+                        ),
                         Style::default().fg(theme.muted),
                     ),
                 ]),
                 Line::from(vec![
                     Span::styled(t!("ui.expand_status"), Style::default().fg(theme.muted)),
                     Span::styled(
-                        if *collapsed { t!("ui.collapsed") } else { t!("ui.expanded") },
+                        if *collapsed {
+                            t!("ui.collapsed")
+                        } else {
+                            t!("ui.expanded")
+                        },
                         Style::default().fg(theme.yellow),
                     ),
                 ]),
@@ -1934,7 +2023,12 @@ fn render_inspector(
                     theme.bold,
                     theme,
                 ),
-                kv_line(t!("ui.group"), &n.group, group_badge_color(&n.group, theme), theme),
+                kv_line(
+                    t!("ui.group"),
+                    &n.group,
+                    group_badge_color(&n.group, theme),
+                    theme,
+                ),
                 kv_line(
                     t!("ui.address"),
                     &format!("{}@{}:{}", n.user, n.host, n.port),
@@ -1981,8 +2075,10 @@ fn render_inspector(
                     ]));
                 }
                 Ok(hops) => {
-                    let mut chain_spans =
-                        vec![Span::styled(t!("ui.local_node"), Style::default().fg(theme.muted))];
+                    let mut chain_spans = vec![Span::styled(
+                        t!("ui.local_node"),
+                        Style::default().fg(theme.muted),
+                    )];
                     for hop in &hops {
                         chain_spans.push(Span::styled(" ──▶ ", Style::default().fg(theme.yellow)));
                         let label = hop
@@ -2093,7 +2189,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 .border_style(Style::default().fg(theme.accent).bg(theme.surface))
                 .style(Style::default().bg(theme.surface))
                 .title(Span::styled(
-                    format!(" Command broadcast bar (will be sent to {active_cnt} active sessions) "),
+                    format!(
+                        " Command broadcast bar (will be sent to {active_cnt} active sessions) "
+                    ),
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
@@ -2145,7 +2243,15 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             (
                 dot,
                 color,
-                t!("ui.terminal_focus", "name", &tab.node.name, "host", &tab.node.host, "port", &tab.node.port.to_string())
+                t!(
+                    "ui.terminal_focus",
+                    "name",
+                    &tab.node.name,
+                    "host",
+                    &tab.node.host,
+                    "port",
+                    &tab.node.port.to_string()
+                ),
             )
         } else {
             ("○", theme.muted, t!("ui.no_active_terminal").to_string())
@@ -2162,7 +2268,17 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
                 (
                     icon,
                     group_badge_color(group, theme),
-                    t!("ui.group_online", "icon", icon, "group", group, "up_count", &up_count.to_string(), "total", &total.to_string())
+                    t!(
+                        "ui.group_online",
+                        "icon",
+                        icon,
+                        "group",
+                        group,
+                        "up_count",
+                        &up_count.to_string(),
+                        "total",
+                        &total.to_string()
+                    ),
                 )
             }
             Some(TreeRow::Node { visible: v, .. }) => {
@@ -2247,7 +2363,10 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, ctx: &RenderContext<'_>, the
             ("Alt+0".to_string(), t!("ui.details_short")),
         ];
         append_fitted_keycap_hints(&mut spans, &hints, avail, theme);
-    } else if is_terminal_focus {
+    } else if ctx
+        .sessions
+        .is_some_and(|s| s.focus == WorkspaceFocus::Sidebar)
+    {
         let hints = vec![
             ("Enter".to_string(), t!("ui.connect_short")),
             ("Alt+F".to_string(), "SFTP".to_string()),
@@ -2293,7 +2412,8 @@ fn append_fitted_keycap_hints<'a, K: AsRef<str> + Clone, V: AsRef<str> + Clone>(
 ) {
     let mut cur_w = 0usize;
     for (idx, (key, label)) in hints.iter().enumerate() {
-        let item_w = UnicodeWidthStr::width(key.as_ref()) + 2 + UnicodeWidthStr::width(label.as_ref()) + 2;
+        let item_w =
+            UnicodeWidthStr::width(key.as_ref()) + 2 + UnicodeWidthStr::width(label.as_ref()) + 2;
         if idx > 0 && cur_w + item_w > avail {
             if cur_w + 2 <= avail {
                 spans.push(Span::styled("…", Style::default().fg(theme.muted)));
@@ -2305,7 +2425,12 @@ fn append_fitted_keycap_hints<'a, K: AsRef<str> + Clone, V: AsRef<str> + Clone>(
     }
 }
 
-fn kv_line<'a>(label: impl AsRef<str>, value: &str, value_color: Color, theme: &ThemePalette) -> Line<'a> {
+fn kv_line<'a>(
+    label: impl AsRef<str>,
+    value: &str,
+    value_color: Color,
+    theme: &ThemePalette,
+) -> Line<'a> {
     let label = label.as_ref();
     Line::from(vec![
         Span::styled(
@@ -2364,7 +2489,12 @@ fn render_preview_modal(
             status_color,
             theme,
         ),
-        kv_line(t!("ui.auth_type"), n.auth_type.as_str(), theme.magenta, theme),
+        kv_line(
+            t!("ui.auth_type"),
+            n.auth_type.as_str(),
+            theme.magenta,
+            theme,
+        ),
         kv_line(
             t!("ui.keypath"),
             if n.keypath.is_empty() {
@@ -2406,7 +2536,13 @@ fn render_preview_modal(
     );
 }
 
-fn help_row<'a>(k1: impl AsRef<str>, d1: impl AsRef<str>, k2: impl AsRef<str>, d2: impl AsRef<str>, theme: &ThemePalette) -> Line<'a> {
+fn help_row<'a>(
+    k1: impl AsRef<str>,
+    d1: impl AsRef<str>,
+    k2: impl AsRef<str>,
+    d2: impl AsRef<str>,
+    theme: &ThemePalette,
+) -> Line<'a> {
     let k1 = k1.as_ref();
     let d1 = d1.as_ref();
     let k2 = k2.as_ref();
@@ -2538,7 +2674,13 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect, theme: &ThemePalette) {
             t!("ui.help_history_theme"),
             theme,
         ),
-        help_row("x / i", t!("ui.help_export_import"), "h / q", t!("ui.help_modal"), theme),
+        help_row(
+            "x / i",
+            t!("ui.help_export_import"),
+            "h / q",
+            t!("ui.help_modal"),
+            theme,
+        ),
         Line::from(""),
         Line::from(Span::styled(
             t!("ui.form_hint"),

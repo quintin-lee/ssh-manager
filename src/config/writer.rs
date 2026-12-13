@@ -306,16 +306,16 @@ pub fn replace_node_preserving_comments(
     let eol = detect_eol(content);
     let raw_lines = split_lines_preserving(content);
     let layout = scan_nodes_layout(&raw_lines);
-    let span = layout
-        .spans
-        .get(one_based_id - 1)
-        .copied()
-        .ok_or_else(|| {
-            AppError::ConfigValidation(
-                t!("err.config_validation.node_not_found", "id", &one_based_id.to_string())
-                    .to_string(),
+    let span = layout.spans.get(one_based_id - 1).copied().ok_or_else(|| {
+        AppError::ConfigValidation(
+            t!(
+                "err.config_validation.node_not_found",
+                "id",
+                &one_based_id.to_string()
             )
-        })?;
+            .to_string(),
+        )
+    })?;
 
     let block = render_node_block_with_layout(node, eol, layout.list_indent);
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
@@ -338,16 +338,16 @@ pub fn delete_node_preserving_comments(
     let eol = detect_eol(content);
     let raw_lines = split_lines_preserving(content);
     let layout = scan_nodes_layout(&raw_lines);
-    let span = layout
-        .spans
-        .get(one_based_id - 1)
-        .copied()
-        .ok_or_else(|| {
-            AppError::ConfigValidation(
-                t!("err.config_validation.node_not_found", "id", &one_based_id.to_string())
-                    .to_string(),
+    let span = layout.spans.get(one_based_id - 1).copied().ok_or_else(|| {
+        AppError::ConfigValidation(
+            t!(
+                "err.config_validation.node_not_found",
+                "id",
+                &one_based_id.to_string()
             )
-        })?;
+            .to_string(),
+        )
+    })?;
 
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
     let mut prev_blank = false;

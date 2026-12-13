@@ -239,7 +239,13 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
     init_i18n();
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
-        mk_node("Production App", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
+        mk_node(
+            "Production App",
+            "Prod",
+            "10.0.0.10",
+            "prod,api",
+            Some("bastion"),
+        ),
     ];
     let mut statuses = HashMap::new();
     statuses.insert(1usize, ProbeStatus::Up);
@@ -320,7 +326,13 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
     init_i18n();
     let nodes = vec![
         mk_node("bastion", "Infra", "1.2.3.4", "jump", None),
-        mk_node("Production App", "Prod", "10.0.0.10", "prod,api", Some("bastion")),
+        mk_node(
+            "Production App",
+            "Prod",
+            "10.0.0.10",
+            "prod,api",
+            Some("bastion"),
+        ),
     ];
     let mut statuses = HashMap::new();
     statuses.insert(1usize, ProbeStatus::Up);
@@ -1866,7 +1878,10 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
 
     // Verify RTT latency rendering in Inspector
     let n1 = mk_node("web-rtt", "Prod", "10.0.0.1", "web", None);
-    let cfg = ConfigFile { lang: None, nodes: vec![n1] };
+    let cfg = ConfigFile {
+        lang: None,
+        nodes: vec![n1],
+    };
     let mut statuses = HashMap::new();
     statuses.insert(1usize, ProbeStatus::Up);
     let mut latencies = HashMap::new();
@@ -1949,7 +1964,10 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
     );
     assert!(active.as_ref().unwrap().modal.reveal_secret);
 
-    let cfg = ConfigFile { lang: None, nodes: Vec::new() };
+    let cfg = ConfigFile {
+        lang: None,
+        nodes: Vec::new(),
+    };
     let statuses = HashMap::new();
     let theme = ThemePalette::by_name("tokyo-night").unwrap();
     let backend = TestBackend::new(90, 22);
@@ -2068,7 +2086,10 @@ async fn test_connecting_tab_render_and_cancel_abort() {
     assert!(mgr.has_connecting_tabs());
     assert_eq!(mgr.tabs[0].status, TabStatus::Connecting);
 
-    let cfg = ConfigFile { lang: None, nodes: vec![n1] };
+    let cfg = ConfigFile {
+        lang: None,
+        nodes: vec![n1],
+    };
     let visible = build_visible_nodes(&cfg.nodes, "", SortMode::Group, &HashMap::new());
     let tree_rows = build_tree_rows(
         &visible,
@@ -2361,7 +2382,10 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         StatusToast::infer("Connection failed: timeout").level,
         ToastLevel::Error
     );
-    assert_eq!(StatusToast::infer("please select node first").level, ToastLevel::Warn);
+    assert_eq!(
+        StatusToast::infer("please select node first").level,
+        ToastLevel::Warn
+    );
     assert_eq!(
         StatusToast::infer("copied 12 characters").level,
         ToastLevel::Success
@@ -2916,7 +2940,9 @@ fn test_sidebar_width_resize_and_split_pane_swap() {
         &mut mgr,
         &mut status,
     ));
-    assert!(status.as_deref().is_some_and(|s| s.contains("Not currently in split mode")));
+    assert!(status
+        .as_deref()
+        .is_some_and(|s| s.contains("Not currently in split mode")));
 
     // Add 2 tabs & enable Horizontal split, then Alt+X swaps primary and secondary
     let (tx1, _rx1) = mpsc::unbounded_channel();
@@ -3834,7 +3860,10 @@ fn test_tunnels_modal_render_and_key_workflow() {
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
-    assert!(rendered.contains("Port forwarding tunnel management"), "got:\n{rendered}");
+    assert!(
+        rendered.contains("Port forwarding tunnel management"),
+        "got:\n{rendered}"
+    );
     assert!(rendered.contains("Running"), "got:\n{rendered}");
     assert!(rendered.contains("127.0.0.1:1080"), "got:\n{rendered}");
 

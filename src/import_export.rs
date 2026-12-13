@@ -1,8 +1,8 @@
-use crate::t;
 use crate::config::model::{AuthType, ConfigFile, Node};
 use crate::config::secret::is_secret_reference;
 use crate::config::writer::append_node_preserving_comments;
 use crate::error::AppError;
+use crate::t;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use std::collections::HashSet;
@@ -381,8 +381,7 @@ pub fn import_ssh_config_str(ssh_cfg: &str, existing: &ConfigFile) -> (Vec<Node>
 /// Produce a redacted YAML string with plaintext `pass` values replaced by `***REDACTED***`.
 /// Secret references (`(env:VAR)`, `${VAR}`, `(cmd:...)`) are preserved as-is.
 pub fn redact_config_passwords_str(cfg: &ConfigFile) -> String {
-    let mut out =
-        String::from(t!("import.redacted_header"));
+    let mut out = t!("import.redacted_header");
     for node in &cfg.nodes {
         let mut masked = node.clone();
         let p = masked.pass.trim();
@@ -395,7 +394,7 @@ pub fn redact_config_passwords_str(cfg: &ConfigFile) -> String {
 }
 
 pub fn export_ssh_config_str(cfg: &ConfigFile) -> String {
-    let mut out = String::from(t!("import.generated_header"));
+    let mut out = t!("import.generated_header");
     for node in &cfg.nodes {
         out.push('\n');
         out.push_str(&format!("Host {}\n", node.name));
@@ -429,6 +428,5 @@ pub fn decode_config_base64(input: &str) -> Result<String, AppError> {
     let bytes = STANDARD
         .decode(cleaned.as_bytes())
         .map_err(|_| AppError::Message(t!("import.invalid_base64").to_string()))?;
-    String::from_utf8(bytes)
-        .map_err(|_| AppError::Message(t!("import.not_utf8").to_string()))
+    String::from_utf8(bytes).map_err(|_| AppError::Message(t!("import.not_utf8").to_string()))
 }

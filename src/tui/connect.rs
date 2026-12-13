@@ -2,11 +2,11 @@ use crate::config::model::{parse_config_str, ConfigFile, Node};
 use crate::config::writer::replace_node_preserving_comments;
 use crate::config::{backup_config, enforce_permissions_600, ResolvedConfig};
 use crate::error::AppError;
-use crate::t;
 use crate::history::{load_recent_connections, record_connection};
 use crate::probe::ProbeManager;
 use crate::ssh::jump::ConnectedChain;
 use crate::ssh::{parse_tunnel_rule, ConnectOptions};
+use crate::t;
 use crate::tui::app_state::{ConnectCtx, ConnectResultMsg, TuiPrompter};
 use crate::tui::input::TextInput;
 use crate::tui::render::{AppView, TunnelModalState, TunnelRow};
@@ -58,9 +58,12 @@ pub(crate) fn reconnect_tab_by_id(
     if session_mgr.begin_reconnect_tab(tab_id, abort_handle) {
         *status_message = Some(t!(
             "tui.reconnecting",
-            "0", node.name,
-            "1", node.host,
-            "2", node.port.to_string()
+            "0",
+            node.name,
+            "1",
+            node.host,
+            "2",
+            node.port.to_string()
         ));
     }
 }
@@ -141,9 +144,21 @@ pub(crate) fn attach_tab_from_established(
                     }
                 }
                 if let Some(warn) = first_warn {
-                    *status_message = Some(t!("tui.tab_opened_tunnels_partial", "started", started_cnt.to_string(), "warn", warn));
+                    *status_message = Some(t!(
+                        "tui.tab_opened_tunnels_partial",
+                        "started",
+                        started_cnt.to_string(),
+                        "warn",
+                        warn
+                    ));
                 } else if started_cnt > 0 {
-                    *status_message = Some(t!("tui.tab_opened_tunnels", "name", node.name.clone(), "started", started_cnt.to_string()));
+                    *status_message = Some(t!(
+                        "tui.tab_opened_tunnels",
+                        "name",
+                        node.name.clone(),
+                        "started",
+                        started_cnt.to_string()
+                    ));
                 } else {
                     *status_message = Some(t!("tui.tab_opened_simple", "name", node.name.clone()));
                 }
@@ -184,7 +199,10 @@ pub(crate) fn launch_ssh_from_established(
             *status_message = Some(t!("tui.session_exit_code", "c", c));
         }
         Err(err) => {
-            *status_message = Some(format!("Session error (exit code {}): {err}", err.exit_code()));
+            *status_message = Some(format!(
+                "Session error (exit code {}): {err}",
+                err.exit_code()
+            ));
         }
     }
     Ok(())
@@ -403,7 +421,13 @@ pub fn handle_tunnels_key(
                             {
                                 match rt.block_on(rrx) {
                                     Ok(Ok(info)) => {
-                                        *status_message = Some(t!("tui.tunnel_started_pair", "src", info.listen_display.clone(), "dst", info.target_display.clone()));
+                                        *status_message = Some(t!(
+                                            "tui.tunnel_started_pair",
+                                            "src",
+                                            info.listen_display.clone(),
+                                            "dst",
+                                            info.target_display.clone()
+                                        ));
                                     }
                                     Ok(Err(e)) => {
                                         state.error = Some(e.to_string());
@@ -504,7 +528,13 @@ pub fn handle_tunnels_key(
                 {
                     match rt.block_on(rrx) {
                         Ok(Ok(info)) => {
-                            *status_message = Some(t!("tui.tunnel_started_pair", "src", info.listen_display.clone(), "dst", info.target_display.clone()));
+                            *status_message = Some(t!(
+                                "tui.tunnel_started_pair",
+                                "src",
+                                info.listen_display.clone(),
+                                "dst",
+                                info.target_display.clone()
+                            ));
                         }
                         Ok(Err(e)) => {
                             state.error = Some(e.to_string());

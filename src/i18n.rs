@@ -1,6 +1,6 @@
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use serde_json::Value;
 
 /// 全局 i18n 单例，存储已加载的语言包。
 static I18N: OnceLock<I18n> = OnceLock::new();
@@ -20,7 +20,8 @@ impl I18n {
             locale: locale.to_string(),
             strings,
         };
-        I18N.set(i18n).map_err(|_| "i18n already initialized".to_string())?;
+        I18N.set(i18n)
+            .map_err(|_| "i18n already initialized".to_string())?;
         Ok(())
     }
 

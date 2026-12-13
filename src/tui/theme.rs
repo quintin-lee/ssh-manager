@@ -1,5 +1,5 @@
-use crate::t;
 use crate::error::AppError;
+use crate::t;
 use ratatui::style::Color;
 use std::fs;
 use std::path::{Path, PathBuf};

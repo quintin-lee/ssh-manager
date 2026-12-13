@@ -1,5 +1,5 @@
-use crate::t;
 use crate::ssh::sftp::format_byte_size;
+use crate::t;
 use crate::tui::input::TextInput;
 use crate::tui::sftp::model::{
     FileItem, SftpModalState, SftpPane, SftpPromptMode, SftpPromptState,
@@ -268,7 +268,11 @@ pub fn handle_sftp_key(
                 if item.is_dir {
                     state.status_line = Some(t!("ui.sftp.cannot_edit_dir"));
                 } else if item.size > crate::tui::sftp::worker::MAX_EDIT_FILE_BYTES {
-                    state.status_line = Some(t!("tui.sftp.file_too_large_edit", "size", format_byte_size(item.size)));
+                    state.status_line = Some(t!(
+                        "tui.sftp.file_too_large_edit",
+                        "size",
+                        format_byte_size(item.size)
+                    ));
                 } else {
                     let remote_path = crate::ssh::sftp::remote_join(&state.remote_cwd, &item.name);
                     state.status_line = Some(format!("Downloading to edit: {remote_path}..."));
@@ -552,7 +556,11 @@ pub fn render_sftp_modal(
     } else {
         t!("tui.sftp_ready")
     };
-    let reuse_tag = if state.reused_tab { t!("ui.sftp.reused_session") } else { String::new() };
+    let reuse_tag = if state.reused_tab {
+        t!("ui.sftp.reused_session")
+    } else {
+        String::new()
+    };
     // Path length varies greatly across platforms (macOS temp dir can reach /var/folders/...),
     // if not reserving width for status tail, tail "Ready / Reused session" will all be cropped.
     // Therefore allocate budget for local/remote paths by available width, truncate excess with ellipsis.
@@ -613,7 +621,11 @@ pub fn render_sftp_modal(
     // Bottom status.
     let status_text = state.status_line.as_deref().unwrap_or("");
     frame.render_widget(
-        Paragraph::new(status_text).block(Block::default().borders(Borders::TOP).title(t!("tui.sftp_status"))),
+        Paragraph::new(status_text).block(
+            Block::default()
+                .borders(Borders::TOP)
+                .title(t!("tui.sftp_status")),
+        ),
         rects.bottom,
     );
 
@@ -711,7 +723,15 @@ fn render_transfer_overlay(
         let speed = job.speed_bps;
         let eta = job.eta_secs.unwrap_or(0);
         let queued = state.queued_count();
-        let info = t!("tui.sftp_speed", "0", speed.to_string(), "1", eta.to_string(), "2", queued.to_string());
+        let info = t!(
+            "tui.sftp_speed",
+            "0",
+            speed.to_string(),
+            "1",
+            eta.to_string(),
+            "2",
+            queued.to_string()
+        );
         frame.render_widget(
             Paragraph::new(info),
             Rect {
@@ -736,7 +756,9 @@ fn render_sftp_prompt_overlay(
         Line::from(Span::styled(
             match prompt.mode {
                 SftpPromptMode::Mkdir => t!("tui.sftp_mkdir"),
-                SftpPromptMode::Rename { ref old_name } => t!("tui.sftp_rename", "0", old_name.clone()),
+                SftpPromptMode::Rename { ref old_name } => {
+                    t!("tui.sftp_rename", "0", old_name.clone())
+                }
                 SftpPromptMode::Chmod { ref target } => t!("tui.sftp_chmod", "0", target.clone()),
                 SftpPromptMode::GotoPath => t!("tui.sftp_goto"),
                 SftpPromptMode::ConfirmDelete { ref targets } => {
@@ -782,7 +804,8 @@ fn execute_sftp_prompt(
                             state.reload_local();
                             *status_message = Some(t!("tui.sftp_creating_local_dir", "name", name));
                         } else {
-                            *status_message = Some(t!("tui.sftp_create_local_dir_failed", "name", name));
+                            *status_message =
+                                Some(t!("tui.sftp_create_local_dir_failed", "name", name));
                         }
                     }
                     SftpPane::Remote => {
@@ -814,7 +837,13 @@ fn execute_sftp_prompt(
                     old: old_path,
                     new: new_path,
                 });
-                *status_message = Some(t!("tui.sftp_renaming", "old_name", old_name, "new_name", new_name));
+                *status_message = Some(t!(
+                    "tui.sftp_renaming",
+                    "old_name",
+                    old_name,
+                    "new_name",
+                    new_name
+                ));
             }
         }
         SftpPromptMode::Chmod { target } => {
@@ -829,7 +858,13 @@ fn execute_sftp_prompt(
                     path: path.clone(),
                     mode,
                 });
-                *status_message = Some(t!("tui.sftp_changing_mode", "path", path, "0", format!("{:03o}", mode)));
+                *status_message = Some(t!(
+                    "tui.sftp_changing_mode",
+                    "path",
+                    path,
+                    "0",
+                    format!("{:03o}", mode)
+                ));
             }
         }
         SftpPromptMode::GotoPath => {
@@ -998,7 +1033,11 @@ fn trigger_pane_transfer(
         } else {
             crate::tui::sftp::model::TransferDirection::Download
         },
-        if upload { t!("tui.sftp_upload") } else { t!("tui.sftp_download") },
+        if upload {
+            t!("tui.sftp_upload")
+        } else {
+            t!("tui.sftp_download")
+        },
         resume,
     );
 
@@ -1020,7 +1059,11 @@ fn trigger_pane_transfer(
             items: transfer_items,
             resume,
         });
-        *status_message = Some(t!("tui.sftp_uploading_files", "item_count", item_count.to_string()));
+        *status_message = Some(t!(
+            "tui.sftp_uploading_files",
+            "item_count",
+            item_count.to_string()
+        ));
     } else {
         let remote_items: Vec<(String, std::path::PathBuf)> = selected_names
             .iter()
@@ -1037,7 +1080,11 @@ fn trigger_pane_transfer(
             items: remote_items,
             resume,
         });
-        *status_message = Some(t!("tui.sftp_downloading_files", "remote_count", remote_count.to_string()));
+        *status_message = Some(t!(
+            "tui.sftp_downloading_files",
+            "remote_count",
+            remote_count.to_string()
+        ));
     }
 
     state.selected_mut(pane).clear();

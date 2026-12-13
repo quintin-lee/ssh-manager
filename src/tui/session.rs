@@ -1,4 +1,3 @@
-use crate::t;
 use crate::config::model::{ConfigFile, Node};
 use crate::error::AppError;
 use crate::ssh::jump::{connect_session_chain, ConnectedChain};
@@ -8,6 +7,7 @@ use crate::ssh::{
     stop_remote_forward, ConnectOptions, InteractionPrompt, RemoteTunnelHandle, TunnelHandle,
     TunnelRule,
 };
+use crate::t;
 use crate::tui::input::TextInput;
 use crate::tui::terminal::TermScreen;
 use russh::client as russh_client;
@@ -605,7 +605,7 @@ impl SessionManager {
 
     pub fn swap_split_panes(&mut self) -> Result<(), String> {
         if self.split_mode == SplitMode::Single || self.tabs.len() < 2 {
-            return Err(t!("tui.not_in_split_mode").into());
+            return Err(t!("tui.not_in_split_mode"));
         }
         std::mem::swap(&mut self.active_tab, &mut self.secondary_tab);
         Ok(())

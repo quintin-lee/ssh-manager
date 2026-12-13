@@ -1,6 +1,6 @@
 use crate::error::AppError;
-use crate::t;
 use crate::ssh::client::SshClientHandler;
+use crate::t;
 use russh::client::Handle;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -123,7 +123,11 @@ pub fn parse_tunnel_rule(raw: &str) -> Result<TunnelRule, AppError> {
     {
         return Ok(TunnelRule::Remote(parse_remote_forward(rest.trim())?));
     }
-    Err(AppError::JumpConfig(t!("ssh.forward.invalid_tunnel_rule", "raw", raw)))
+    Err(AppError::JumpConfig(t!(
+        "ssh.forward.invalid_tunnel_rule",
+        "raw",
+        raw
+    )))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -169,7 +173,9 @@ fn split_bracket_colons(raw: &str) -> Result<Vec<String>, AppError> {
             ']' if in_brackets => {
                 in_brackets = false;
                 if matches!(chars.peek(), Some(&c) if c != ':') {
-                    return Err(AppError::JumpConfig(format!("Invalid forward syntax: '{raw}'")));
+                    return Err(AppError::JumpConfig(format!(
+                        "Invalid forward syntax: '{raw}'"
+                    )));
                 }
             }
             ':' if !in_brackets => {
@@ -180,7 +186,9 @@ fn split_bracket_colons(raw: &str) -> Result<Vec<String>, AppError> {
         }
     }
     if in_brackets {
-        return Err(AppError::JumpConfig(format!("Unclosed IPv6 brackets: '{raw}'")));
+        return Err(AppError::JumpConfig(format!(
+            "Unclosed IPv6 brackets: '{raw}'"
+        )));
     }
     parts.push(cur);
     Ok(parts)
@@ -217,13 +225,21 @@ pub fn parse_local_forward(raw: &str) -> Result<LocalForwardSpec, AppError> {
             (bind, lp.as_str(), th.as_str(), tp.as_str())
         }
         _ => {
-            return Err(AppError::JumpConfig(t!("ssh.forward.invalid_local", "raw", raw)));
+            return Err(AppError::JumpConfig(t!(
+                "ssh.forward.invalid_local",
+                "raw",
+                raw
+            )));
         }
     };
 
     let target_host = target_host.trim();
     if target_host.is_empty() {
-        return Err(AppError::JumpConfig(t!("ssh.forward.local_missing_target", "raw", raw)));
+        return Err(AppError::JumpConfig(t!(
+            "ssh.forward.local_missing_target",
+            "raw",
+            raw
+        )));
     }
     let bind_port = parse_port_str(bind_port_str, true, &t!("ssh.forward.local_listen"))?;
     let target_port = parse_port_str(target_port_str, false, &t!("ssh.forward.remote_target"))?;
@@ -250,7 +266,11 @@ pub fn parse_dynamic_forward(raw: &str) -> Result<DynamicForwardSpec, AppError> 
             (bind, lp.as_str())
         }
         _ => {
-            return Err(AppError::JumpConfig(t!("ssh.forward.invalid_dynamic", "raw", raw)));
+            return Err(AppError::JumpConfig(t!(
+                "ssh.forward.invalid_dynamic",
+                "raw",
+                raw
+            )));
         }
     };
     let bind_port = parse_port_str(bind_port_str, true, &t!("ssh.forward.socks5_listen"))?;
@@ -279,13 +299,21 @@ pub fn parse_remote_forward(raw: &str) -> Result<RemoteForwardSpec, AppError> {
             (bind, rp.as_str(), lh.as_str(), lp.as_str())
         }
         _ => {
-            return Err(AppError::JumpConfig(t!("ssh.forward.invalid_remote", "raw", raw)));
+            return Err(AppError::JumpConfig(t!(
+                "ssh.forward.invalid_remote",
+                "raw",
+                raw
+            )));
         }
     };
 
     let target_host = target_host.trim();
     if target_host.is_empty() {
-        return Err(AppError::JumpConfig(t!("ssh.forward.remote_missing_target", "raw", raw)));
+        return Err(AppError::JumpConfig(t!(
+            "ssh.forward.remote_missing_target",
+            "raw",
+            raw
+        )));
     }
     let bind_port = parse_port_str(bind_port_str, true, &t!("ssh.forward.remote_listen"))?;
     let target_port = parse_port_str(target_port_str, false, &t!("ssh.forward.local_target"))?;
@@ -303,8 +331,16 @@ async fn bind_forward_listener(bind_addr: &str, bind_port: u16) -> Result<TcpLis
         .await
         .map_err(|e| {
             AppError::Message(
-                t!("ssh.forward.listen_failed", "bind_addr", bind_addr, "bind_port", &bind_port.to_string(), "e", &e.to_string())
-                    .to_string(),
+                t!(
+                    "ssh.forward.listen_failed",
+                    "bind_addr",
+                    bind_addr,
+                    "bind_port",
+                    &bind_port.to_string(),
+                    "e",
+                    &e.to_string()
+                )
+                .to_string(),
             )
         })?;
     Ok(listener)
@@ -479,19 +515,33 @@ pub async fn start_remote_forward(
                 }
             }
             return Err(AppError::Message(
-                t!("ssh.forward.remote_failed", "rport", &spec.bind_port.to_string(), "lhost", &spec.bind_addr.to_string(), "lport", &spec.bind_port.to_string(), "e", &e.to_string())
-                    .to_string(),
+                t!(
+                    "ssh.forward.remote_failed",
+                    "rport",
+                    &spec.bind_port.to_string(),
+                    "lhost",
+                    &spec.bind_addr.to_string(),
+                    "lport",
+                    &spec.bind_port.to_string(),
+                    "e",
+                    &e.to_string()
+                )
+                .to_string(),
             ));
         }
     };
 
     let bound_port = if spec.bind_port == 0 {
-        u16::try_from(returned)
-            .map_err(|_| {
-                AppError::Message(
-                    t!("ssh.forward.invalid_port", "returned", &returned.to_string()).to_string(),
+        u16::try_from(returned).map_err(|_| {
+            AppError::Message(
+                t!(
+                    "ssh.forward.invalid_port",
+                    "returned",
+                    &returned.to_string()
                 )
-            })?
+                .to_string(),
+            )
+        })?
     } else {
         spec.bind_port
     };

@@ -66,7 +66,10 @@ pub fn workspace_resize_sidebar(
         + delta)
         .clamp(SIDEBAR_WIDTH_MIN_PCT as i16, SIDEBAR_WIDTH_MAX_PCT as i16);
     list_state.sidebar_width_pct = next as u16;
-    *status_message = Some(format!("Left session tree width: {}%", list_state.sidebar_width_pct));
+    *status_message = Some(format!(
+        "Left session tree width: {}%",
+        list_state.sidebar_width_pct
+    ));
 }
 
 /// Toggle the compose/broadcast bar focus.

@@ -2,10 +2,10 @@ use crate::config::model::{parse_config_str, ConfigFile};
 use crate::config::writer::delete_node_preserving_comments;
 use crate::config::{backup_config, enforce_permissions_600, ResolvedConfig};
 use crate::error::AppError;
-use crate::t;
 use crate::history::{default_history_path, load_recent_connections, record_connection};
 use crate::probe::{resolve_probe_target, ProbeManager};
 use crate::ssh::default_known_hosts_path;
+use crate::t;
 use crate::tui::app_state::{
     current_unix_ts, handle_list_key_event, ListCommand, ListUiState, MouseAction, StatusToast,
     TuiMutationState,
@@ -344,6 +344,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
             if let Some(tab_id) = msg.tab_id {
                 match msg.result {
                     Ok(chain) => {
+                        // 清除全屏"连接中"覆盖层（宽屏标签页模式下也设置了 connecting）
+                        if list_state
+                            .connecting
+                            .as_ref()
+                            .is_some_and(|c| c.node.name == msg.node.name)
+                        {
+                            list_state.connecting = None;
+                        }
                         let still_waiting = session_mgr
                             .tabs
                             .iter()
@@ -366,8 +374,21 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                         }
                     }
                     Err(err) => {
+                        if list_state
+                            .connecting
+                            .as_ref()
+                            .is_some_and(|c| c.node.name == msg.node.name)
+                        {
+                            list_state.connecting = None;
+                        }
                         if session_mgr.mark_tab_error(tab_id, err.to_string()) {
-                            status_message = Some(t!("tui.connect_failed_node", "name", msg.node.name, "err", err));
+                            status_message = Some(t!(
+                                "tui.connect_failed_node",
+                                "name",
+                                msg.node.name,
+                                "err",
+                                err
+                            ));
                         }
                     }
                 }
@@ -473,8 +494,11 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 match action {
                     MouseAction::Copied(text) => {
                         copy_to_clipboard(&text);
-                        status_message =
-                            Some(t!("tui.copied_chars", "count", text.chars().count().to_string()));
+                        status_message = Some(t!(
+                            "tui.copied_chars",
+                            "count",
+                            text.chars().count().to_string()
+                        ));
                     }
                     MouseAction::ConnectSelected => {
                         if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
@@ -731,7 +755,13 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 &mut status_message,
                             );
                         } else {
-                            status_message = Some(t!("tui.history_node_gone", "name", entry.name, "host", entry.host));
+                            status_message = Some(t!(
+                                "tui.history_node_gone",
+                                "name",
+                                entry.name,
+                                "host",
+                                entry.host
+                            ));
                             view = AppView::List;
                         }
                     } else {
@@ -759,8 +789,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if let Some(p) = ThemePalette::by_name(chosen) {
                         theme = p;
                         if resolved.read_only || save_theme(&resolved.path, chosen).is_err() {
-                            status_message =
-                                Some(format!("Theme switched to: {} (read-only mode not persisted)", theme.label));
+                            status_message = Some(format!(
+                                "Theme switched to: {} (read-only mode not persisted)",
+                                theme.label
+                            ));
                         } else {
                             status_message = Some(format!("Theme switched to: {}", theme.label));
                         }
@@ -937,7 +969,11 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     PaletteAction::ResetSidebarWidth => {
                         list_state.sidebar_width_pct = SIDEBAR_WIDTH_DEFAULT_PCT;
-                        status_message = Some(t!("tui.sidebar_reset", "pct", SIDEBAR_WIDTH_DEFAULT_PCT.to_string()));
+                        status_message = Some(t!(
+                            "tui.sidebar_reset",
+                            "pct",
+                            SIDEBAR_WIDTH_DEFAULT_PCT.to_string()
+                        ));
                         None
                     }
                     PaletteAction::ToggleComposeBar => {
@@ -953,10 +989,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             if let Some(tab) = session_mgr.focused_tab_mut() {
                                 tab.screen.enter_copy_mode(false);
                                 session_mgr.focus = WorkspaceFocus::Terminal;
-                                status_message = Some(
-                                    t!("tui.copy_mode_entered")
-                                        .to_string(),
-                                );
+                                status_message = Some(t!("tui.copy_mode_entered").to_string());
                             }
                         } else {
                             status_message = Some(t!("tui.need_session_tab"));
@@ -977,7 +1010,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                         Some(format!("Terminal log saved: {}", path.display()));
                                 }
                                 Err(e) => {
-                                    status_message = Some(t!("tui.save_log_failed", "e", e.to_string()));
+                                    status_message =
+                                        Some(t!("tui.save_log_failed", "e", e.to_string()));
                                 }
                             }
                         } else {
@@ -1021,7 +1055,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     }
                     PaletteAction::ToggleAutoReconnect => {
                         if let Some((name, enabled)) = session_mgr.toggle_focused_auto_reconnect() {
-                            status_message = Some(t!("tui.auto_reconnect_toggle", "state", if enabled { t!("tui.enabled") } else { t!("tui.disabled") }, "name", name));
+                            status_message = Some(t!(
+                                "tui.auto_reconnect_toggle",
+                                "state",
+                                if enabled {
+                                    t!("tui.enabled")
+                                } else {
+                                    t!("tui.disabled")
+                                },
+                                "name",
+                                name
+                            ));
                         } else {
                             status_message = Some(t!("tui.need_session_tab"));
                         }
@@ -1108,7 +1152,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             if !cmd_text.is_empty() {
                                 let sent = session_mgr.broadcast_command(&cmd_text);
                                 session_mgr.compose_input.clear();
-                                status_message = Some(format!("Broadcast command to {sent} active sessions"));
+                                status_message =
+                                    Some(format!("Broadcast command to {sent} active sessions"));
                             }
                         }
                         _ => {
@@ -1132,7 +1177,11 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             match action {
                                 TerminalCopyAction::Copied(text) => {
                                     copy_to_clipboard(&text);
-                                    status_message = Some(t!("tui.copied_chars", "count", text.chars().count().to_string()));
+                                    status_message = Some(t!(
+                                        "tui.copied_chars",
+                                        "count",
+                                        text.chars().count().to_string()
+                                    ));
                                 }
                                 TerminalCopyAction::SaveLog => {
                                     let log_dir = home.join(".cache").join("ssh-manager");
@@ -1144,11 +1193,14 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                         ts,
                                     ) {
                                         Ok(path) => {
-                                            status_message =
-                                                Some(format!("Terminal log saved: {}", path.display()));
+                                            status_message = Some(format!(
+                                                "Terminal log saved: {}",
+                                                path.display()
+                                            ));
                                         }
                                         Err(e) => {
-                                            status_message = Some(t!("tui.save_log_failed", "e", e.to_string()));
+                                            status_message =
+                                                Some(t!("tui.save_log_failed", "e", e.to_string()));
                                         }
                                     }
                                 }
@@ -1230,9 +1282,11 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                             if key.code == KeyCode::Esc {
                                 if has_connected {
                                     session_mgr.cancel_reconnect_schedule(tab_id);
-                                    status_message = Some(format!("Cancelled reconnect: {}", node.name));
+                                    status_message =
+                                        Some(format!("Cancelled reconnect: {}", node.name));
                                 } else if let Some(closed) = session_mgr.close_focused_tab() {
-                                    status_message = Some(format!("Cancelled connection: {closed}"));
+                                    status_message =
+                                        Some(format!("Cancelled connection: {closed}"));
                                 }
                             }
                         }
@@ -1467,7 +1521,8 @@ fn dispatch_mutation_cmd(
                             *cfg = parsed;
                             probe_mgr.clear();
                         }
-                        *status_message = Some(format!("Deleted node: {} (u to undo)", v.node.name));
+                        *status_message =
+                            Some(format!("Deleted node: {} (u to undo)", v.node.name));
                         list_state.selected_idx = list_state
                             .selected_idx
                             .min(cfg.nodes.len().saturating_sub(1));

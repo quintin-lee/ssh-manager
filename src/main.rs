@@ -1,7 +1,6 @@
 use clap::Parser;
 use serde::Serialize;
 use ssh_manager::cli::{print_help, CliArgs, OutputFormat};
-use ssh_manager::t;
 use ssh_manager::config::model::{
     node_matches_filter, parse_config_str, validate_config_str, ConfigFile, Node,
 };
@@ -19,6 +18,7 @@ use ssh_manager::ssh::{
     ConnectOptions, ExecIo, ForwardConfig, SessionIo, SftpClient, TransferProgress, TtyPrompter,
     TunnelRule, TunnelSessionMode,
 };
+use ssh_manager::t;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -159,9 +159,7 @@ fn run() -> Result<i32, AppError> {
         || args.get.is_some();
 
     if args.keyword.is_none() && has_tunnel_or_ops {
-        return Err(AppError::Message(
-            t!("ui.cli.keyword_required").to_string(),
-        ));
+        return Err(AppError::Message(t!("ui.cli.keyword_required").to_string()));
     }
 
     let resolved = init_config(args.config.as_deref(), env_conf.as_deref(), &home, &cwd)?;
@@ -217,7 +215,11 @@ fn handle_import_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
         PathBuf::from(raw)
     };
     if !ssh_path.is_file() {
-        return Err(AppError::Message(t!("cli.ssh_config_not_found", "path", ssh_path.display().to_string())));
+        return Err(AppError::Message(t!(
+            "cli.ssh_config_not_found",
+            "path",
+            ssh_path.display().to_string()
+        )));
     }
 
     let resolved = init_config(
@@ -407,7 +409,19 @@ fn handle_put_matched(
         }
         println!(
             "{}",
-            t!("cli.uploaded_summary", "local", local.display().to_string(), "host", node.name.clone(), "remote", remote.clone(), "count", summary.files.to_string(), "bytes", summary.bytes.to_string())
+            t!(
+                "cli.uploaded_summary",
+                "local",
+                local.display().to_string(),
+                "host",
+                node.name.clone(),
+                "remote",
+                remote.clone(),
+                "count",
+                summary.files.to_string(),
+                "bytes",
+                summary.bytes.to_string()
+            )
         );
         return Ok(0);
     }
@@ -433,12 +447,20 @@ fn handle_put_matched(
         OutputFormat::Text => {
             for o in &outcomes {
                 if o.ok {
-                    println!("{}", t!("cli.uploaded_node_summary", "node", o.node.clone(), "count", o.files.to_string(), "bytes", o.bytes.to_string()));
-                } else if let Some(err) = &o.error {
-                    eprintln!(
+                    println!(
                         "{}",
-                        t!("cli.upload_failed", "node", &o.node, "err", err)
+                        t!(
+                            "cli.uploaded_node_summary",
+                            "node",
+                            o.node.clone(),
+                            "count",
+                            o.files.to_string(),
+                            "bytes",
+                            o.bytes.to_string()
+                        )
                     );
+                } else if let Some(err) = &o.error {
+                    eprintln!("{}", t!("cli.upload_failed", "node", &o.node, "err", err));
                 }
             }
         }
@@ -455,7 +477,11 @@ fn handle_get_matched(
 ) -> Result<i32, AppError> {
     let count = matches.len();
     if count != 1 {
-        return Err(AppError::Message(t!("cli.get_needs_unique", "count", count.to_string())));
+        return Err(AppError::Message(t!(
+            "cli.get_needs_unique",
+            "count",
+            count.to_string()
+        )));
     }
     let (_idx, node) = matches[0];
     let get_args = args.get.as_ref().unwrap();
@@ -484,7 +510,19 @@ fn handle_get_matched(
     }
     println!(
         "{}",
-        t!("cli.downloaded_summary", "host", node.name.clone(), "remote", remote.clone(), "local", local.display().to_string(), "count", summary.files.to_string(), "bytes", summary.bytes.to_string())
+        t!(
+            "cli.downloaded_summary",
+            "host",
+            node.name.clone(),
+            "remote",
+            remote.clone(),
+            "local",
+            local.display().to_string(),
+            "count",
+            summary.files.to_string(),
+            "bytes",
+            summary.bytes.to_string()
+        )
     );
     Ok(0)
 }
@@ -497,7 +535,11 @@ fn handle_sftp_matched(
 ) -> Result<i32, AppError> {
     let count = matches.len();
     if count != 1 {
-        return Err(AppError::Message(t!("cli.sftp_needs_unique", "count", count.to_string())));
+        return Err(AppError::Message(t!(
+            "cli.sftp_needs_unique",
+            "count",
+            count.to_string()
+        )));
     }
     let (_idx, node) = matches[0];
     let known_hosts = default_known_hosts_path(home);
@@ -557,7 +599,10 @@ fn handle_exec_matched(
                 print_prefixed_output(&outcome.name, &outcome.stdout, false);
                 print_prefixed_output(&outcome.name, &outcome.stderr, true);
                 if let Some(err) = &outcome.error {
-                    eprintln!("{}", t!("cli.error_node", "node", &outcome.name, "err", err));
+                    eprintln!(
+                        "{}",
+                        t!("cli.error_node", "node", &outcome.name, "err", err)
+                    );
                 } else if outcome.exit_code != 0 && outcome.stderr.trim().is_empty() {
                     eprintln!(
                         "{}",
@@ -592,10 +637,7 @@ fn handle_interactive_matched(
 ) -> Result<i32, AppError> {
     let count = matches.len();
     if count > 1 && (args.command.is_empty() || args.format == OutputFormat::Text) {
-        println!(
-            "{}",
-            t!("cli.found_nodes", "count", &count.to_string())
-        );
+        println!("{}", t!("cli.found_nodes", "count", &count.to_string()));
         for (idx, node) in matches {
             println!(
                 "  [{}] {} ({}:{}) [{}]",
@@ -606,10 +648,7 @@ fn handle_interactive_matched(
                 node.group
             );
         }
-        println!(
-            "\n{}",
-            t!("cli.run_interactive")
-        );
+        println!("\n{}", t!("cli.run_interactive"));
         return Ok(1);
     }
 

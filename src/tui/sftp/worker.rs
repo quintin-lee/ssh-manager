@@ -1,6 +1,6 @@
-use crate::t;
 use crate::ssh::sftp::{format_byte_size, SftpClient, TransferOptions, TransferProgress};
 use crate::ssh::ConnectOptions;
+use crate::t;
 use crate::tui::session::SftpReqTx;
 use crate::tui::sftp::model::{FileItem, SftpModalState, SftpWorkerCmd, SftpWorkerEvent};
 use crate::tui::{AuthPromptRequest, TuiPrompter};
@@ -129,7 +129,11 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::ListRemote(path) => {
                 let resolved = client.canonicalize(&path).await.unwrap_or(path);
                 if !client.is_dir(&resolved).await {
-                    let _ = ev_tx.send(SftpWorkerEvent::Error(t!("tui.sftp_remote_not_dir", "resolved", resolved)));
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(t!(
+                        "tui.sftp_remote_not_dir",
+                        "resolved",
+                        resolved
+                    )));
                     continue;
                 }
                 match client.list_dir(&resolved).await {
@@ -209,7 +213,21 @@ pub(crate) async fn run_sftp_worker_loop(
                 } else {
                     let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                         job_id,
-                        summary: t!("tui.sftp_upload_done", "verb", if resume { t!("tui.sftp_resume") } else { t!("tui.sftp_upload") }, "total_items", total_items.to_string(), "total_files", total_files.to_string(), "size", format_byte_size(total_bytes)),
+                        summary: t!(
+                            "tui.sftp_upload_done",
+                            "verb",
+                            if resume {
+                                t!("tui.sftp_resume")
+                            } else {
+                                t!("tui.sftp_upload")
+                            },
+                            "total_items",
+                            total_items.to_string(),
+                            "total_files",
+                            total_files.to_string(),
+                            "size",
+                            format_byte_size(total_bytes)
+                        ),
                     });
                 }
             }
@@ -278,7 +296,21 @@ pub(crate) async fn run_sftp_worker_loop(
                 } else {
                     let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                         job_id,
-                        summary: t!("tui.sftp_upload_done", "verb", if resume { t!("tui.sftp_download_resume") } else { t!("tui.sftp_download") }, "total_items", total_items.to_string(), "total_files", total_files.to_string(), "size", format_byte_size(total_bytes)),
+                        summary: t!(
+                            "tui.sftp_upload_done",
+                            "verb",
+                            if resume {
+                                t!("tui.sftp_download_resume")
+                            } else {
+                                t!("tui.sftp_download")
+                            },
+                            "total_items",
+                            total_items.to_string(),
+                            "total_files",
+                            total_files.to_string(),
+                            "size",
+                            format_byte_size(total_bytes)
+                        ),
                     });
                 }
             }
@@ -323,7 +355,15 @@ pub(crate) async fn run_sftp_worker_loop(
                     Ok(sync) => {
                         let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                             job_id,
-                            summary: t!("tui.sftp_sync_upload_done", "transferred", sync.transferred_files.to_string(), "skipped", sync.skipped_files.to_string(), "size", format_byte_size(sync.bytes)),
+                            summary: t!(
+                                "tui.sftp_sync_upload_done",
+                                "transferred",
+                                sync.transferred_files.to_string(),
+                                "skipped",
+                                sync.skipped_files.to_string(),
+                                "size",
+                                format_byte_size(sync.bytes)
+                            ),
                         });
                     }
                     Err(err) => {
@@ -376,7 +416,15 @@ pub(crate) async fn run_sftp_worker_loop(
                     Ok(sync) => {
                         let _ = ev_tx.send(SftpWorkerEvent::JobDone {
                             job_id,
-                            summary: t!("tui.sftp_sync_download_done", "transferred", sync.transferred_files.to_string(), "skipped", sync.skipped_files.to_string(), "size", format_byte_size(sync.bytes)),
+                            summary: t!(
+                                "tui.sftp_sync_download_done",
+                                "transferred",
+                                sync.transferred_files.to_string(),
+                                "skipped",
+                                sync.skipped_files.to_string(),
+                                "size",
+                                format_byte_size(sync.bytes)
+                            ),
                         });
                     }
                     Err(err) => {
@@ -393,7 +441,11 @@ pub(crate) async fn run_sftp_worker_loop(
                     let _ = ev_tx.send(SftpWorkerEvent::Error(t!("tui.sftp_cannot_edit_dir")));
                 }
                 Ok(meta) if meta.len() > MAX_EDIT_FILE_BYTES => {
-                    let _ = ev_tx.send(SftpWorkerEvent::Error(t!("tui.sftp_file_too_large", "size", format_byte_size(meta.len()))));
+                    let _ = ev_tx.send(SftpWorkerEvent::Error(t!(
+                        "tui.sftp_file_too_large",
+                        "size",
+                        format_byte_size(meta.len())
+                    )));
                 }
                 Ok(_) => {
                     let tmp = crate::tui::sftp::model::remote_edit_temp_path(&remote_path);

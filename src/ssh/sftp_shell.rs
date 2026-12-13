@@ -1,10 +1,10 @@
-use crate::t;
 use crate::config::secret::expand_tilde;
 use crate::error::AppError;
 use crate::ssh::sftp::{
     format_byte_size, format_permissions, remote_join, remote_parent, sanitize_relative_component,
     SftpClient,
 };
+use crate::t;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -259,25 +259,35 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Help => {
             writeln!(out, "{}", t!("sftp_shell.help_text"))?;
         }
-        SftpShellCmd::Pwd => writeln!(out, "{}", t!("sftp_shell.remote_pwd", "path", state.remote_cwd))?,
+        SftpShellCmd::Pwd => writeln!(
+            out,
+            "{}",
+            t!("sftp_shell.remote_pwd", "path", state.remote_cwd)
+        )?,
         SftpShellCmd::LPwd => writeln!(
             out,
-            "{}", t!("sftp_shell.local_pwd", "path", state.local_cwd.display().to_string()),
+            "{}",
+            t!(
+                "sftp_shell.local_pwd",
+                "path",
+                state.local_cwd.display().to_string()
+            ),
             // dummy
         )?,
         SftpShellCmd::Cd(opt) => {
             let is_dash = opt.as_deref().is_some_and(|s| s.trim() == "-");
             let target = match opt.as_deref().map(str::trim) {
-                Some("-") => state
-                    .remote_prev
-                    .clone()
-                    .ok_or_else(|| AppError::Message(t!("sftp_shell.no_prev_remote").to_string()))?,
+                Some("-") => state.remote_prev.clone().ok_or_else(|| {
+                    AppError::Message(t!("sftp_shell.no_prev_remote").to_string())
+                })?,
                 Some(p) => state.resolve_remote(p),
                 None => state.remote_home.clone(),
             };
             let canonical = client.canonicalize(&target).await?;
             if !client.is_dir(&canonical).await {
-                return Err(AppError::Message(format!("Remote directory does not exist: {canonical}")));
+                return Err(AppError::Message(format!(
+                    "Remote directory does not exist: {canonical}"
+                )));
             }
             if canonical != state.remote_cwd {
                 state.remote_prev = Some(state.remote_cwd.clone());
@@ -301,7 +311,11 @@ async fn execute_sftp_shell_cmd_to(
                 Some(s) => state.resolve_local(std::path::Path::new(s)),
             };
             if !next.is_dir() {
-                return Err(AppError::Message(t!("sftp_shell.local_not_exist", "path", next.display().to_string())));
+                return Err(AppError::Message(t!(
+                    "sftp_shell.local_not_exist",
+                    "path",
+                    next.display().to_string()
+                )));
             }
             let canonical = next.canonicalize().unwrap_or(next);
             if canonical != state.local_cwd {
@@ -352,12 +366,20 @@ async fn execute_sftp_shell_cmd_to(
         SftpShellCmd::Mkdir(path) => {
             let resolved = state.resolve_remote(&path);
             client.mkdir(&resolved).await?;
-            writeln!(out, "{}", t!("sftp_shell.created_dir", "resolved", resolved))?;
+            writeln!(
+                out,
+                "{}",
+                t!("sftp_shell.created_dir", "resolved", resolved)
+            )?;
         }
         SftpShellCmd::Rmdir(path) => {
             let resolved = state.resolve_remote(&path);
             client.remove_dir(&resolved).await?;
-            writeln!(out, "{}", t!("sftp_shell.deleted_dir", "resolved", resolved))?;
+            writeln!(
+                out,
+                "{}",
+                t!("sftp_shell.deleted_dir", "resolved", resolved)
+            )?;
         }
         SftpShellCmd::Rm { recursive, path } => {
             let resolved = state.resolve_remote(&path);
@@ -372,12 +394,26 @@ async fn execute_sftp_shell_cmd_to(
             let old_r = state.resolve_remote(&old);
             let new_r = state.resolve_remote(&new);
             client.rename(&old_r, &new_r).await?;
-            writeln!(out, "{}", t!("sftp_shell.renamed", "old_r", old_r, "new_r", new_r))?;
+            writeln!(
+                out,
+                "{}",
+                t!("sftp_shell.renamed", "old_r", old_r, "new_r", new_r)
+            )?;
         }
         SftpShellCmd::Chmod { mode, path } => {
             let resolved = state.resolve_remote(&path);
             client.chmod(&resolved, mode).await?;
-            writeln!(out, "{}", t!("sftp_shell.changed_perms", "resolved", resolved, "mode", format!("{:03o}", mode & 0o7777)))?;
+            writeln!(
+                out,
+                "{}",
+                t!(
+                    "sftp_shell.changed_perms",
+                    "resolved",
+                    resolved,
+                    "mode",
+                    format!("{:03o}", mode & 0o7777)
+                )
+            )?;
         }
         SftpShellCmd::Get {
             recursive,
@@ -404,7 +440,18 @@ async fn execute_sftp_shell_cmd_to(
                 .await?;
             writeln!(
                 out,
-                "{}", t!("sftp_shell.downloaded", "remote_abs", remote_abs, "local", local_dest.display().to_string(), "count", summary.files.to_string(), "bytes", summary.bytes.to_string()),
+                "{}",
+                t!(
+                    "sftp_shell.downloaded",
+                    "remote_abs",
+                    remote_abs,
+                    "local",
+                    local_dest.display().to_string(),
+                    "count",
+                    summary.files.to_string(),
+                    "bytes",
+                    summary.bytes.to_string()
+                ),
                 // dummy
             )?;
         }
@@ -417,10 +464,15 @@ async fn execute_sftp_shell_cmd_to(
             let remote_dest = match remote {
                 Some(r) => state.resolve_remote(&r),
                 None => {
-                    let fname = local_src
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .ok_or_else(|| AppError::Message(t!("sftp_shell.cannot_get_local_filename").to_string()))?;
+                    let fname =
+                        local_src
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .ok_or_else(|| {
+                                AppError::Message(
+                                    t!("sftp_shell.cannot_get_local_filename").to_string(),
+                                )
+                            })?;
                     remote_join(&state.remote_cwd, fname)
                 }
             };
@@ -431,7 +483,18 @@ async fn execute_sftp_shell_cmd_to(
                 .await?;
             writeln!(
                 out,
-                "{}", t!("sftp_shell.uploaded", "local", local_src.display().to_string(), "remote_dest", remote_dest, "count", summary.files.to_string(), "bytes", summary.bytes.to_string()),
+                "{}",
+                t!(
+                    "sftp_shell.uploaded",
+                    "local",
+                    local_src.display().to_string(),
+                    "remote_dest",
+                    remote_dest,
+                    "count",
+                    summary.files.to_string(),
+                    "bytes",
+                    summary.bytes.to_string()
+                ),
                 // dummy
             )?;
         }
@@ -449,7 +512,14 @@ pub async fn run_sftp_shell(client: SftpClient, node_name: &str) -> Result<i32, 
     let mut state = SftpShellState::new(remote_home, local_cwd);
 
     println!(
-        "{}", t!("sftp_shell.connected", "node_name", node_name, "cwd", state.remote_cwd),
+        "{}",
+        t!(
+            "sftp_shell.connected",
+            "node_name",
+            node_name,
+            "cwd",
+            state.remote_cwd
+        ),
         // dummy
     );
 

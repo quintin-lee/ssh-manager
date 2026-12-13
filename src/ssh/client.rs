@@ -1,6 +1,6 @@
 use crate::error::AppError;
-use crate::t;
 use crate::ssh::forward::{lookup_remote_forward, RemoteForwardRegistry};
+use crate::t;
 use async_trait::async_trait;
 use russh::client::{self, Msg};
 use russh::Channel;
@@ -42,7 +42,13 @@ impl SshClientHandler {
                 self.port,
                 path.display()
             ))),
-            Err(err) => Err(AppError::Message(format!("{}", t!("ssh.client.known_hosts_verify_failed", "path", path.display().to_string(), "err", err.to_string())))),
+            Err(err) => Err(AppError::Message(t!(
+                "ssh.client.known_hosts_verify_failed",
+                "path",
+                path.display().to_string(),
+                "err",
+                err.to_string()
+            ))),
         }
     }
 }
@@ -77,13 +83,23 @@ impl client::Handler for SshClientHandler {
                 match reply_rx.await {
                     Ok(Ok(true)) => {}
                     Ok(Ok(false)) => {
-                        return Err(AppError::HostKeyMismatch(t!("ssh.client.host_key_refused", "host", self.host.clone(), "port", self.port.to_string())));
+                        return Err(AppError::HostKeyMismatch(t!(
+                            "ssh.client.host_key_refused",
+                            "host",
+                            self.host.clone(),
+                            "port",
+                            self.port.to_string()
+                        )));
                     }
                     Ok(Err(e)) => return Err(e),
                     Err(_) => {
-                        return Err(AppError::HostKeyMismatch(
-                            t!("ssh.client.host_key_confirm_interrupted", "host", &self.host, "port", &self.port.to_string())
-                        ));
+                        return Err(AppError::HostKeyMismatch(t!(
+                            "ssh.client.host_key_confirm_interrupted",
+                            "host",
+                            &self.host,
+                            "port",
+                            &self.port.to_string()
+                        )));
                     }
                 }
             }
@@ -95,9 +111,13 @@ impl client::Handler for SshClientHandler {
             server_public_key,
             &self.known_hosts_path,
         ) {
-            return Err(AppError::Message(
-                t!("ssh.client.known_hosts_write_failed", "path", &self.known_hosts_path.display().to_string(), "e", &e.to_string())
-            ));
+            return Err(AppError::Message(t!(
+                "ssh.client.known_hosts_write_failed",
+                "path",
+                &self.known_hosts_path.display().to_string(),
+                "e",
+                &e.to_string()
+            )));
         }
         Ok(true)
     }

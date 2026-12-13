@@ -1,6 +1,6 @@
-use crate::t;
 use crate::config::model::{node_matches_filter, Node};
 use crate::probe::ProbeStatus;
+use crate::t;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
