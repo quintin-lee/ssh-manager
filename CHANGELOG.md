@@ -5,12 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.1] - 2026-12-13
 
 ### Added
 - Support multiple concurrent connections to the same server: each new connection opens a separate tab with connection number suffix (e.g. `server1 #2`, `server1 #3`)
 - Press `g` in list view to focus an existing connection tab instead of opening a new one
 - Tab bar shows connection number suffix when multiple connections to the same server exist
+- TUI configuration menu (press `,` in list view): language, theme, sidebar width, probe mode
+- Configuration persistence via `lang:` field in config file
+
+### Fixed
+- Config menu exit (Esc/q key) not working
+- i18n language not applied after saving config (reinitialize I18n singleton)
+- Cargo.lock version mismatch with --locked builds
 
 ## [1.3.0] - 2026-12-13
 
