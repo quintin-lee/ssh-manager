@@ -21,6 +21,7 @@ use crate::tui::events::{
 use crate::tui::filter::{build_visible_nodes_in_group, cycle_group_filter};
 use crate::tui::form::NodeFormState;
 use crate::tui::input::TextInput;
+use crate::tui::render::model::{ConfigMenuItem, ConfigMenuState};
 use crate::tui::render::{
     compute_terminal_pane_sizes, compute_workspace_layout, render_app, AppView,
     AuthPromptModalState, CommandPaletteState, IoPromptState, PaletteAction, RenderContext,
@@ -142,6 +143,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
     let mut palette: Option<CommandPaletteState> = None;
     let mut sftp_state: Option<SftpModalState> = None;
     let mut tunnel_state: Option<TunnelModalState> = None;
+    let mut config_menu_state: Option<ConfigMenuState> = None;
     let mut active_auth: Option<crate::tui::app_state::ActiveAuthPrompt> = None;
     let mut history = load_recent_connections(&history_path, 10);
     let mut history_cursor: usize = 0;
@@ -321,6 +323,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 sftp: sftp_state.as_ref(),
                 latencies: Some(&latencies),
                 tunnels: tunnel_state.as_ref(),
+                config_menu: config_menu_state.as_ref(),
             };
             render_app(f, &ctx);
         })?;
@@ -1324,11 +1327,32 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     continue;
                 }
 
+                if key.code == KeyCode::Char(',') {
+                    let theme_name = THEME_NAMES[theme.index()];
+                    config_menu_state = Some(ConfigMenuState::new(
+                        &cfg,
+                        theme_name,
+                        list_state.sidebar_width_pct,
+                    ));
+                    view = AppView::ConfigMenu;
+                    continue;
+                }
                 let (cmd, msg) = handle_list_key_event(&mut list_state, key, &tree_rows);
                 if msg.is_some() {
                     status_message = msg;
                 }
                 pending_cmd = Some(cmd);
+            }
+            AppView::ConfigMenu => {
+                if let Some(state) = config_menu_state.as_mut() {
+                    handle_config_menu_key(key.code, state, &cfg, &resolved, &mut status_message);
+                    if view != AppView::ConfigMenu {
+                        config_menu_state = None;
+                    }
+                } else {
+                    view = AppView::List;
+                }
+                continue;
             }
         }
 
@@ -1620,4 +1644,220 @@ fn dispatch_modal_cmd(
         }
         _ => unreachable!("dispatch_modal_cmd only handles Open* variants"),
     }
+}
+
+/// 处理配置菜单按键。
+fn handle_config_menu_key(
+    key: KeyCode,
+    state: &mut ConfigMenuState,
+    cfg: &ConfigFile,
+    resolved: &ResolvedConfig,
+    status_message: &mut Option<String>,
+) {
+    if state.editing {
+        handle_config_edit_key(key, state, status_message);
+        return;
+    }
+
+    match key {
+        KeyCode::Esc => {
+            // 退出配置菜单，回到列表
+            *status_message = None;
+        }
+        KeyCode::Char('q' | 'Q') => {
+            *status_message = None;
+        }
+        KeyCode::Up | KeyCode::Char('k' | 'K') => {
+            if state.cursor > 0 {
+                state.cursor -= 1;
+            }
+        }
+        KeyCode::Down | KeyCode::Char('j' | 'J') => {
+            if state.cursor < state.items.len() - 1 {
+                state.cursor += 1;
+            }
+        }
+        KeyCode::Enter => {
+            match state.items[state.cursor] {
+                ConfigMenuItem::Save => {
+                    if let Err(e) = save_config_menu(cfg, resolved, state, status_message) {
+                        *status_message = Some(t!("ui.config_save_failed", "e", e.to_string()));
+                    } else {
+                        *status_message = Some(t!("ui.config_saved").to_string());
+                    }
+                    // 保存后退出配置菜单
+                    state.cursor = 0; // 重置，避免下次打开时选中 Save
+                }
+                ConfigMenuItem::Cancel => {
+                    *status_message = None;
+                }
+                ConfigMenuItem::Lang | ConfigMenuItem::Theme | ConfigMenuItem::ProbeMode => {
+                    state.editing = true;
+                    state.input_text = match state.items[state.cursor] {
+                        ConfigMenuItem::Lang => if state.lang_index == 0 {
+                            "zh-CN"
+                        } else {
+                            "en-US"
+                        }
+                        .to_string(),
+                        ConfigMenuItem::Theme => match state.theme_index {
+                            0 => "dark",
+                            1 => "light",
+                            2 => "ocean",
+                            3 => "sunset",
+                            _ => "dark",
+                        }
+                        .to_string(),
+                        ConfigMenuItem::ProbeMode => match state.probe_index {
+                            0 => "tcp",
+                            1 => "icmp",
+                            _ => "none",
+                        }
+                        .to_string(),
+                        _ => String::new(),
+                    };
+                }
+                ConfigMenuItem::SidebarWidth => {
+                    state.editing = true;
+                    state.input_text = state.sidebar_width.to_string();
+                }
+            }
+        }
+        KeyCode::Left | KeyCode::Char('h' | 'H') => match state.items[state.cursor] {
+            ConfigMenuItem::Lang => {
+                state.lang_index = if state.lang_index > 0 { 0 } else { 1 };
+            }
+            ConfigMenuItem::Theme => {
+                state.theme_index = if state.theme_index > 0 {
+                    state.theme_index - 1
+                } else {
+                    3
+                };
+            }
+            ConfigMenuItem::ProbeMode => {
+                state.probe_index = if state.probe_index > 0 {
+                    state.probe_index - 1
+                } else {
+                    2
+                };
+            }
+            ConfigMenuItem::SidebarWidth => {
+                state.sidebar_width = state.sidebar_width.saturating_sub(5);
+            }
+            _ => {}
+        },
+        KeyCode::Right | KeyCode::Char('l' | 'L') => match state.items[state.cursor] {
+            ConfigMenuItem::Lang => {
+                state.lang_index = if state.lang_index < 1 { 1 } else { 0 };
+            }
+            ConfigMenuItem::Theme => {
+                state.theme_index = if state.theme_index < 3 {
+                    state.theme_index + 1
+                } else {
+                    0
+                };
+            }
+            ConfigMenuItem::ProbeMode => {
+                state.probe_index = if state.probe_index < 2 {
+                    state.probe_index + 1
+                } else {
+                    0
+                };
+            }
+            ConfigMenuItem::SidebarWidth => {
+                state.sidebar_width = state.sidebar_width.saturating_add(5).min(90);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// 处理配置菜单编辑模式按键。
+fn handle_config_edit_key(
+    key: KeyCode,
+    state: &mut ConfigMenuState,
+    _status_message: &mut Option<String>,
+) {
+    match key {
+        KeyCode::Esc => {
+            state.editing = false;
+            state.input_text.clear();
+        }
+        KeyCode::Enter => {
+            state.editing = false;
+            state.input_text.clear();
+        }
+        KeyCode::Backspace => {
+            state.input_text.pop();
+        }
+        KeyCode::Delete => {
+            state.input_text.pop();
+        }
+        KeyCode::Left | KeyCode::Char('h' | 'H') => {
+            state.editing = false;
+        }
+        KeyCode::Right | KeyCode::Char('l' | 'L') => {
+            state.editing = false;
+        }
+        KeyCode::Char(c) => {
+            // 只允许数字（sidebar width）或字母（lang/theme/probe）
+            if matches!(state.items[state.cursor], ConfigMenuItem::SidebarWidth) {
+                if c.is_ascii_digit() {
+                    state.input_text.push(c);
+                }
+            } else {
+                state.input_text.push(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 保存配置菜单的更改到配置文件。
+fn save_config_menu(
+    cfg: &ConfigFile,
+    resolved: &ResolvedConfig,
+    state: &ConfigMenuState,
+    _status_message: &mut Option<String>,
+) -> Result<(), AppError> {
+    if resolved.read_only {
+        return Err(AppError::Message(t!("config.readonly_no_save").to_string()));
+    }
+
+    let mut new_cfg = cfg.clone();
+
+    // 更新 lang
+    new_cfg.lang = if state.lang_index == 1 {
+        Some("zh-CN".to_string())
+    } else {
+        Some("en-US".to_string())
+    };
+
+    // 更新 theme
+    let theme_name = match state.theme_index {
+        0 => "dark",
+        1 => "light",
+        2 => "ocean",
+        3 => "sunset",
+        _ => "dark",
+    };
+    let _ = save_theme(&resolved.path, theme_name);
+
+    // 更新 sidebar width（这里只记录，实际保存由 sidebar 逻辑处理）
+    // sidebar_width_pct 已经在 list_state 中，这里不直接修改 cfg
+
+    // 序列化为 YAML
+    let yaml = serde_yaml::to_string(&new_cfg)
+        .map_err(|e| AppError::Message(format!("serde_yaml error: {e}")))?;
+
+    // 写入文件
+    use std::fs;
+    if let Some(parent) = resolved.path.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    fs::write(&resolved.path, &yaml)?;
+    enforce_permissions_600(&resolved.path)?;
+
+    Ok(())
 }

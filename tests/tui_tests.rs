@@ -300,6 +300,7 @@ fn test_ratatui_test_backend_renders_cards_preview_and_help() {
             sftp: None,
             latencies: None,
             tunnels: None,
+            config_menu: None,
         };
         terminal.draw(|f| render_app(f, &ctx)).unwrap();
         let rendered = buffer_text(terminal.backend().buffer());
@@ -383,6 +384,7 @@ fn test_ratatui_theme_picker_form_and_full_row_highlight() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &list_ctx)).unwrap();
     let buf = terminal.backend().buffer();
@@ -586,6 +588,7 @@ fn test_history_lookup_and_interactive_modal_rendering() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -736,6 +739,7 @@ fn test_search_mode_rendering_header_and_footer() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -856,6 +860,7 @@ fn test_group_counts_cycling_and_list_group_rendering() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     narrow_term.draw(|f| render_app(f, &narrow_ctx)).unwrap();
     let narrow_text = buffer_text(narrow_term.backend().buffer());
@@ -965,6 +970,7 @@ fn test_xshell_tree_collapse_expand_and_split_inspector() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     wide_term.draw(|f| render_app(f, &wide_ctx)).unwrap();
     let wide_text = buffer_text(wide_term.backend().buffer());
@@ -1189,6 +1195,7 @@ fn test_xshell_multi_tab_and_split_pane_rendering() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1270,6 +1277,7 @@ fn test_terminal_scrollback_viewing_and_indicator() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let scrolled_text = buffer_text(terminal.backend().buffer());
@@ -1346,6 +1354,7 @@ fn test_export_menu_modes_render_redacted_base64_and_files() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let modal_text = buffer_text(terminal.backend().buffer());
@@ -1577,6 +1586,7 @@ fn test_terminal_copy_mode_selection_osc52_and_scrollback_search() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1711,6 +1721,7 @@ fn test_snippets_modal_loads_custom_and_dispatches_to_tab_and_compose() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -1926,6 +1937,7 @@ fn test_snippets_interactive_add_and_delete_and_terminal_log_export() {
         sftp: None,
         latencies: Some(&latencies),
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let inspector_txt = buffer_text(terminal.backend().buffer());
@@ -2007,6 +2019,7 @@ fn test_tui_prompter_auth_modal_secret_text_and_tofu() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -2137,6 +2150,7 @@ async fn test_connecting_tab_render_and_cancel_abort() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let screen_txt = buffer_text(terminal.backend().buffer());
@@ -2453,6 +2467,7 @@ fn test_status_toast_levels_and_active_tab_badge_rendering() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -2580,6 +2595,7 @@ fn test_command_palette_filter_and_dispatch() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -2753,6 +2769,7 @@ fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
             sftp: None,
             latencies: None,
             tunnels: None,
+            config_menu: None,
         };
         terminal.draw(|f| render_app(f, &ctx_hidden)).unwrap();
     }
@@ -2802,6 +2819,7 @@ fn test_form_stream_editing_reveal_pass_and_candidate_cycling() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx_shown)).unwrap();
     let shown_txt = buffer_text(terminal.backend().buffer());
@@ -3202,6 +3220,7 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
         sftp: Some(&sftp),
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -3304,6 +3323,7 @@ fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
         sftp: Some(&sftp),
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let txt = buffer_text(terminal.backend().buffer());
@@ -3495,6 +3515,7 @@ fn test_tui_footer_and_inspector_shortcut_hints() {
         sftp: None,
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &sidebar_ctx)).unwrap();
     let sidebar_txt = buffer_text(terminal.backend().buffer());
@@ -3857,6 +3878,7 @@ fn test_tunnels_modal_render_and_key_workflow() {
         sftp: None,
         latencies: None,
         tunnels: Some(&st),
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let rendered = buffer_text(terminal.backend().buffer());
@@ -4078,6 +4100,7 @@ fn test_sftp_queue_progress_eta_cancel_and_prepare_edit() {
         sftp: Some(&sftp),
         latencies: None,
         tunnels: None,
+        config_menu: None,
     };
     terminal.draw(|f| render_app(f, &ctx)).unwrap();
     let screen_txt = buffer_text(terminal.backend().buffer());

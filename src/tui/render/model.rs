@@ -36,6 +36,114 @@ pub enum AppView {
     CommandPalette,
     Sftp,
     Tunnels,
+    ConfigMenu,
+}
+
+/// 配置菜单项类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigMenuItem {
+    Lang,
+    Theme,
+    SidebarWidth,
+    ProbeMode,
+    Save,
+    Cancel,
+}
+
+/// 配置菜单状态。
+#[derive(Debug, Clone)]
+pub struct ConfigMenuState {
+    pub cursor: usize,
+    pub items: Vec<ConfigMenuItem>,
+    pub lang_index: usize, // 0=en-US, 1=zh-CN
+    pub theme_index: usize,
+    pub sidebar_width: u16,
+    pub probe_index: usize, // 0=tcp, 1=icmp, 2=none
+    pub editing: bool,      // 是否正在编辑当前项
+    pub input_text: String, // 编辑时的输入文本
+}
+
+impl ConfigMenuState {
+    pub fn new(
+        cfg: &crate::config::model::ConfigFile,
+        theme_name: &str,
+        sidebar_width: u16,
+    ) -> Self {
+        let lang_index = if cfg.lang.as_deref() == Some("zh-CN") {
+            1
+        } else {
+            0
+        };
+        let theme_index = match theme_name {
+            "dark" => 0,
+            "light" => 1,
+            "ocean" => 2,
+            "sunset" => 3,
+            "forest" => 3,
+            _ => 0,
+        };
+        let probe_index = 0; // 默认 tcp
+        let items = vec![
+            ConfigMenuItem::Lang,
+            ConfigMenuItem::Theme,
+            ConfigMenuItem::SidebarWidth,
+            ConfigMenuItem::ProbeMode,
+            ConfigMenuItem::Save,
+            ConfigMenuItem::Cancel,
+        ];
+        Self {
+            cursor: 0,
+            items,
+            lang_index,
+            theme_index,
+            sidebar_width,
+            probe_index,
+            editing: false,
+            input_text: String::new(),
+        }
+    }
+
+    pub fn item_labels(&self) -> Vec<(String, String)> {
+        let mut v = Vec::with_capacity(self.items.len());
+        for item in &self.items {
+            let label = match item {
+                ConfigMenuItem::Lang => {
+                    let val = if self.lang_index == 1 {
+                        "zh-CN"
+                    } else {
+                        "en-US"
+                    };
+                    ("Language".to_string(), val.to_string())
+                }
+                ConfigMenuItem::Theme => {
+                    let val = match self.theme_index {
+                        0 => "dark",
+                        1 => "light",
+                        2 => "ocean",
+                        3 => "sunset",
+                        _ => "dark",
+                    };
+                    ("Theme".to_string(), val.to_string())
+                }
+                ConfigMenuItem::SidebarWidth => (
+                    "Sidebar width (%)".to_string(),
+                    self.sidebar_width.to_string(),
+                ),
+                ConfigMenuItem::ProbeMode => {
+                    let val = match self.probe_index {
+                        0 => "tcp",
+                        1 => "icmp",
+                        _ => "none",
+                    };
+                    ("Probe mode".to_string(), val.to_string())
+                }
+                ConfigMenuItem::Save => ("Save & Exit".to_string(), String::new()),
+                ConfigMenuItem::Cancel => ("Cancel".to_string(), String::new()),
+            };
+            v.push((label.0, label.1));
+        }
+        v
+    }
 }
 
 /// 命令面板动作。
@@ -515,4 +623,5 @@ pub struct RenderContext<'a> {
     pub sftp: Option<&'a crate::tui::sftp::SftpModalState>,
     pub latencies: Option<&'a HashMap<usize, u32>>,
     pub tunnels: Option<&'a TunnelModalState>,
+    pub config_menu: Option<&'a ConfigMenuState>,
 }

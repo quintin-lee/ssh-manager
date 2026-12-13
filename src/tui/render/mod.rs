@@ -306,6 +306,7 @@ pub fn render_app(frame: &mut Frame<'_>, ctx: &RenderContext<'_>) {
             }
         }
         AppView::Tunnels => render_tunnels_modal(frame, area, ctx, &theme),
+        AppView::ConfigMenu => render_config_menu(frame, area, ctx, &theme),
     }
 }
 
@@ -452,6 +453,89 @@ fn render_tunnels_modal(
         Paragraph::new(bottom_lines).style(Style::default().bg(theme.surface)),
         chunks[1],
     );
+}
+
+fn render_config_menu(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &RenderContext<'_>,
+    theme: &ThemePalette,
+) {
+    let popup = centered_rect_bounded(70, 60, 56, 74, 18, 22, area);
+    frame.render_widget(Clear, popup);
+
+    let Some(state) = ctx.config_menu else {
+        return;
+    };
+
+    let block = modal_block(t!("ui.config_menu_title"), theme);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let items = state.item_labels();
+    let item_count = items.len();
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),                         // title hint
+            Constraint::Length(item_count as u16 * 2 + 2), // items
+            Constraint::Length(3),                         // help
+        ])
+        .split(inner);
+
+    // 帮助文本
+    let help_text = Span::styled(t!("ui.config_menu_help"), Style::default().fg(theme.muted));
+    frame.render_widget(Paragraph::new(help_text), chunks[0]);
+
+    // 配置项列表
+    let list_items: Vec<ListItem<'_>> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, value))| {
+            let selected = i == state.cursor;
+            let editing = state.editing && selected;
+            let row_bg = if selected {
+                theme.sel_bg
+            } else {
+                theme.surface
+            };
+            let marker = if selected { "▶ " } else { "  " };
+            let edit_marker = if editing { " [edit]" } else { "" };
+
+            let val_color = if selected { theme.accent } else { theme.white };
+
+            let spans = vec![
+                Span::styled(marker, Style::default().fg(theme.yellow).bg(row_bg)),
+                Span::styled(
+                    format!("{label}: "),
+                    Style::default().fg(theme.muted).bg(row_bg),
+                ),
+                Span::styled(
+                    format!("{}{}", value, edit_marker),
+                    Style::default().fg(val_color).bg(row_bg),
+                ),
+            ];
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+
+    let list = List::new(list_items).style(Style::default().bg(theme.surface));
+    frame.render_widget(list, chunks[1]);
+
+    // 底部提示
+    let bottom_text = if state.editing {
+        Span::styled(
+            "Enter/Space 确认 · Esc 取消编辑 · ←→/h/l 切换选项",
+            Style::default().fg(theme.yellow),
+        )
+    } else {
+        Span::styled(
+            "↑↓/j/k 选择 · Enter 编辑 · Esc 退出",
+            Style::default().fg(theme.muted),
+        )
+    };
+    frame.render_widget(Paragraph::new(bottom_text), chunks[2]);
 }
 
 fn render_command_palette_modal(
