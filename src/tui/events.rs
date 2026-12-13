@@ -486,18 +486,13 @@ pub(crate) fn connect_or_focus_node(
     node: &Node,
     term_area: Rect,
     native_pty: bool,
-    force_new_tab: bool,
+    _force_new_tab: bool,
     list_state: &mut ListUiState,
     session_mgr: &mut SessionManager,
     status_message: &mut Option<String>,
 ) {
-    if !native_pty && !force_new_tab && term_area.width >= 90 {
-        if let Some(tab_idx) = session_mgr.find_active_tab_for_node(node) {
-            session_mgr.select_tab(tab_idx);
-            *status_message = Some(t!("tui.switched_to_tab", "idx", (tab_idx + 1).to_string()));
-            return;
-        }
-    }
+    // 总是创建新连接，支持同一服务器多个并发会话
+    // 如需切换到现有连接，使用 focus_existing_connection 快捷键
     start_ssh_connect(
         cctx,
         node,

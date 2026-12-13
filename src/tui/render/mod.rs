@@ -1703,6 +1703,18 @@ fn render_tab_bar(
     spans.push(Span::styled(t!("ui.details"), insp_style));
     spans.push(Span::styled(" ", Style::default().bg(theme.surface)));
 
+    // 计算每个标签页的连接编号，用于区分同一服务器的多个连接
+    let mut conn_counts: std::collections::HashMap<(String, String, u16), usize> =
+        std::collections::HashMap::new();
+    let mut conn_numbers: Vec<Option<usize>> = Vec::with_capacity(sessions.tabs.len());
+    for tab in sessions.tabs.iter() {
+        let key = (tab.node.name.clone(), tab.node.host.clone(), tab.node.port);
+        let count = conn_counts.entry(key.clone()).or_insert(0);
+        *count += 1;
+        let n = *count;
+        conn_numbers.push(if n > 1 { Some(n) } else { None });
+    }
+
     for (idx, tab) in sessions.tabs.iter().enumerate() {
         let is_focused = !sessions.show_inspector && focused_idx == Some(idx);
         let is_visible =
@@ -1733,6 +1745,10 @@ fn render_tab_bar(
         } else {
             theme.white
         };
+        // 当同一服务器有多个连接时，添加连接编号后缀
+        let conn_suffix = conn_numbers[idx]
+            .map(|n| format!(" {}", t!("tui.multi_conn_suffix", "conn", n.to_string())))
+            .unwrap_or_default();
         spans.push(Span::styled(" ", Style::default().bg(tab_bg)));
         spans.push(Span::styled(
             status_dot,
@@ -1741,7 +1757,13 @@ fn render_tab_bar(
                 .bg(tab_bg),
         ));
         spans.push(Span::styled(
-            format!(" {}: {}{} ", idx + 1, tab.node.name, unread_mark),
+            format!(
+                " {}: {}{} {} ",
+                idx + 1,
+                tab.node.name,
+                unread_mark,
+                conn_suffix.trim()
+            ),
             Style::default()
                 .fg(tab_fg)
                 .bg(tab_bg)

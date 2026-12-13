@@ -1132,6 +1132,22 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     );
                     continue;
                 }
+                if matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G')) {
+                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
+                        if let Some(tab_idx) = session_mgr.find_active_tab_for_node(&v.node) {
+                            session_mgr.select_tab(tab_idx);
+                            status_message = Some(t!(
+                                "tui.focus_existing_tab",
+                                "idx",
+                                (tab_idx + 1).to_string()
+                            ));
+                        } else {
+                            status_message =
+                                Some(t!("tui.connect_new_tab", "name", v.node.name.clone()));
+                        }
+                    }
+                    continue;
+                }
                 if handle_workspace_global_key(
                     key,
                     &mut list_state,

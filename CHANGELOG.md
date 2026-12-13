@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Support multiple concurrent connections to the same server: each new connection opens a separate tab with connection number suffix (e.g. `server1 #2`, `server1 #3`)
+- Press `g` in list view to focus an existing connection tab instead of opening a new one
+- Tab bar shows connection number suffix when multiple connections to the same server exist
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

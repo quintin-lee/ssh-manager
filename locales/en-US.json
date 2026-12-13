@@ -739,5 +739,9 @@
   "ui.config_probe_icmp": "ICMP",
   "ui.config_probe_none": "None",
   "ui.config_saved": "Configuration saved",
-  "ui.config_save_failed": "Failed to save configuration: {e}"
+  "ui.config_save_failed": "Failed to save configuration: {e}",
+  "tui.connect_new_tab": "New connection to {}",
+  "tui.focus_existing_tab": "Focus existing connection {}",
+  "tui.multi_conn_suffix": " #{conn}",
+  "tui.multi_conn_help": "Multiple connections to same server supported"
 }
