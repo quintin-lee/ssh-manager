@@ -1889,5 +1889,10 @@ fn save_config_menu(
     fs::write(&resolved.path, &yaml)?;
     enforce_permissions_600(&resolved.path)?;
 
+    // 重新初始化 i18n 以应用新语言
+    if let Some(ref lang) = new_cfg.lang {
+        let _ = crate::i18n::I18n::init(lang);
+    }
+
     Ok(())
 }

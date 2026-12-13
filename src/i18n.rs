@@ -1,9 +1,10 @@
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 /// 全局 i18n 单例，存储已加载的语言包。
-static I18N: OnceLock<I18n> = OnceLock::new();
+/// 使用 RwLock 以支持运行时重新加载语言。
+static I18N: RwLock<Option<I18n>> = RwLock::new(None);
 
 /// i18n 管理器。
 pub struct I18n {
@@ -12,7 +13,7 @@ pub struct I18n {
 }
 
 impl I18n {
-    /// 初始化全局 i18n，从 `locales/{locale}.json` 加载语言包。
+    /// 初始化或重新加载全局 i18n，从 `locales/{locale}.json` 加载语言包。
     /// 搜索路径：当前工作目录下的 `locales/`，以及可执行文件同目录下的 `locales/`。
     pub fn init(locale: &str) -> Result<(), Box<dyn std::error::Error>> {
         let strings = Self::load_locale(locale)?;
@@ -20,19 +21,24 @@ impl I18n {
             locale: locale.to_string(),
             strings,
         };
-        I18N.set(i18n)
-            .map_err(|_| "i18n already initialized".to_string())?;
+        let mut guard = I18N.write().unwrap();
+        *guard = Some(i18n);
         Ok(())
     }
 
     /// 获取当前 locale。
     pub fn locale() -> String {
-        I18N.get().map(|i| i.locale.clone()).unwrap_or_default()
+        I18N.read()
+            .unwrap()
+            .as_ref()
+            .map(|i| i.locale.clone())
+            .unwrap_or_default()
     }
 
     /// 查找键并返回对应字符串，支持 `{key}` 格式的参数替换。
     pub fn t(key: &str, args: &[(String, String)]) -> String {
-        let Some(i18n) = I18N.get() else {
+        let guard = I18N.read().unwrap();
+        let Some(i18n) = guard.as_ref() else {
             return key.to_string();
         };
         let mut result = i18n
