@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+### Added
+- Full multi-language (i18n) support: English (en-US) and Chinese (zh-CN) via lightweight `serde_json`-based locale files (`locales/*.json`) with 720+ keys, kept in sync
+- Custom `t!` macro: `t!("key")` or `t!("key", "k1", v1, "k2", v2)` with `{arg}` placeholder substitution, backed by a `OnceLock` singleton
+- `--lang <locale>` CLI arg and `SSH_MANAGER_LANG` env var for runtime language switching
+- Persistent `lang:` field in config file (`~/.config/ssh-manager/config.yaml`) to remember language preference across sessions
+- Language priority: `--lang` > `SSH_MANAGER_LANG` env > config `lang:` field > default `en-US`
+- Compile-time embedded locale JSON (`include_str!`) so packaged installs work without external `locales/` directory
+
+### Changed
+- All user-visible strings migrated from hardcoded Chinese to `t!()` macro calls backed by JSON locale files
+- `CliArgs.lang` changed from `String` (with default) to `Option<String>` to allow config/env fallback
+- README.md / README.zh.md: added Internationalization (i18n) section documenting `--lang`, `SSH_MANAGER_LANG`, and config `lang:` field
+
+### Fixed
+- Full-screen "connecting" overlay not dismissed after tab connection completes (wide screen tab mode)
+- Various clippy warnings: useless `format!`, `String::from()`, duplicate `is_terminal_focus` branch, useless `.into()` conversions
+
 ## [1.2.1] - 2026-12-11
 
 ### Changed
