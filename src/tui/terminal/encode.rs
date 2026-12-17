@@ -10,11 +10,17 @@ pub fn encode_osc52_copy(text: &str) -> String {
 
 /// Sanitize pasted text against bracketed-paste breakout and normalize line endings for PTY input.
 pub fn format_terminal_paste(pasted: &str, bracketed: bool) -> Vec<u8> {
-    let cleaned = pasted
-        .replace("\x1b[200~", "")
-        .replace("\x1b[201~", "")
-        .replace("\r\n", "\r")
-        .replace('\n', "\r");
+    // Removing an embedded marker can join its prefix and suffix into a new marker,
+    // so repeat until no marker remains (e.g. ESC[20 + ESC[200~ + 0~).
+    let mut cleaned = pasted.to_string();
+    loop {
+        let next = cleaned.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        if next == cleaned {
+            break;
+        }
+        cleaned = next;
+    }
+    let cleaned = cleaned.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
         let mut out = Vec::with_capacity(cleaned.len() + 12);
         out.extend_from_slice(b"\x1b[200~");

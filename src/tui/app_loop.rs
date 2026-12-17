@@ -1577,6 +1577,10 @@ fn dispatch_mutation_cmd(
 ) {
     match cmd {
         ListCommand::DeleteSelected => {
+            if resolved.read_only {
+                *status_message = Some(t!("tui.readonly_no_save").to_string());
+                return;
+            }
             if let Some(v) = visible_node_at_row(tree_rows, list_state.selected_idx) {
                 let id = v.original_id;
                 mutation_state.record_delete_snapshot(raw_yaml.clone());
@@ -1602,6 +1606,10 @@ fn dispatch_mutation_cmd(
             }
         }
         ListCommand::UndoDelete => {
+            if resolved.read_only {
+                *status_message = Some(t!("tui.readonly_no_save").to_string());
+                return;
+            }
             if let Some(yaml) = mutation_state.take_undo() {
                 if let Ok(parsed) = parse_config_str(&yaml) {
                     if backup_config(&resolved.path).is_ok()
@@ -1612,8 +1620,11 @@ fn dispatch_mutation_cmd(
                         *cfg = parsed;
                         probe_mgr.clear();
                         *status_message = Some(t!("tui.deletion_undone"));
+                        return;
                     }
                 }
+                mutation_state.record_delete_snapshot(yaml);
+                *status_message = Some(t!("tui.delete_write_failed"));
             } else {
                 *status_message = Some(t!("tui.no_undo"));
             }

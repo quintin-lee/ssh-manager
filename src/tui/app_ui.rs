@@ -1121,8 +1121,9 @@ pub fn handle_command_palette_key(
     state: &mut CommandPaletteState,
     view: &mut AppView,
 ) -> Option<PaletteAction> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+        KeyCode::Esc => {
             *view = AppView::List;
             None
         }
@@ -1133,7 +1134,7 @@ pub fn handle_command_palette_key(
                 (!filtered.is_empty()).then(|| filtered[state.cursor.min(filtered.len() - 1)]);
             real_idx.and_then(|idx| state.items.get(idx).map(|item| item.action))
         }
-        KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('p') => {
+        KeyCode::Up => {
             let filtered = state.filtered_indices();
             if !filtered.is_empty() {
                 state.cursor = if state.cursor == 0 {
@@ -1144,7 +1145,25 @@ pub fn handle_command_palette_key(
             }
             None
         }
-        KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('n') => {
+        KeyCode::Down => {
+            let filtered = state.filtered_indices();
+            if !filtered.is_empty() {
+                state.cursor = (state.cursor + 1) % filtered.len();
+            }
+            None
+        }
+        KeyCode::Char('k' | 'p') if ctrl => {
+            let filtered = state.filtered_indices();
+            if !filtered.is_empty() {
+                state.cursor = if state.cursor == 0 {
+                    filtered.len() - 1
+                } else {
+                    state.cursor - 1
+                };
+            }
+            None
+        }
+        KeyCode::Char('j' | 'n') if ctrl => {
             let filtered = state.filtered_indices();
             if !filtered.is_empty() {
                 state.cursor = (state.cursor + 1) % filtered.len();

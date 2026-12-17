@@ -113,6 +113,18 @@ impl TermScreen {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.primary.resize_with_reflow(cols, rows, true);
         self.alternate.resize_with_reflow(cols, rows, false);
+        let max_row = self.total_lines().saturating_sub(1);
+        let max_col = self.size().0.saturating_sub(1);
+        if let Some(cm) = &mut self.copy_mode {
+            cm.cursor.abs_row = cm.cursor.abs_row.min(max_row);
+            cm.cursor.col = cm.cursor.col.min(max_col);
+            if let Some(anchor) = &mut cm.anchor {
+                anchor.abs_row = anchor.abs_row.min(max_row);
+                anchor.col = anchor.col.min(max_col);
+            }
+            cm.matches.clear();
+            cm.active_match = None;
+        }
     }
 
     /// Returns true if mouse reporting is enabled.
@@ -505,12 +517,18 @@ impl TermScreen {
             b'B' => {
                 let buf = self.active_buf_mut();
                 buf.wrap_pending = false;
-                buf.cursor_row = (buf.cursor_row + p0_1).min(buf.rows - 1);
+                buf.cursor_row = buf
+                    .cursor_row
+                    .saturating_add(p0_1)
+                    .min(buf.rows.saturating_sub(1));
             }
             b'C' => {
                 let buf = self.active_buf_mut();
                 buf.wrap_pending = false;
-                buf.cursor_col = (buf.cursor_col + p0_1).min(buf.cols - 1);
+                buf.cursor_col = buf
+                    .cursor_col
+                    .saturating_add(p0_1)
+                    .min(buf.cols.saturating_sub(1));
             }
             b'D' => {
                 let buf = self.active_buf_mut();
@@ -521,7 +539,10 @@ impl TermScreen {
                 let buf = self.active_buf_mut();
                 buf.wrap_pending = false;
                 buf.cursor_col = 0;
-                buf.cursor_row = (buf.cursor_row + p0_1).min(buf.rows - 1);
+                buf.cursor_row = buf
+                    .cursor_row
+                    .saturating_add(p0_1)
+                    .min(buf.rows.saturating_sub(1));
             }
             b'F' => {
                 let buf = self.active_buf_mut();
@@ -942,11 +963,16 @@ impl TermScreen {
             } else {
                 0
             };
+            if cells.is_empty() {
+                lines.push(String::new());
+                continue;
+            }
             let max_c = if row_idx == end.abs_row {
                 (end.col as usize).min(cells.len().saturating_sub(1))
             } else {
                 cells.len().saturating_sub(1)
             };
+            let min_c = min_c.min(max_c);
             let mut line = String::new();
             for cell in &cells[min_c..=max_c] {
                 if cell.width > 0 {
