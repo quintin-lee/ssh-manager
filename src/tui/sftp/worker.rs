@@ -495,16 +495,19 @@ pub(crate) async fn run_sftp_worker_loop(
                 let res = client
                     .upload_file_with_progress(&local_temp_path, &remote_path, &never, &mut noop)
                     .await;
-                let _ = fs::remove_file(&local_temp_path);
                 match res {
                     Ok(_) => {
+                        let _ = fs::remove_file(&local_temp_path);
                         let _ = ev_tx.send(SftpWorkerEvent::OpDone {
                             message: format!("Saved and uploaded remote file: {remote_path}"),
                             refresh_remote: true,
                         });
                     }
                     Err(err) => {
-                        let _ = ev_tx.send(SftpWorkerEvent::Error(err.to_string()));
+                        let _ = ev_tx.send(SftpWorkerEvent::Error(format!(
+                            "{err} (edited copy kept at {})",
+                            local_temp_path.display()
+                        )));
                     }
                 }
             }

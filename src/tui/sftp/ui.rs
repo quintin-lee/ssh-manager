@@ -324,7 +324,7 @@ pub fn handle_sftp_key(
             }
         }
         KeyCode::Char('d' | 'D') => {
-            let targets: Vec<String> = match focus {
+            let mut targets: Vec<String> = match focus {
                 SftpPane::Local => state
                     .local_selected
                     .iter()
@@ -354,6 +354,8 @@ pub fn handle_sftp_key(
                     )
                     .collect(),
             };
+            let mut seen = std::collections::HashSet::new();
+            targets.retain(|name| seen.insert(name.clone()));
             if !targets.is_empty() {
                 state.prompt = Some(SftpPromptState::new(
                     focus,
@@ -793,6 +795,7 @@ fn execute_sftp_prompt(
     prompt: SftpPromptState,
     status_message: &mut Option<String>,
 ) {
+    let prompt_pane = prompt.pane;
     match prompt.mode {
         SftpPromptMode::Mkdir => {
             let name = prompt.input.as_str().trim().to_string();
@@ -886,18 +889,38 @@ fn execute_sftp_prompt(
         SftpPromptMode::ConfirmDelete { targets } => {
             let confirm = prompt.input.as_str().trim();
             if confirm.eq_ignore_ascii_case("yes") {
-                let remote_targets: Vec<String> = targets
-                    .iter()
-                    .map(|t| {
-                        if state.remote_cwd == "/" {
-                            format!("/{}", t)
-                        } else {
-                            format!("{}/{}", state.remote_cwd, t)
+                match prompt_pane {
+                    SftpPane::Local => {
+                        for name in &targets {
+                            let p = state.local_dir.join(name);
+                            if let Ok(meta) = std::fs::symlink_metadata(&p) {
+                                if meta.is_dir() && !meta.file_type().is_symlink() {
+                                    let _ = std::fs::remove_dir_all(&p);
+                                } else {
+                                    let _ = std::fs::remove_file(&p);
+                                }
+                            }
                         }
-                    })
-                    .collect();
-                state.send_cmd(super::SftpWorkerCmd::DeleteRemote(remote_targets));
-                *status_message = Some(t!("tui.sftp_deleting", "0", targets.len().to_string()));
+                        state.reload_local();
+                        *status_message =
+                            Some(t!("tui.sftp_deleting", "0", targets.len().to_string()));
+                    }
+                    SftpPane::Remote => {
+                        let remote_targets: Vec<String> = targets
+                            .iter()
+                            .map(|t| {
+                                if state.remote_cwd == "/" {
+                                    format!("/{}", t)
+                                } else {
+                                    format!("{}/{}", state.remote_cwd, t)
+                                }
+                            })
+                            .collect();
+                        state.send_cmd(super::SftpWorkerCmd::DeleteRemote(remote_targets));
+                        *status_message =
+                            Some(t!("tui.sftp_deleting", "0", targets.len().to_string()));
+                    }
+                }
             }
         }
     }

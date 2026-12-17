@@ -75,7 +75,20 @@ pub fn remote_edit_temp_path(remote_path: &str) -> PathBuf {
         })
         .collect();
     let seq = EDIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("sshm-edit-{}-{seq}-{safe}", std::process::id()))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let rand = {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    std::env::temp_dir().join(format!(
+        "sshm-edit-{}-{seq}-{nanos:08x}{rand:08x}-{safe}",
+        std::process::id()
+    ))
 }
 
 /// SFTP left-right dual panel.

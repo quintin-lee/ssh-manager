@@ -310,8 +310,10 @@ pub(crate) fn run_remote_editor_for_sftp(
             }
         },
         Ok(st) => {
-            let _ = fs::remove_file(&pending.local_temp_path);
-            let msg = format!("Editor exited abnormally ({st}), upload abandoned");
+            let msg = format!(
+                "Editor exited abnormally ({st}), edited copy kept at {}",
+                pending.local_temp_path.display()
+            );
             sftp.status_line = Some(msg.clone());
             *status_message = Some(msg);
         }

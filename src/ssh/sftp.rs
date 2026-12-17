@@ -158,11 +158,21 @@ pub fn format_byte_size(bytes: u64) -> String {
 pub(crate) fn temp_download_path(dest: &Path) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let rand = {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
     let name = dest
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("download");
-    let tmp_name = format!(".{name}.sshm-tmp.{pid}.{seq}");
+    let tmp_name = format!(".{name}.sshm-tmp.{pid}.{seq}.{nanos:08x}{rand:08x}");
     match dest.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
         _ => PathBuf::from(tmp_name),
@@ -572,15 +582,19 @@ impl SftpClient {
             if n == 0 {
                 break;
             }
-            remote_file.write_all(&buf[..n]).await.map_err(|e| {
-                AppError::Message(t!(
+            if let Err(e) = remote_file.write_all(&buf[..n]).await {
+                let _ = remote_file.shutdown().await;
+                if !opts.resume {
+                    let _ = self.remove_file(remote).await;
+                }
+                return Err(AppError::Message(t!(
                     "sftp.write_failed",
                     "remote",
                     &remote,
                     "e",
                     &e.to_string()
-                ))
-            })?;
+                )));
+            }
             sent += n as u64;
             on_progress(sent, total);
         }
@@ -690,9 +704,9 @@ impl SftpClient {
             temp_download_path(local)
         };
         let resume_offset = if opts.resume {
-            fs::metadata(&tmp_path)
+            fs::symlink_metadata(&tmp_path)
                 .ok()
-                .filter(|m| m.is_file())
+                .filter(|m| m.file_type().is_file())
                 .map(|m| m.len())
                 .filter(|&len| len > 0 && len < total)
                 .unwrap_or(0)
@@ -701,11 +715,29 @@ impl SftpClient {
         };
 
         let mut out_file = if resume_offset > 0 {
-            let mut f = fs::OpenOptions::new().write(true).open(&tmp_path)?;
+            let mut open = fs::OpenOptions::new();
+            open.write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                open.custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut f = open.open(&tmp_path)?;
             f.seek(SeekFrom::Start(resume_offset))?;
             f
         } else {
-            fs::File::create(&tmp_path)?
+            // Never follow a pre-existing symlink at the staging path.
+            if fs::symlink_metadata(&tmp_path).is_ok() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+            let mut open = fs::OpenOptions::new();
+            open.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                open.custom_flags(libc::O_NOFOLLOW);
+            }
+            open.open(&tmp_path)?
         };
         let mut remote_file = match self.session.open(remote).await {
             Ok(mut f) => {
