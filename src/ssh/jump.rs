@@ -249,15 +249,18 @@ async fn connect_tcp_with_error(
     port: u16,
     timeout: Duration,
 ) -> Result<TcpStream, AppError> {
-    let addrs: Vec<std::net::SocketAddr> = match tokio::net::lookup_host((host, port)).await {
-        Ok(iter) => iter.collect(),
-        Err(e) => {
-            if host.parse::<IpAddr>().is_err() {
-                return Err(AppError::DnsResolution(format!("{host}: {e}")));
+    let deadline = tokio::time::Instant::now() + timeout;
+    let addrs: Vec<std::net::SocketAddr> =
+        match tokio::time::timeout_at(deadline, tokio::net::lookup_host((host, port))).await {
+            Ok(Ok(iter)) => iter.collect(),
+            Ok(Err(e)) => {
+                if host.parse::<IpAddr>().is_err() {
+                    return Err(AppError::DnsResolution(format!("{host}: {e}")));
+                }
+                return Err(AppError::Io(e));
             }
-            return Err(AppError::Io(e));
-        }
-    };
+            Err(_) => return Err(AppError::Timeout(format!("{host}:{port}"))),
+        };
     if addrs.is_empty() {
         return Err(AppError::DnsResolution(format!(
             "{host}: did not return a valid address"
@@ -266,7 +269,7 @@ async fn connect_tcp_with_error(
 
     let mut last_err: Option<io::Error> = None;
     for addr in addrs {
-        match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
+        match tokio::time::timeout_at(deadline, TcpStream::connect(addr)).await {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(err)) => last_err = Some(err),
             Err(_) => {
