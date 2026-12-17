@@ -29,7 +29,24 @@ struct WildcardDefaults {
 }
 
 fn strip_ssh_comment(line: &str) -> &str {
-    line.split('#').next().unwrap_or("").trim()
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '#' {
+            return line[..idx].trim();
+        }
+    }
+    line.trim()
 }
 
 fn unquote_ssh_val(val: &str) -> &str {
@@ -220,7 +237,11 @@ pub fn import_ssh_config_str(ssh_cfg: &str, existing: &ConfigFile) -> (Vec<Node>
     let mut skipped = 0usize;
 
     let mut defaults = WildcardDefaults::default();
-    let mut cur = PendingHost::default();
+    // Directives before the first Host block are global defaults in ssh_config.
+    let mut cur = PendingHost {
+        in_wildcard: true,
+        ..PendingHost::default()
+    };
 
     let flush = |cur: &mut PendingHost,
                  defaults: &WildcardDefaults,

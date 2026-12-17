@@ -388,3 +388,72 @@ fn test_export_ssh_config_sanitizes_control_characters() {
         );
     }
 }
+
+#[test]
+fn test_import_ssh_config_applies_global_directives_before_first_host() {
+    init_i18n();
+    let existing = ConfigFile {
+        lang: None,
+        nodes: Vec::new(),
+    };
+    let ssh_cfg = "\
+# Global defaults before the first Host block
+User ops
+Port 2201
+IdentityFile \"~/.ssh/global_key\"
+ProxyJump bastion
+
+Host web
+    HostName 10.0.0.10
+
+Host override
+    HostName 10.0.0.11
+    User root
+    Port 22
+    IdentityFile \"~/.ssh/custom\"
+    ProxyJump none
+";
+    let (imported, skipped) = import_ssh_config_str(ssh_cfg, &existing);
+    assert_eq!(skipped, 0);
+    assert_eq!(imported.len(), 2);
+
+    let web = &imported[0];
+    assert_eq!(web.name, "web");
+    assert_eq!(web.host, "10.0.0.10");
+    assert_eq!(web.user, "ops");
+    assert_eq!(web.port, 2201);
+    assert_eq!(web.auth_type, AuthType::Key);
+    assert_eq!(web.keypath, "~/.ssh/global_key");
+    assert_eq!(web.jump.as_deref(), Some("bastion"));
+
+    let over = &imported[1];
+    assert_eq!(over.name, "override");
+    assert_eq!(over.user, "root");
+    assert_eq!(over.port, 22);
+    assert_eq!(over.keypath, "~/.ssh/custom");
+    assert_eq!(over.jump, None);
+}
+
+#[test]
+fn test_import_ssh_config_keeps_hashes_inside_quoted_values() {
+    init_i18n();
+    let existing = ConfigFile {
+        lang: None,
+        nodes: Vec::new(),
+    };
+    let ssh_cfg = "\
+Host hashy
+    HostName 10.0.0.9 # server comment
+    User \"ops#team\" # trailing comment
+    IdentityFile \"/tmp/key#1\"
+    ProxyJump \"jump#2\" # another comment
+";
+    let (imported, skipped) = import_ssh_config_str(ssh_cfg, &existing);
+    assert_eq!(skipped, 0);
+    assert_eq!(imported.len(), 1);
+    let node = &imported[0];
+    assert_eq!(node.host, "10.0.0.9");
+    assert_eq!(node.user, "ops#team");
+    assert_eq!(node.keypath, "/tmp/key#1");
+    assert_eq!(node.jump.as_deref(), Some("jump#2"));
+}
