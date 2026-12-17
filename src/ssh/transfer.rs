@@ -131,7 +131,7 @@ pub async fn upload_path_to_node(
 fn exec_upload_fallback_command(remote_path: &str) -> String {
     let quoted = shell_single_quote(remote_path);
     format!(
-        "target={quoted}; tmp=\"$target.sshm-tmp.$$\"; trap 'rm -f \"$tmp\"' EXIT HUP INT TERM; if cat > \"$tmp\"; then sync \"$tmp\" 2>/dev/null || sync 2>/dev/null || true; mv -f \"$tmp\" \"$target\"; else rm -f \"$tmp\"; exit 1; fi"
+        "umask 077; target={quoted}; tmp=$(mktemp \"${{target}}.sshm-tmp.XXXXXX\") || exit 1; trap 'rm -f \"$tmp\"' EXIT HUP INT TERM; if cat > \"$tmp\"; then sync \"$tmp\" 2>/dev/null || sync 2>/dev/null || true; mv -f \"$tmp\" \"$target\"; else rm -f \"$tmp\"; exit 1; fi"
     )
 }
 
@@ -436,4 +436,48 @@ pub async fn upload_path_to_nodes_parallel(
     }
     collected.sort_by_key(|(idx, _)| *idx);
     collected.into_iter().map(|(_, outcome)| outcome).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn fallback_upload_uses_private_unpredictable_temp_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let target = dir.path().join("uploaded file.txt");
+        let cmd = exec_upload_fallback_command(&target.display().to_string());
+        // Force a permissive surrounding shell umask so the script itself must
+        // tighten permissions for the temporary file.
+        let script = format!("umask 022; {cmd}");
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"secret-upload")
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read(&target).unwrap(), b"secret-upload");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+    }
 }
