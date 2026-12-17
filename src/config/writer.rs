@@ -256,6 +256,35 @@ fn join_lines_with_eol(lines: &[String], eol: &str, had_trailing_newline: bool) 
     out
 }
 
+/// Update or append a top-level scalar key while preserving unrelated lines/comments.
+pub fn set_top_level_scalar_preserving_comments(content: &str, key: &str, value: &str) -> String {
+    let eol = detect_eol(content);
+    let raw_lines = split_lines_preserving(content);
+    let mut out: Vec<String> = Vec::with_capacity(raw_lines.len() + 1);
+    let mut replaced = false;
+    for line in raw_lines {
+        if !replaced && is_top_level_key(line) {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix(key) {
+                if rest.starts_with(':') {
+                    let comment = line
+                        .find('#')
+                        .map(|pos| format!(" {}", &line[pos..]))
+                        .unwrap_or_default();
+                    out.push(format!("{key}: {}{comment}", format_yaml_scalar(value)));
+                    replaced = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    if !replaced {
+        out.push(format!("{key}: {}", format_yaml_scalar(value)));
+    }
+    join_lines_with_eol(&out, eol, true)
+}
+
 pub fn append_node_preserving_comments(content: &str, node: &Node) -> String {
     let eol = detect_eol(content);
     let raw_lines = split_lines_preserving(content);

@@ -116,14 +116,11 @@ pub fn load_sidebar_width_pct(config_path: &Path) -> u16 {
 /// Persist sidebar width percentage next to the configuration file.
 pub fn save_sidebar_width_pct(config_path: &Path, pct: u16) -> Result<(), AppError> {
     let path = sidebar_width_file_for_config(config_path);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let clamped = pct.clamp(
         super::render::SIDEBAR_WIDTH_MIN_PCT,
         super::render::SIDEBAR_WIDTH_MAX_PCT,
     );
-    std::fs::write(path, format!("{clamped}\n"))?;
+    crate::config::write_private_atomic(&path, format!("{clamped}\n").as_bytes())?;
     Ok(())
 }
 
@@ -140,8 +137,6 @@ pub fn save_terminal_log_in_dir(
     dir: &std::path::Path,
     ts: i64,
 ) -> Result<PathBuf, AppError> {
-    use crate::config::enforce_permissions_600;
-    std::fs::create_dir_all(dir)?;
     let safe_name: String = node_name
         .chars()
         .map(|c| {
@@ -162,8 +157,7 @@ pub fn save_terminal_log_in_dir(
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    std::fs::write(&path, text)?;
-    let _ = enforce_permissions_600(&path);
+    crate::config::write_private_atomic(&path, text.as_bytes())?;
     Ok(path)
 }
 

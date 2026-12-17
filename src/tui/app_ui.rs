@@ -1,7 +1,7 @@
 use crate::config::model::{parse_config_str, ConfigFile};
 use crate::config::secret::expand_tilde;
 use crate::config::writer::append_node_preserving_comments;
-use crate::config::{backup_config, enforce_permissions_600};
+use crate::config::{persist_config, write_private_atomic, ResolvedConfig};
 use crate::error::AppError;
 use crate::import_export::{
     decode_config_base64, encode_config_base64, export_ssh_config_str, import_ssh_config_from_path,
@@ -231,10 +231,7 @@ pub fn handle_form_key(
                                     raw_yaml, &node,
                                 )
                             };
-                            if backup_config(&resolved.path).is_ok()
-                                && fs::write(&resolved.path, &new_yaml).is_ok()
-                            {
-                                let _ = enforce_permissions_600(&resolved.path);
+                            if persist_config(resolved, &new_yaml, true).is_ok() {
                                 *raw_yaml = new_yaml;
                                 if let Ok(parsed) = parse_config_str(raw_yaml) {
                                     *cfg = parsed;
@@ -349,9 +346,8 @@ pub fn handle_export_io_key(
                 } else {
                     raw_yaml.to_string()
                 };
-                match fs::write(&target_path, content) {
+                match write_private_atomic(&target_path, content.as_bytes()) {
                     Ok(_) => {
-                        let _ = enforce_permissions_600(&target_path);
                         *status_message = Some(format!("Exported to: {}", target_path.display()));
                     }
                     Err(e) => {
@@ -384,16 +380,14 @@ pub fn open_import_prompt() -> IoPromptState {
 fn persist_imported_yaml(
     yaml: String,
     new_cfg: ConfigFile,
-    config_path: &std::path::Path,
+    resolved: &ResolvedConfig,
     raw_yaml: &mut String,
     cfg: &mut ConfigFile,
     success_msg: String,
     status_message: &mut Option<String>,
 ) -> bool {
-    let _ = backup_config(config_path);
-    match fs::write(config_path, &yaml) {
+    match persist_config(resolved, &yaml, true) {
         Ok(()) => {
-            let _ = enforce_permissions_600(config_path);
             *raw_yaml = yaml;
             *cfg = new_cfg;
             *status_message = Some(success_msg);
@@ -406,14 +400,17 @@ fn persist_imported_yaml(
     }
 }
 
-/// Import YAML or OpenSSH entries into `raw_yaml` / `cfg` and persist to `config_path`.
+/// Import YAML or OpenSSH entries into `raw_yaml` / `cfg` and persist to `resolved.path`.
 pub fn apply_ssh_config_import_from_path(
     src: &std::path::Path,
-    config_path: &std::path::Path,
+    resolved: &ResolvedConfig,
     home: &std::path::Path,
     raw_yaml: &mut String,
     cfg: &mut ConfigFile,
 ) -> Result<(String, bool), AppError> {
+    if resolved.read_only {
+        return Err(AppError::Message(t!("tui.readonly_no_save").to_string()));
+    }
     if !src.is_file() {
         return Err(AppError::Message(t!(
             "tui.ssh_config_not_found",
@@ -424,7 +421,7 @@ pub fn apply_ssh_config_import_from_path(
     let (imported, skipped) = import_ssh_config_from_path(src, cfg, home)?;
     if imported.is_empty() {
         let msg = if skipped > 0 {
-            format!("All {skipped} hosts already exist, no duplicates imported")
+            t!("cli.all_exist", "skipped", skipped.to_string())
         } else {
             t!("tui.no_importable_hosts", "0", src.display().to_string())
         };
@@ -436,9 +433,7 @@ pub fn apply_ssh_config_import_from_path(
         updated = append_node_preserving_comments(&updated, node);
     }
     let new_cfg = crate::config::model::parse_config_str(&updated)?;
-    let _ = backup_config(config_path);
-    fs::write(config_path, &updated)?;
-    let _ = enforce_permissions_600(config_path);
+    persist_config(resolved, &updated, true)?;
     *raw_yaml = updated;
     *cfg = new_cfg;
 
@@ -467,7 +462,7 @@ pub fn handle_import_io_key(
     key: KeyEvent,
     io_opt: &mut Option<IoPromptState>,
     view: &mut AppView,
-    config_path: &std::path::Path,
+    resolved: &ResolvedConfig,
     home: &std::path::Path,
     raw_yaml: &mut String,
     cfg: &mut ConfigFile,
@@ -518,7 +513,7 @@ pub fn handle_import_io_key(
                         modified = persist_imported_yaml(
                             yaml,
                             new_cfg,
-                            config_path,
+                            resolved,
                             raw_yaml,
                             cfg,
                             t!("tui.import_base64_success"),
@@ -552,7 +547,7 @@ pub fn handle_import_io_key(
                         modified = persist_imported_yaml(
                             yaml,
                             new_cfg,
-                            config_path,
+                            resolved,
                             raw_yaml,
                             cfg,
                             t!("tui.import_success", "0", src.display().to_string()),
@@ -581,7 +576,7 @@ pub fn handle_import_io_key(
                 } else {
                     expand_tilde(io_state.input.trim(), home)
                 };
-                match apply_ssh_config_import_from_path(&src, config_path, home, raw_yaml, cfg) {
+                match apply_ssh_config_import_from_path(&src, resolved, home, raw_yaml, cfg) {
                     Ok((msg, changed)) => {
                         modified = changed;
                         *status_message = Some(msg);
@@ -642,7 +637,7 @@ pub fn handle_io_key(
                 key,
                 io_opt,
                 view,
-                &resolved.path,
+                resolved,
                 home,
                 raw_yaml,
                 cfg,
@@ -677,8 +672,7 @@ fn save_custom_snippets(state: &SnippetsState) -> Result<(), AppError> {
     let yaml = serde_yaml::to_string(&SnippetsFile { snippets: custom })
         .map_err(|e| AppError::Message(e.to_string()))?;
     let path = state.config_dir.join("snippets.yaml");
-    fs::write(&path, yaml)?;
-    let _ = enforce_permissions_600(&path);
+    write_private_atomic(&path, yaml.as_bytes())?;
     Ok(())
 }
 

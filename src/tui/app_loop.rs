@@ -1,6 +1,8 @@
 use crate::config::model::{parse_config_str, ConfigFile};
-use crate::config::writer::delete_node_preserving_comments;
-use crate::config::{backup_config, enforce_permissions_600, ResolvedConfig};
+use crate::config::writer::{
+    delete_node_preserving_comments, set_top_level_scalar_preserving_comments,
+};
+use crate::config::{persist_config, ResolvedConfig};
 use crate::error::AppError;
 use crate::history::{default_history_path, load_recent_connections, record_connection};
 use crate::probe::{resolve_probe_target, ProbeManager};
@@ -1386,8 +1388,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     let should_exit = handle_config_menu_key(
                         key.code,
                         state,
-                        &cfg,
+                        &mut cfg,
+                        &mut raw_yaml,
                         &resolved,
+                        &mut list_state,
                         &mut status_message,
                     );
                     if should_exit {
@@ -1585,10 +1589,7 @@ fn dispatch_mutation_cmd(
                 let id = v.original_id;
                 mutation_state.record_delete_snapshot(raw_yaml.clone());
                 if let Ok(next_yaml) = delete_node_preserving_comments(&raw_yaml.clone(), id) {
-                    if backup_config(&resolved.path).is_ok()
-                        && fs::write(&resolved.path, &next_yaml).is_ok()
-                    {
-                        let _ = enforce_permissions_600(&resolved.path);
+                    if persist_config(resolved, &next_yaml, true).is_ok() {
                         *raw_yaml = next_yaml;
                         if let Ok(parsed) = parse_config_str(raw_yaml) {
                             *cfg = parsed;
@@ -1612,10 +1613,7 @@ fn dispatch_mutation_cmd(
             }
             if let Some(yaml) = mutation_state.take_undo() {
                 if let Ok(parsed) = parse_config_str(&yaml) {
-                    if backup_config(&resolved.path).is_ok()
-                        && fs::write(&resolved.path, &yaml).is_ok()
-                    {
-                        let _ = enforce_permissions_600(&resolved.path);
+                    if persist_config(resolved, &yaml, true).is_ok() {
                         *raw_yaml = yaml;
                         *cfg = parsed;
                         probe_mgr.clear();
@@ -1706,8 +1704,10 @@ fn dispatch_modal_cmd(
 fn handle_config_menu_key(
     key: KeyCode,
     state: &mut ConfigMenuState,
-    cfg: &ConfigFile,
+    cfg: &mut ConfigFile,
+    raw_yaml: &mut String,
     resolved: &ResolvedConfig,
+    list_state: &mut ListUiState,
     status_message: &mut Option<String>,
 ) -> bool {
     if state.editing {
@@ -1736,7 +1736,7 @@ fn handle_config_menu_key(
         KeyCode::Enter => {
             match state.items[state.cursor] {
                 ConfigMenuItem::Save => {
-                    if let Err(e) = save_config_menu(cfg, resolved, state, status_message) {
+                    if let Err(e) = save_config_menu(state, resolved, raw_yaml, cfg, list_state) {
                         *status_message = Some(t!("ui.config_save_failed", "e", e.to_string()));
                     } else {
                         *status_message = Some(t!("ui.config_saved").to_string());
@@ -1746,31 +1746,12 @@ fn handle_config_menu_key(
                     true
                 }
                 ConfigMenuItem::Cancel => true,
-                ConfigMenuItem::Lang | ConfigMenuItem::Theme | ConfigMenuItem::ProbeMode => {
-                    state.editing = true;
-                    state.input_text = match state.items[state.cursor] {
-                        ConfigMenuItem::Lang => if state.lang_index == 0 {
-                            "zh-CN"
-                        } else {
-                            "en-US"
-                        }
-                        .to_string(),
-                        ConfigMenuItem::Theme => match state.theme_index {
-                            0 => "dark",
-                            1 => "light",
-                            2 => "ocean",
-                            3 => "sunset",
-                            _ => "dark",
-                        }
-                        .to_string(),
-                        ConfigMenuItem::ProbeMode => match state.probe_index {
-                            0 => "tcp",
-                            1 => "icmp",
-                            _ => "none",
-                        }
-                        .to_string(),
-                        _ => String::new(),
-                    };
+                ConfigMenuItem::Lang => {
+                    state.lang_index = if state.lang_index == 0 { 1 } else { 0 };
+                    false
+                }
+                ConfigMenuItem::Theme => {
+                    state.theme_index = (state.theme_index + 1) % THEME_NAMES.len();
                     false
                 }
                 ConfigMenuItem::SidebarWidth => {
@@ -1789,18 +1770,14 @@ fn handle_config_menu_key(
                     state.theme_index = if state.theme_index > 0 {
                         state.theme_index - 1
                     } else {
-                        3
-                    };
-                }
-                ConfigMenuItem::ProbeMode => {
-                    state.probe_index = if state.probe_index > 0 {
-                        state.probe_index - 1
-                    } else {
-                        2
+                        THEME_NAMES.len() - 1
                     };
                 }
                 ConfigMenuItem::SidebarWidth => {
-                    state.sidebar_width = state.sidebar_width.saturating_sub(5);
+                    state.sidebar_width = state.sidebar_width.saturating_sub(5).clamp(
+                        crate::tui::render::SIDEBAR_WIDTH_MIN_PCT,
+                        crate::tui::render::SIDEBAR_WIDTH_MAX_PCT,
+                    );
                 }
                 _ => {}
             }
@@ -1812,21 +1789,13 @@ fn handle_config_menu_key(
                     state.lang_index = if state.lang_index < 1 { 1 } else { 0 };
                 }
                 ConfigMenuItem::Theme => {
-                    state.theme_index = if state.theme_index < 3 {
-                        state.theme_index + 1
-                    } else {
-                        0
-                    };
-                }
-                ConfigMenuItem::ProbeMode => {
-                    state.probe_index = if state.probe_index < 2 {
-                        state.probe_index + 1
-                    } else {
-                        0
-                    };
+                    state.theme_index = (state.theme_index + 1) % THEME_NAMES.len();
                 }
                 ConfigMenuItem::SidebarWidth => {
-                    state.sidebar_width = state.sidebar_width.saturating_add(5).min(90);
+                    state.sidebar_width = state.sidebar_width.saturating_add(5).clamp(
+                        crate::tui::render::SIDEBAR_WIDTH_MIN_PCT,
+                        crate::tui::render::SIDEBAR_WIDTH_MAX_PCT,
+                    );
                 }
                 _ => {}
             }
@@ -1848,30 +1817,25 @@ fn handle_config_edit_key(
             state.input_text.clear();
         }
         KeyCode::Enter => {
+            if matches!(state.items[state.cursor], ConfigMenuItem::SidebarWidth) {
+                if let Ok(value) = state.input_text.trim().parse::<u16>() {
+                    state.sidebar_width = value.clamp(
+                        crate::tui::render::SIDEBAR_WIDTH_MIN_PCT,
+                        crate::tui::render::SIDEBAR_WIDTH_MAX_PCT,
+                    );
+                }
+            }
             state.editing = false;
             state.input_text.clear();
         }
-        KeyCode::Backspace => {
+        KeyCode::Backspace | KeyCode::Delete => {
             state.input_text.pop();
         }
-        KeyCode::Delete => {
-            state.input_text.pop();
-        }
-        KeyCode::Left | KeyCode::Char('h' | 'H') => {
-            state.editing = false;
-        }
-        KeyCode::Right | KeyCode::Char('l' | 'L') => {
-            state.editing = false;
-        }
-        KeyCode::Char(c) => {
-            // 只允许数字（sidebar width）或字母（lang/theme/probe）
-            if matches!(state.items[state.cursor], ConfigMenuItem::SidebarWidth) {
-                if c.is_ascii_digit() {
-                    state.input_text.push(c);
-                }
-            } else {
-                state.input_text.push(c);
-            }
+        KeyCode::Char(c)
+            if matches!(state.items[state.cursor], ConfigMenuItem::SidebarWidth)
+                && c.is_ascii_digit() =>
+        {
+            state.input_text.push(c);
         }
         _ => {}
     }
@@ -1879,53 +1843,42 @@ fn handle_config_edit_key(
 
 /// 保存配置菜单的更改到配置文件。
 fn save_config_menu(
-    cfg: &ConfigFile,
-    resolved: &ResolvedConfig,
     state: &ConfigMenuState,
-    _status_message: &mut Option<String>,
+    resolved: &ResolvedConfig,
+    raw_yaml: &mut String,
+    cfg: &mut ConfigFile,
+    list_state: &mut ListUiState,
 ) -> Result<(), AppError> {
     if resolved.read_only {
         return Err(AppError::Message(t!("config.readonly_no_save").to_string()));
     }
 
-    let mut new_cfg = cfg.clone();
-
-    // 更新 lang
-    new_cfg.lang = if state.lang_index == 1 {
-        Some("zh-CN".to_string())
+    let lang = if state.lang_index == 1 {
+        "zh-CN"
     } else {
-        Some("en-US".to_string())
+        "en-US"
     };
+    let updated_yaml = set_top_level_scalar_preserving_comments(raw_yaml, "lang", lang);
+    let new_cfg = parse_config_str(&updated_yaml)?;
+    persist_config(resolved, &updated_yaml, true)?;
 
-    // 更新 theme
-    let theme_name = match state.theme_index {
-        0 => "dark",
-        1 => "light",
-        2 => "ocean",
-        3 => "sunset",
-        _ => "dark",
-    };
-    let _ = save_theme(&resolved.path, theme_name);
+    let theme_name = THEME_NAMES
+        .get(state.theme_index)
+        .copied()
+        .unwrap_or("dark");
+    save_theme(&resolved.path, theme_name)?;
+    save_sidebar_width_pct(&resolved.path, state.sidebar_width)?;
 
-    // 更新 sidebar width（这里只记录，实际保存由 sidebar 逻辑处理）
-    // sidebar_width_pct 已经在 list_state 中，这里不直接修改 cfg
-
-    // 序列化为 YAML
-    let yaml = serde_yaml::to_string(&new_cfg)
-        .map_err(|e| AppError::Message(format!("serde_yaml error: {e}")))?;
-
-    // 写入文件
-    use std::fs;
-    if let Some(parent) = resolved.path.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    fs::write(&resolved.path, &yaml)?;
-    enforce_permissions_600(&resolved.path)?;
+    let clamped_width = state.sidebar_width.clamp(
+        crate::tui::render::SIDEBAR_WIDTH_MIN_PCT,
+        crate::tui::render::SIDEBAR_WIDTH_MAX_PCT,
+    );
+    *raw_yaml = updated_yaml;
+    *cfg = new_cfg;
+    list_state.sidebar_width_pct = clamped_width;
 
     // 重新初始化 i18n 以应用新语言
-    if let Some(ref lang) = new_cfg.lang {
-        let _ = crate::i18n::I18n::init(lang);
-    }
+    let _ = crate::i18n::I18n::init(lang);
 
     Ok(())
 }

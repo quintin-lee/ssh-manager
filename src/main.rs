@@ -5,9 +5,7 @@ use ssh_manager::config::model::{
     node_matches_filter, parse_config_str, validate_config_str, ConfigFile, Node,
 };
 use ssh_manager::config::writer::append_node_preserving_comments;
-use ssh_manager::config::{
-    backup_config, enforce_permissions_600, init_config, resolve_existing_config,
-};
+use ssh_manager::config::{init_config, persist_config, resolve_existing_config};
 use ssh_manager::error::{AppError, VERSION};
 use ssh_manager::history::{default_history_path, record_connection};
 use ssh_manager::import_export::{export_ssh_config_str, import_ssh_config_from_path};
@@ -231,18 +229,19 @@ fn handle_import_ssh_config(ctx: &CliCtx<'_>) -> Result<i32, AppError> {
     for note in &resolved.notes {
         eprintln!("{note}");
     }
+    if resolved.read_only {
+        return Err(AppError::Message(t!("config.readonly_no_save").to_string()));
+    }
     let raw_cfg = fs::read_to_string(&resolved.path)?;
     let existing = parse_config_str(&raw_cfg)?;
     let (imported, skipped) = import_ssh_config_from_path(&ssh_path, &existing, ctx.home)?;
 
     if !imported.is_empty() {
-        backup_config(&resolved.path)?;
         let mut updated = raw_cfg;
         for node in &imported {
             updated = append_node_preserving_comments(&updated, node);
         }
-        fs::write(&resolved.path, updated)?;
-        let _ = enforce_permissions_600(&resolved.path);
+        persist_config(&resolved, &updated, true)?;
         let skipped_note = if skipped > 0 {
             t!("cli.import_skipped", "skipped", &skipped.to_string())
         } else {

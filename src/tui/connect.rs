@@ -1,6 +1,6 @@
 use crate::config::model::{parse_config_str, ConfigFile, Node};
 use crate::config::writer::replace_node_preserving_comments;
-use crate::config::{backup_config, enforce_permissions_600, ResolvedConfig};
+use crate::config::{persist_config, ResolvedConfig};
 use crate::error::AppError;
 use crate::history::{load_recent_connections, record_connection};
 use crate::probe::ProbeManager;
@@ -589,13 +589,10 @@ pub fn handle_tunnels_key(
             }
             match replace_node_preserving_comments(raw_yaml, node_id, &updated_node) {
                 Ok(next_yaml) => {
-                    if let Err(e) = backup_config(&resolved.path)
-                        .and_then(|_| fs::write(&resolved.path, &next_yaml).map_err(Into::into))
-                    {
+                    if let Err(e) = persist_config(resolved, &next_yaml, true) {
                         state.error = Some(t!("tui.write_config_failed", "e", e.to_string()));
                         return;
                     }
-                    let _ = enforce_permissions_600(&resolved.path);
                     *raw_yaml = next_yaml;
                     if let Ok(parsed) = parse_config_str(raw_yaml) {
                         *cfg = parsed;
@@ -644,14 +641,17 @@ pub fn handle_tunnels_key(
                         if let Ok(next_yaml) =
                             replace_node_preserving_comments(raw_yaml, node_id, &updated_node)
                         {
-                            if backup_config(&resolved.path).is_ok()
-                                && fs::write(&resolved.path, &next_yaml).is_ok()
-                            {
-                                let _ = enforce_permissions_600(&resolved.path);
-                                *raw_yaml = next_yaml;
-                                if let Ok(parsed) = parse_config_str(raw_yaml) {
-                                    *cfg = parsed;
-                                }
+                            if let Err(e) = persist_config(resolved, &next_yaml, true) {
+                                state
+                                    .rows
+                                    .insert(state.cursor.min(state.rows.len()), row.clone());
+                                state.error =
+                                    Some(t!("tui.write_config_failed", "e", e.to_string()));
+                                return;
+                            }
+                            *raw_yaml = next_yaml;
+                            if let Ok(parsed) = parse_config_str(raw_yaml) {
+                                *cfg = parsed;
                             }
                         }
                     }

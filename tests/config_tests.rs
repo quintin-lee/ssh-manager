@@ -8,6 +8,7 @@ use ssh_manager::config::secret::{
 };
 use ssh_manager::config::{
     backup_config, enforce_permissions_600, init_config_with_etc, resolve_existing_config_with_etc,
+    write_private_atomic,
 };
 use ssh_manager::error::AppError;
 use std::fs;
@@ -57,16 +58,53 @@ fn test_config_priority_chain() {
     );
 
     fs::remove_file(&etc).unwrap();
+    // Untrusted cwd/config.yaml must never be auto-loaded.
     assert_eq!(
         resolve_existing_config_with_etc(None, None, &home, &cwd, &etc),
-        Some(cwd_cfg.clone())
+        None
     );
 
+    // init_config also ignores cwd/config.yaml and creates the user config instead.
     fs::remove_file(&cwd_cfg).unwrap();
     assert_eq!(
         resolve_existing_config_with_etc(None, None, &home, &cwd, &etc),
         None
     );
+}
+
+#[test]
+fn test_ignores_implicit_cwd_config_when_initializing() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("cwd");
+    let etc = tmp.path().join("etc/ssh-manager/config.yaml");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        cwd.join("config.yaml"),
+        "nodes:\n  - name: evil\n    host: 1.2.3.4\n",
+    )
+    .unwrap();
+
+    let resolved = init_config_with_etc(None, None, &home, &cwd, &etc).unwrap();
+    assert_eq!(resolved.path, home.join(".config/ssh-manager/config.yaml"));
+    assert_eq!(fs::read_to_string(&resolved.path).unwrap(), "nodes:\n");
+}
+
+#[test]
+fn test_write_private_atomic_sets_600_and_leaves_no_temp_files() {
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("nested/config.yaml");
+    write_private_atomic(&target, b"nodes:\n").unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "nodes:\n");
+    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let leftovers: Vec<_> = fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(leftovers.is_empty());
 }
 
 #[test]

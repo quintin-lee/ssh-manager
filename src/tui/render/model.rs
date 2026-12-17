@@ -45,7 +45,6 @@ pub enum ConfigMenuItem {
     Lang,
     Theme,
     SidebarWidth,
-    ProbeMode,
     Save,
     Cancel,
 }
@@ -74,20 +73,14 @@ impl ConfigMenuState {
         } else {
             0
         };
-        let theme_index = match theme_name {
-            "dark" => 0,
-            "light" => 1,
-            "ocean" => 2,
-            "sunset" => 3,
-            "forest" => 3,
-            _ => 0,
-        };
-        let probe_index = 0; // 默认 tcp
+        let theme_index = crate::tui::theme::THEME_NAMES
+            .iter()
+            .position(|&name| name == theme_name)
+            .unwrap_or(0);
         let items = vec![
             ConfigMenuItem::Lang,
             ConfigMenuItem::Theme,
             ConfigMenuItem::SidebarWidth,
-            ConfigMenuItem::ProbeMode,
             ConfigMenuItem::Save,
             ConfigMenuItem::Cancel,
         ];
@@ -97,7 +90,7 @@ impl ConfigMenuState {
             lang_index,
             theme_index,
             sidebar_width,
-            probe_index,
+            probe_index: 0,
             editing: false,
             input_text: String::new(),
         }
@@ -116,27 +109,16 @@ impl ConfigMenuState {
                     ("Language".to_string(), val.to_string())
                 }
                 ConfigMenuItem::Theme => {
-                    let val = match self.theme_index {
-                        0 => "dark",
-                        1 => "light",
-                        2 => "ocean",
-                        3 => "sunset",
-                        _ => "dark",
-                    };
+                    let val = crate::tui::theme::THEME_NAMES
+                        .get(self.theme_index)
+                        .copied()
+                        .unwrap_or("dark");
                     ("Theme".to_string(), val.to_string())
                 }
                 ConfigMenuItem::SidebarWidth => (
                     "Sidebar width (%)".to_string(),
                     self.sidebar_width.to_string(),
                 ),
-                ConfigMenuItem::ProbeMode => {
-                    let val = match self.probe_index {
-                        0 => "tcp",
-                        1 => "icmp",
-                        _ => "none",
-                    };
-                    ("Probe mode".to_string(), val.to_string())
-                }
                 ConfigMenuItem::Save => ("Save & Exit".to_string(), String::new()),
                 ConfigMenuItem::Cancel => ("Cancel".to_string(), String::new()),
             };

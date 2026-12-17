@@ -5,9 +5,13 @@ pub mod writer;
 use crate::error::AppError;
 use crate::t;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const SYSTEM_CONFIG_PATH: &str = "/etc/ssh-manager/config.yaml";
 const MAX_BACKUPS: usize = 5;
@@ -42,7 +46,7 @@ pub fn resolve_existing_config_with_etc(
     cli_arg: Option<&Path>,
     env_val: Option<&str>,
     home: &Path,
-    cwd: &Path,
+    _cwd: &Path,
     etc_path: &Path,
 ) -> Option<PathBuf> {
     if let Some(cli) = cli_arg {
@@ -59,11 +63,81 @@ pub fn resolve_existing_config_with_etc(
     if etc_path.is_file() {
         return Some(etc_path.to_path_buf());
     }
-    let cwd_conf = cwd.join("config.yaml");
-    if cwd_conf.is_file() {
-        return Some(cwd_conf);
-    }
     None
+}
+
+/// Write `content` atomically with owner-only permissions.
+///
+/// The temporary file is created with `O_NOFOLLOW | O_EXCL` and mode 0600 in the
+/// destination directory, fsynced, then renamed over `path`.
+pub fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        fs::create_dir_all(parent)?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| AppError::Message(t!("err.config_invalid_filename").to_string()))?;
+    let pid = std::process::id();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for attempt in 0..64u64 {
+        let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{file_name}.tmp.{pid}.{stamp}.{seq}.{attempt}"));
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let result = (|| -> std::io::Result<()> {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            file.write_all(content)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, path)?;
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        return Ok(());
+    }
+    Err(AppError::Message(format!(
+        "failed to allocate temp file for {}",
+        path.display()
+    )))
+}
+
+/// Persist configuration after enforcing read-only mode and timestamped backup.
+pub fn persist_config(
+    resolved: &ResolvedConfig,
+    content: &str,
+    create_backup: bool,
+) -> Result<(), AppError> {
+    if resolved.read_only {
+        return Err(AppError::Message(t!("config.readonly_no_save").to_string()));
+    }
+    if create_backup {
+        backup_config(&resolved.path)?;
+    }
+    write_private_atomic(&resolved.path, content.as_bytes())
 }
 
 pub fn init_config(
@@ -95,13 +169,15 @@ pub fn init_config_with_etc(
         (user_conf.clone(), false)
     } else if etc_path.is_file() {
         (etc_path.to_path_buf(), false)
-    } else if cwd.join("config.yaml").is_file() {
-        (cwd.join("config.yaml"), false)
     } else {
         (user_conf.clone(), false)
     };
 
+    let user_dir_existed = user_conf_dir.exists();
     let _ = fs::create_dir_all(user_conf_dir);
+    if !user_dir_existed {
+        let _ = fs::set_permissions(user_conf_dir, fs::Permissions::from_mode(0o700));
+    }
     let mut notes = Vec::new();
     let mut read_only = false;
 
@@ -112,9 +188,11 @@ pub fn init_config_with_etc(
                 return Err(AppError::ConfigUnreadable(target.display().to_string()));
             }
             if !user_conf.is_file() {
-                match fs::copy(&target, &user_conf) {
-                    Ok(_) => {
-                        let _ = enforce_permissions_600(&user_conf);
+                match fs::read(&target)
+                    .map_err(AppError::from)
+                    .and_then(|bytes| write_private_atomic(&user_conf, &bytes))
+                {
+                    Ok(()) => {
                         notes.push(format!(
                             "Copied system config to user dir: {}",
                             user_conf.display()
@@ -133,8 +211,7 @@ pub fn init_config_with_etc(
             }
         } else {
             fs::create_dir_all(user_conf_dir)?;
-            fs::write(&user_conf, "nodes:\n")?;
-            let _ = enforce_permissions_600(&user_conf);
+            write_private_atomic(&user_conf, b"nodes:\n")?;
             notes.push(format!("Created user config file: {}", user_conf.display()));
             target = user_conf;
         }
@@ -151,11 +228,7 @@ pub fn init_config_with_etc(
                 )));
             }
         }
-        if let Some(p) = target.parent() {
-            fs::create_dir_all(p)?;
-        }
-        fs::write(&target, "nodes:\n")?;
-        let _ = enforce_permissions_600(&target);
+        write_private_atomic(&target, b"nodes:\n")?;
         notes.push(format!("Created default config file: {}", target.display()));
     } else if fs::File::open(&target).is_err() {
         return Err(AppError::ConfigUnreadable(target.display().to_string()));

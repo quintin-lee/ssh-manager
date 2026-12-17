@@ -1610,6 +1610,11 @@ fn test_tui_import_ssh_config_menu_appends_nodes() {
         "# Keep top comment\nnodes:\n  - name: existing\n    host: 10.0.0.1\n".to_string();
     std::fs::write(&cfg_path, &raw_yaml).unwrap();
     let mut cfg = ssh_manager::config::model::parse_config_str(&raw_yaml).unwrap();
+    let resolved = ssh_manager::config::ResolvedConfig {
+        path: cfg_path.clone(),
+        read_only: false,
+        notes: Vec::new(),
+    };
 
     let mut io_opt = Some(open_import_prompt());
     let mut view = AppView::ImportMenu;
@@ -1620,7 +1625,7 @@ fn test_tui_import_ssh_config_menu_appends_nodes() {
         KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
         &mut io_opt,
         &mut view,
-        &cfg_path,
+        &resolved,
         tmp.path(),
         &mut raw_yaml,
         &mut cfg,
@@ -1630,7 +1635,7 @@ fn test_tui_import_ssh_config_menu_appends_nodes() {
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &mut io_opt,
         &mut view,
-        &cfg_path,
+        &resolved,
         tmp.path(),
         &mut raw_yaml,
         &mut cfg,
@@ -1644,6 +1649,56 @@ fn test_tui_import_ssh_config_menu_appends_nodes() {
     assert_eq!(cfg.nodes[1].user, "ops");
     assert!(raw_yaml.contains("# Keep top comment"));
     assert!(status.unwrap().contains("Imported 1 hosts"));
+}
+
+#[test]
+fn test_tui_import_refuses_read_only_config() {
+    init_i18n();
+    let tmp = TempDir::new().unwrap();
+    let ssh_dir = tmp.path().join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::write(
+        ssh_dir.join("config"),
+        "Host imported-host\n    HostName 10.0.0.99\n",
+    )
+    .unwrap();
+    let cfg_path = tmp.path().join("config.yaml");
+    let original = "nodes:\n  - name: existing\n    host: 10.0.0.1\n";
+    std::fs::write(&cfg_path, original).unwrap();
+    let mut raw_yaml = original.to_string();
+    let mut cfg = ssh_manager::config::model::parse_config_str(&raw_yaml).unwrap();
+    let resolved = ssh_manager::config::ResolvedConfig {
+        path: cfg_path.clone(),
+        read_only: true,
+        notes: Vec::new(),
+    };
+    let mut io_opt = Some(open_import_prompt());
+    let mut view = AppView::ImportMenu;
+    let mut status = None;
+    handle_import_io_key(
+        KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        &mut io_opt,
+        &mut view,
+        &resolved,
+        tmp.path(),
+        &mut raw_yaml,
+        &mut cfg,
+        &mut status,
+    );
+    let modified = handle_import_io_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut io_opt,
+        &mut view,
+        &resolved,
+        tmp.path(),
+        &mut raw_yaml,
+        &mut cfg,
+        &mut status,
+    );
+    assert!(!modified);
+    assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), original);
+    assert_eq!(cfg.nodes.len(), 1);
+    assert!(status.unwrap().to_lowercase().contains("read-only"));
 }
 
 #[test]

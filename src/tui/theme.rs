@@ -332,9 +332,6 @@ pub fn load_theme(config_path: &Path) -> ThemePalette {
 
 pub fn save_theme(config_path: &Path, theme_name: &str) -> Result<(), AppError> {
     let path = theme_file_for_config(config_path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, format!("{theme_name}\n"))?;
+    crate::config::write_private_atomic(&path, format!("{theme_name}\n").as_bytes())?;
     Ok(())
 }
