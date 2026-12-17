@@ -127,6 +127,28 @@ fn test_jump_node_defaults_to_probing_first_hop_and_respects_none() {
     );
 }
 
+#[test]
+fn test_jump_resolution_failure_falls_back_to_target_probe() {
+    let app = mk_node(
+        "app-missing-jump",
+        "192.168.99.9",
+        2222,
+        Some("missing-bastion"),
+        None,
+    );
+    let cfg = ConfigFile {
+        lang: None,
+        nodes: vec![app.clone()],
+    };
+    assert_eq!(
+        resolve_probe_target(&cfg, &app),
+        ProbeTarget {
+            key: ("192.168.99.9".to_string(), 2222),
+            enabled: true,
+        }
+    );
+}
+
 #[tokio::test]
 async fn test_ttl_cache_prevents_rescan_within_30s() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

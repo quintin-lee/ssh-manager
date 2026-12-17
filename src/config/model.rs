@@ -46,6 +46,8 @@ impl ProbeMode {
     pub fn effective_for(probe: Option<ProbeMode>, has_jump: bool) -> EffectiveProbe {
         match probe {
             Some(ProbeMode::None) => EffectiveProbe::Disabled,
+            // `probe: icmp` is a historical compatibility alias; probing
+            // always uses a TCP connect to avoid external/raw-socket deps.
             Some(ProbeMode::Tcp) | Some(ProbeMode::Icmp) => EffectiveProbe::TcpTarget,
             None => {
                 if has_jump {

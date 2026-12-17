@@ -40,9 +40,11 @@ pub fn resolve_probe_target(cfg: &ConfigFile, node: &Node) -> ProbeTarget {
                     };
                 }
             }
+            // Jump chain could not be resolved; probe the target directly
+            // instead of silently showing a neutral/disabled status.
             ProbeTarget {
                 key: (node.host.clone(), node.port),
-                enabled: false,
+                enabled: true,
             }
         }
         EffectiveProbe::TcpTarget => ProbeTarget {
