@@ -275,7 +275,8 @@ pub fn handle_sftp_key(
                     ));
                 } else {
                     let remote_path = crate::ssh::sftp::remote_join(&state.remote_cwd, &item.name);
-                    state.status_line = Some(format!("Downloading to edit: {remote_path}..."));
+                    state.status_line =
+                        Some(t!("tui.sftp_prepare_edit", "remote_path", remote_path));
                     state.send_cmd(super::SftpWorkerCmd::PrepareEdit { remote_path });
                 }
             }

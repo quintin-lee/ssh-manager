@@ -798,12 +798,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if let Some(p) = ThemePalette::by_name(chosen) {
                         theme = p;
                         if resolved.read_only || save_theme(&resolved.path, chosen).is_err() {
-                            status_message = Some(format!(
-                                "Theme switched to: {} (read-only mode not persisted)",
-                                theme.label
-                            ));
+                            status_message =
+                                Some(t!("tui.theme_switched_readonly", "name", theme.label));
                         } else {
-                            status_message = Some(format!("Theme switched to: {}", theme.label));
+                            status_message = Some(t!("ui.theme_switched", "name", theme.label));
                         }
                     }
                     view = AppView::List;
@@ -1210,7 +1208,7 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 let sent = session_mgr.broadcast_command(&cmd_text);
                                 session_mgr.compose_input.clear();
                                 status_message =
-                                    Some(format!("Broadcast command to {sent} active sessions"));
+                                    Some(t!("ui.broadcast_sent", "count", sent.to_string()));
                             }
                         }
                         _ => {
@@ -1250,9 +1248,10 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                         ts,
                                     ) {
                                         Ok(path) => {
-                                            status_message = Some(format!(
-                                                "Terminal log saved: {}",
-                                                path.display()
+                                            status_message = Some(t!(
+                                                "ui.log_saved",
+                                                "path",
+                                                path.display().to_string()
                                             ));
                                         }
                                         Err(e) => {
@@ -1340,10 +1339,13 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 if has_connected {
                                     session_mgr.cancel_reconnect_schedule(tab_id);
                                     status_message =
-                                        Some(format!("Cancelled reconnect: {}", node.name));
+                                        Some(t!("ui.reconnect_cancelled", "name", node.name));
                                 } else if let Some(closed) = session_mgr.close_focused_tab() {
-                                    status_message =
-                                        Some(format!("Cancelled connection: {closed}"));
+                                    status_message = Some(t!(
+                                        "ui.connection_cancelled",
+                                        "id",
+                                        closed.to_string()
+                                    ));
                                 }
                             }
                         }
@@ -1368,7 +1370,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                                 }
                                 KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
                                     if let Some(closed) = session_mgr.close_focused_tab() {
-                                        status_message = Some(format!("Closed tab: {closed}"));
+                                        status_message =
+                                            Some(t!("ui.tab_closed", "id", closed.to_string()));
                                     }
                                 }
                                 _ => {}
@@ -1599,8 +1602,7 @@ fn dispatch_mutation_cmd(
                             *cfg = parsed;
                             probe_mgr.clear();
                         }
-                        *status_message =
-                            Some(format!("Deleted node: {} (u to undo)", v.node.name));
+                        *status_message = Some(t!("tui.node_deleted_undo", "name", v.node.name));
                         list_state.selected_idx = list_state
                             .selected_idx
                             .min(cfg.nodes.len().saturating_sub(1));

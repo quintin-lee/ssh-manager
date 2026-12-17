@@ -208,15 +208,18 @@ pub(crate) fn launch_ssh_from_established(
 
     match code {
         Ok(0) => {
-            *status_message = Some(format!("Session ended: {} ({})", node.name, node.host));
+            *status_message = Some(t!("ui.session_ended", "name", node.name, "host", node.host));
         }
         Ok(c) => {
             *status_message = Some(t!("tui.session_exit_code", "c", c));
         }
         Err(err) => {
-            *status_message = Some(format!(
-                "Session error (exit code {}): {err}",
-                err.exit_code()
+            *status_message = Some(t!(
+                "ui.session_error",
+                "code",
+                err.exit_code().to_string(),
+                "err",
+                err.to_string()
             ));
         }
     }
@@ -325,9 +328,12 @@ pub(crate) fn run_remote_editor_for_sftp(
             }
         },
         Ok(st) => {
-            let msg = format!(
-                "Editor exited abnormally ({st}), edited copy kept at {}",
-                pending.local_temp_path.display()
+            let msg = t!(
+                "tui.editor_exit_abnormal",
+                "status",
+                st.to_string(),
+                "path",
+                pending.local_temp_path.display().to_string()
             );
             sftp.status_line = Some(msg.clone());
             *status_message = Some(msg);

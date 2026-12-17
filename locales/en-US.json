@@ -746,5 +746,16 @@
   "tui.connect_new_tab": "New connection to {}",
   "tui.focus_existing_tab": "Focus existing connection {}",
   "tui.multi_conn_suffix": " #{conn}",
-  "tui.multi_conn_help": "Multiple connections to same server supported"
+  "tui.multi_conn_help": "Multiple connections to same server supported",
+  "ui.exported_to": "Exported to: {path}",
+  "tui.theme_switched_readonly": "Theme switched to: {name} (read-only mode not persisted)",
+  "tui.node_deleted_undo": "Deleted node: {name} (u to undo)",
+  "tui.editor_exit_abnormal": "Editor exited abnormally ({status}), edited copy kept at {path}",
+  "tui.sftp_prepare_edit": "Downloading to edit: {remote_path}...",
+  "tui.sftp_edit_kept": "{err} (edited copy kept at {path})",
+  "tui.sftp_uploaded_edit": "Saved and uploaded remote file: {remote_path}",
+  "tui.sftp_remote_dir_created": "Created remote directory: {path}",
+  "tui.sftp_remote_renamed": "Renamed to: {new}",
+  "tui.sftp_remote_deleted": "Deleted {count} remote entries",
+  "tui.sftp_remote_chmod": "Changed permissions: {path} -> {mode}"
 }

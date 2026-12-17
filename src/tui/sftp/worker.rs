@@ -499,14 +499,17 @@ pub(crate) async fn run_sftp_worker_loop(
                     Ok(_) => {
                         let _ = fs::remove_file(&local_temp_path);
                         let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                            message: format!("Saved and uploaded remote file: {remote_path}"),
+                            message: t!("tui.sftp_uploaded_edit", "remote_path", remote_path),
                             refresh_remote: true,
                         });
                     }
                     Err(err) => {
-                        let _ = ev_tx.send(SftpWorkerEvent::Error(format!(
-                            "{err} (edited copy kept at {})",
-                            local_temp_path.display()
+                        let _ = ev_tx.send(SftpWorkerEvent::Error(t!(
+                            "tui.sftp_edit_kept",
+                            "err",
+                            err.to_string(),
+                            "path",
+                            local_temp_path.display().to_string()
                         )));
                     }
                 }
@@ -514,7 +517,7 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::MkdirRemote(path) => match client.mkdir_p(&path).await {
                 Ok(()) => {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("Created remote directory: {path}"),
+                        message: t!("tui.sftp_remote_dir_created", "path", path),
                         refresh_remote: true,
                     });
                 }
@@ -525,7 +528,7 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::RenameRemote { old, new } => match client.rename(&old, &new).await {
                 Ok(()) => {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("Renamed to: {new}"),
+                        message: t!("tui.sftp_remote_renamed", "new", new),
                         refresh_remote: true,
                     });
                 }
@@ -549,7 +552,7 @@ pub(crate) async fn run_sftp_worker_loop(
                     let _ = ev_tx.send(SftpWorkerEvent::Error(err));
                 } else {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("Deleted {count} remote entries"),
+                        message: t!("tui.sftp_remote_deleted", "count", count.to_string()),
                         refresh_remote: true,
                     });
                 }
@@ -557,7 +560,13 @@ pub(crate) async fn run_sftp_worker_loop(
             SftpWorkerCmd::ChmodRemote { path, mode } => match client.chmod(&path, mode).await {
                 Ok(()) => {
                     let _ = ev_tx.send(SftpWorkerEvent::OpDone {
-                        message: format!("Changed permissions {path} -> {:03o}", mode & 0o7777),
+                        message: t!(
+                            "tui.sftp_remote_chmod",
+                            "path",
+                            path,
+                            "mode",
+                            format!("{:03o}", mode & 0o7777)
+                        ),
                         refresh_remote: true,
                     });
                 }

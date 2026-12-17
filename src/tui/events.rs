@@ -228,7 +228,8 @@ pub fn handle_workspace_mouse_event(
                         if col >= x0 && col < x1 {
                             if let Some(idx) = target {
                                 if let Some(closed) = session_mgr.close_tab_at(idx) {
-                                    *status_message = Some(format!("Closed tab: {closed}"));
+                                    *status_message =
+                                        Some(t!("ui.tab_closed", "id", closed.to_string()));
                                 }
                             }
                             break;

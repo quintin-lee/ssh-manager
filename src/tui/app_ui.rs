@@ -348,7 +348,11 @@ pub fn handle_export_io_key(
                 };
                 match write_private_atomic(&target_path, content.as_bytes()) {
                     Ok(_) => {
-                        *status_message = Some(format!("Exported to: {}", target_path.display()));
+                        *status_message = Some(t!(
+                            "ui.exported_to",
+                            "path",
+                            target_path.display().to_string()
+                        ));
                     }
                     Err(e) => {
                         *status_message = Some(t!("tui.export_failed", "e", e.to_string()));
@@ -778,7 +782,7 @@ pub fn handle_snippets_key(
                         state.adding = None;
                         match save_custom_snippets(state) {
                             Ok(()) => {
-                                *status_message = Some(format!("Saved custom snippet: {title}"));
+                                *status_message = Some(t!("ui.snippet_saved", "title", title));
                             }
                             Err(e) => {
                                 *status_message =
@@ -880,7 +884,7 @@ pub fn handle_snippets_key(
                         match save_custom_snippets(state) {
                             Ok(()) => {
                                 *status_message =
-                                    Some(format!("Deleted snippet: {}", removed.title));
+                                    Some(t!("ui.snippet_deleted", "title", removed.title));
                             }
                             Err(e) => {
                                 *status_message =
@@ -898,7 +902,7 @@ pub fn handle_snippets_key(
                     session_mgr.send_bytes_to_focused(payload.as_bytes());
                     session_mgr.show_inspector = false;
                     session_mgr.focus = WorkspaceFocus::Terminal;
-                    *status_message = Some(format!("Sent snippet: {}", snip.title));
+                    *status_message = Some(t!("ui.snippet_sent", "title", snip.title));
                 } else {
                     *status_message = Some(t!("tui.need_session_tab"));
                 }
@@ -922,7 +926,7 @@ pub fn handle_snippets_key(
             if let Some(snip) = real_idx.and_then(|idx| state.items.get(idx)) {
                 session_mgr.compose_input = TextInput::new(&snip.command);
                 session_mgr.focus = WorkspaceFocus::ComposeBar;
-                *status_message = Some(format!("Filled broadcast bar: {}", snip.title));
+                *status_message = Some(t!("ui.snippet_filled", "title", snip.title));
             }
             *view = AppView::List;
         }

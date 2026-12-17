@@ -746,5 +746,16 @@
   "tui.connect_new_tab": "新建连接到 {}",
   "tui.focus_existing_tab": "聚焦到现有连接 {}",
   "tui.multi_conn_suffix": " 连接#{conn}",
-  "tui.multi_conn_help": "支持同一服务器多个连接"
+  "tui.multi_conn_help": "支持同一服务器多个连接",
+  "ui.exported_to": "已导出到: {path}",
+  "tui.theme_switched_readonly": "主题已切换为: {name}（只读模式未保存）",
+  "tui.node_deleted_undo": "已删除节点: {name}（按 u 撤销）",
+  "tui.editor_exit_abnormal": "编辑器异常退出（{status}），编辑副本保留在 {path}",
+  "tui.sftp_prepare_edit": "正在下载以编辑: {remote_path}...",
+  "tui.sftp_edit_kept": "{err}（编辑副本保留在 {path}）",
+  "tui.sftp_uploaded_edit": "已保存并上传远程文件: {remote_path}",
+  "tui.sftp_remote_dir_created": "已创建远程目录: {path}",
+  "tui.sftp_remote_renamed": "已重命名为: {new}",
+  "tui.sftp_remote_deleted": "已删除 {count} 个远程条目",
+  "tui.sftp_remote_chmod": "已修改权限: {path} -> {mode}"
 }
