@@ -593,6 +593,7 @@
   "tui.no_session_selected": "当前没有选中会话标签页",
   "tui.deletion_undone": "删除已撤销",
   "tui.no_undo": "没有可撤销的操作",
+  "tui.auth_prompt_timeout": "等待认证输入超时",
   "tui.auth_window_closed": "TUI 认证窗口已关闭",
   "tui.auth_input_cancelled": "认证输入已取消",
   "tui.invalid_cred_response": "无效的凭据响应",

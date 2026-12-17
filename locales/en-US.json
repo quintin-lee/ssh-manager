@@ -593,6 +593,7 @@
   "tui.no_session_selected": "No session tab currently selected",
   "tui.deletion_undone": "Deletion undone",
   "tui.no_undo": "No operation to undo",
+  "tui.auth_prompt_timeout": "Timed out waiting for authentication response",
   "tui.auth_window_closed": "TUI auth window closed",
   "tui.auth_input_cancelled": "Auth input cancelled",
   "tui.invalid_cred_response": "Invalid credential response",

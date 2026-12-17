@@ -36,12 +36,22 @@ pub struct ActiveAuthPrompt {
 }
 
 /// Interactive `InteractionPrompt` bridging background SSH tasks to TUI modal dialogs.
+const AUTH_PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
 pub struct TuiPrompter {
     pub tx: std::sync::mpsc::Sender<AuthPromptRequest>,
 }
 
 impl TuiPrompter {
     fn request(&self, kind: AuthPromptKind) -> Result<AuthPromptReply, AppError> {
+        self.request_with_timeout(kind, AUTH_PROMPT_TIMEOUT)
+    }
+
+    fn request_with_timeout(
+        &self,
+        kind: AuthPromptKind,
+        timeout: std::time::Duration,
+    ) -> Result<AuthPromptReply, AppError> {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
         self.tx
             .send(AuthPromptRequest {
@@ -56,12 +66,20 @@ impl TuiPrompter {
                 tokio::runtime::RuntimeFlavor::MultiThread
             )
         }) {
-            tokio::task::block_in_place(|| reply_rx.recv())
+            tokio::task::block_in_place(|| reply_rx.recv_timeout(timeout))
         } else {
-            reply_rx.recv()
+            reply_rx.recv_timeout(timeout)
         };
 
-        recv_res.map_err(|_| AppError::Message(t!("tui.auth_input_cancelled").to_string()))?
+        match recv_res {
+            Ok(reply) => reply,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(AppError::Timeout(t!("tui.auth_prompt_timeout").to_string()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(AppError::Message(
+                t!("tui.auth_input_cancelled").to_string(),
+            )),
+        }
     }
 }
 
@@ -648,4 +666,29 @@ pub fn current_unix_ts() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tui_prompter_request_timeout_is_bounded() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let prompter = TuiPrompter { tx };
+        let started = std::time::Instant::now();
+        let err = prompter
+            .request_with_timeout(
+                AuthPromptKind::Text {
+                    prompt: "OTP: ".to_string(),
+                },
+                std::time::Duration::from_millis(20),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::Timeout(_)),
+            "unexpected error: {err:?}"
+        );
+        assert!(started.elapsed() >= std::time::Duration::from_millis(15));
+    }
 }
