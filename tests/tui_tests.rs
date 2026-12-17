@@ -4470,3 +4470,81 @@ fn test_sftp_directory_switching_shortcuts_goto_history_completion_and_mouse() {
     handle_sftp_mouse(parent_btn_click, area, &mut sftp);
     assert_eq!(sftp.local_dir, root);
 }
+
+#[test]
+fn test_paste_sanitizer_rejects_nested_escape_markers() {
+    let tricky = "a\x1b[20\x1b[200~0~b\x1b[20\x1b[201~1~c";
+    let out = format_terminal_paste(tricky, true);
+    let inner = &out[6..out.len() - 6];
+    assert!(!inner.windows(6).any(|w| w == b"\x1b[200~"));
+    assert!(!inner.windows(6).any(|w| w == b"\x1b[201~"));
+    assert_eq!(inner, b"abc");
+}
+
+#[test]
+fn test_terminal_csi_large_param_does_not_overflow_and_selection_safe_after_resize() {
+    let mut screen = TermScreen::new(20, 5);
+    screen.feed_bytes(b"\x1b[65535B");
+    assert_eq!(screen.cursor_pos().1, 4);
+    screen.feed_bytes(b"\x1b[65535C");
+    assert_eq!(screen.cursor_pos().0, 19);
+    screen.feed_bytes(b"\x1b[65535E");
+    assert_eq!(screen.cursor_pos(), (0, 4));
+
+    screen.feed_bytes(b"abcdefghij");
+    screen.enter_copy_mode(false);
+    screen.set_copy_cursor_pos(0, 0);
+    screen.toggle_copy_selection();
+    screen.set_copy_cursor_pos(0, 9);
+    screen.resize(4, 3);
+    let _ = screen.selected_text();
+}
+
+#[test]
+fn test_command_palette_allows_typing_letters_qkpnj() {
+    init_i18n();
+    let mut state = CommandPaletteState::new();
+    let mut view = AppView::CommandPalette;
+    for ch in ['p', 'r', 'o', 'x', 'y', 'k', 'q', 'n', 'j'] {
+        let _ = handle_command_palette_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut state,
+            &mut view,
+        );
+    }
+    assert_eq!(view, AppView::CommandPalette);
+    assert_eq!(state.input.as_str(), "proxykqnj");
+}
+
+#[test]
+fn test_sftp_confirm_delete_local_removes_local_file() {
+    init_i18n();
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("local-delete-me.txt");
+    fs::write(&target, b"x").unwrap();
+    let node = mk_node("sftp-del", "Default", "127.0.0.1", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
+    sftp.focus = SftpPane::Local;
+    let idx = sftp
+        .visible_entries(SftpPane::Local)
+        .iter()
+        .position(|e| e.name == "local-delete-me.txt")
+        .unwrap();
+    sftp.local_cursor = idx;
+    let mut view = AppView::Sftp;
+    let mut status = None;
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(sftp.prompt.is_some());
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert!(!target.exists());
+}
