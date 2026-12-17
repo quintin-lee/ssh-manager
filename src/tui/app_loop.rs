@@ -1082,6 +1082,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                 }
             }
             AppView::List => {
+                // Skip global shortcuts when user is typing in search/filter input
+                if list_state.searching {
+                    let (_cmd, msg) = handle_list_key_event(&mut list_state, key, &tree_rows);
+                    if msg.is_some() {
+                        status_message = msg;
+                    }
+                    // Commands from searching mode are typically None or just navigation
+                    // which are handled directly by handle_list_key_event
+                    continue;
+                }
+
                 let in_terminal = session_mgr.focus == WorkspaceFocus::Terminal
                     && session_mgr.is_showing_terminal();
                 let open_palette = (key.modifiers.contains(KeyModifiers::ALT)
@@ -1132,18 +1143,39 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     );
                     continue;
                 }
-                if matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G')) {
-                    if let Some(v) = visible_node_at_row(&tree_rows, list_state.selected_idx) {
-                        if let Some(tab_idx) = session_mgr.find_active_tab_for_node(&v.node) {
-                            session_mgr.select_tab(tab_idx);
-                            status_message = Some(t!(
-                                "tui.focus_existing_tab",
-                                "idx",
-                                (tab_idx + 1).to_string()
+                if let Some(shortcut) =
+                    crate::tui::app_state::list_view_plain_shortcut(key, &list_state, &session_mgr)
+                {
+                    match shortcut {
+                        crate::tui::app_state::ListPlainShortcut::FocusExistingTab => {
+                            if let Some(v) =
+                                visible_node_at_row(&tree_rows, list_state.selected_idx)
+                            {
+                                if let Some(tab_idx) = session_mgr.find_active_tab_for_node(&v.node)
+                                {
+                                    session_mgr.select_tab(tab_idx);
+                                    status_message = Some(t!(
+                                        "tui.focus_existing_tab",
+                                        "idx",
+                                        (tab_idx + 1).to_string()
+                                    ));
+                                } else {
+                                    status_message = Some(t!(
+                                        "tui.connect_new_tab",
+                                        "name",
+                                        v.node.name.clone()
+                                    ));
+                                }
+                            }
+                        }
+                        crate::tui::app_state::ListPlainShortcut::OpenConfigMenu => {
+                            let theme_name = THEME_NAMES[theme.index()];
+                            config_menu_state = Some(ConfigMenuState::new(
+                                &cfg,
+                                theme_name,
+                                list_state.sidebar_width_pct,
                             ));
-                        } else {
-                            status_message =
-                                Some(t!("tui.connect_new_tab", "name", v.node.name.clone()));
+                            view = AppView::ConfigMenu;
                         }
                     }
                     continue;
@@ -1343,16 +1375,6 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     continue;
                 }
 
-                if key.code == KeyCode::Char(',') {
-                    let theme_name = THEME_NAMES[theme.index()];
-                    config_menu_state = Some(ConfigMenuState::new(
-                        &cfg,
-                        theme_name,
-                        list_state.sidebar_width_pct,
-                    ));
-                    view = AppView::ConfigMenu;
-                    continue;
-                }
                 let (cmd, msg) = handle_list_key_event(&mut list_state, key, &tree_rows);
                 if msg.is_some() {
                     status_message = msg;

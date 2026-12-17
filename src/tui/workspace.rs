@@ -108,6 +108,11 @@ pub fn handle_workspace_global_key(
     session_mgr: &mut SessionManager,
     status_message: &mut Option<String>,
 ) -> bool {
+    // Don't handle global shortcuts when user is typing in search/filter input
+    if list_state.searching {
+        return false;
+    }
+
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
 

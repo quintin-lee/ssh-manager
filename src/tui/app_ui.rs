@@ -93,7 +93,6 @@ pub fn handle_form_input_key(
     home: &std::path::Path,
 ) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
 
     if ctrl && matches!(key.code, KeyCode::Char('t' | 'T')) {
         form.reveal_pass = !form.reveal_pass;
@@ -167,15 +166,12 @@ pub fn handle_form_input_key(
             form.begin_edit();
             true
         }
-        KeyCode::Char(c) if !ctrl && !alt && !form.active_field().is_choice() => {
+        KeyCode::Char(_) if !ctrl && !form.active_field().is_choice() => {
+            // Allow Alt+character for international input (e.g. macOS Option key)
             form.begin_edit();
             let idx = form.focused;
             let mut cursor = form.cursor;
-            if edit_string_with_cursor(
-                &mut form.values[idx],
-                &mut cursor,
-                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
-            ) {
+            if edit_string_with_cursor(&mut form.values[idx], &mut cursor, key) {
                 form.cursor = cursor;
             }
             true

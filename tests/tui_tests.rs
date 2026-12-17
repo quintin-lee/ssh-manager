@@ -46,11 +46,11 @@ use ssh_manager::tui::{
     collect_form_candidates, handle_auth_prompt_key, handle_command_palette_key,
     handle_export_io_key, handle_form_input_key, handle_import_io_key, handle_list_key_event,
     handle_snippets_key, handle_terminal_copy_or_scroll_key, handle_tunnels_key,
-    handle_workspace_global_key, handle_workspace_mouse_event, load_sidebar_width_pct,
-    load_snippets_for_config, open_export_prompt, open_import_prompt, open_tunnels_modal,
-    resolve_history_node, save_sidebar_width_pct, save_terminal_log_in_dir, ActiveAuthPrompt,
-    ListCommand, ListUiState, MouseAction, MouseInteractionState, StatusToast, TerminalCopyAction,
-    TuiPrompter,
+    handle_workspace_global_key, handle_workspace_mouse_event, list_view_plain_shortcut,
+    load_sidebar_width_pct, load_snippets_for_config, open_export_prompt, open_import_prompt,
+    open_tunnels_modal, resolve_history_node, save_sidebar_width_pct, save_terminal_log_in_dir,
+    ActiveAuthPrompt, ListCommand, ListPlainShortcut, ListUiState, MouseAction,
+    MouseInteractionState, StatusToast, TerminalCopyAction, TuiPrompter,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -2517,6 +2517,77 @@ fn test_shift_enter_connect_new_tab_command() {
     assert!(handled);
     assert!(!list_state.mouse_enabled);
     assert!(status.as_deref().is_some_and(|s| s.contains("Alt+M")));
+}
+
+#[test]
+fn test_plain_shortcuts_yield_to_active_input_contexts() {
+    init_i18n();
+    let plain_g = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE);
+    let plain_comma = KeyEvent::new(KeyCode::Char(','), KeyModifiers::NONE);
+
+    let mut list_state = ListUiState::default();
+    let mut mgr = SessionManager::new();
+
+    // Sidebar focus, no search: plain-character shortcuts still fire
+    assert_eq!(
+        list_view_plain_shortcut(plain_g, &list_state, &mgr),
+        Some(ListPlainShortcut::FocusExistingTab)
+    );
+    assert_eq!(
+        list_view_plain_shortcut(plain_comma, &list_state, &mgr),
+        Some(ListPlainShortcut::OpenConfigMenu)
+    );
+
+    // Modifier chords are never consumed here (Alt+`,` must keep resizing the sidebar)
+    assert_eq!(
+        list_view_plain_shortcut(
+            KeyEvent::new(KeyCode::Char(','), KeyModifiers::ALT),
+            &list_state,
+            &mgr
+        ),
+        None
+    );
+    assert_eq!(
+        list_view_plain_shortcut(
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+            &list_state,
+            &mgr
+        ),
+        None
+    );
+
+    // Search box active: g and , must reach the filter input
+    list_state.searching = true;
+    assert_eq!(list_view_plain_shortcut(plain_g, &list_state, &mgr), None);
+    assert_eq!(
+        list_view_plain_shortcut(plain_comma, &list_state, &mgr),
+        None
+    );
+    list_state.searching = false;
+
+    // Compose bar focused: g and , must reach the broadcast input
+    mgr.focus = WorkspaceFocus::ComposeBar;
+    assert_eq!(list_view_plain_shortcut(plain_g, &list_state, &mgr), None);
+    assert_eq!(
+        list_view_plain_shortcut(plain_comma, &list_state, &mgr),
+        None
+    );
+
+    // Terminal with a tab: g and , must be forwarded to the SSH session
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel::<SessionCmd>();
+    mgr.add_tab(
+        mk_node("web-1", "Prod", "10.0.0.1", "", None),
+        60,
+        20,
+        cmd_tx,
+    );
+    mgr.show_inspector = false;
+    mgr.focus = WorkspaceFocus::Terminal;
+    assert_eq!(list_view_plain_shortcut(plain_g, &list_state, &mgr), None);
+    assert_eq!(
+        list_view_plain_shortcut(plain_comma, &list_state, &mgr),
+        None
+    );
 }
 
 #[test]

@@ -97,6 +97,119 @@ impl TextInput {
         self.cursor = self.value.len();
     }
 
+    /// Move cursor one word to the left (Alt+Left or Ctrl+Left)
+    pub fn move_word_left(&mut self) {
+        let idx = self.clamped_cursor();
+        if idx == 0 {
+            return;
+        }
+        let mut i = idx;
+        // Skip whitespace
+        while i > 0
+            && self.value[..i]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_whitespace())
+        {
+            i = prev_char_boundary(&self.value, i);
+        }
+        // Skip word characters
+        while i > 0
+            && self.value[..i]
+                .chars()
+                .last()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            i = prev_char_boundary(&self.value, i);
+        }
+        self.cursor = i;
+    }
+
+    /// Move cursor one word to the right (Alt+Right or Ctrl+Right)
+    pub fn move_word_right(&mut self) {
+        let idx = self.clamped_cursor();
+        if idx >= self.value.len() {
+            return;
+        }
+        let mut i = idx;
+        // Skip whitespace
+        while i < self.value.len()
+            && self.value[i..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace())
+        {
+            i = next_char_boundary(&self.value, i);
+        }
+        // Skip word characters
+        while i < self.value.len()
+            && self.value[i..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            i = next_char_boundary(&self.value, i);
+        }
+        self.cursor = i;
+    }
+
+    /// Delete word backward (Ctrl+W or Alt+Backspace)
+    pub fn delete_word_backward(&mut self) {
+        let idx = self.clamped_cursor();
+        if idx == 0 {
+            return;
+        }
+        let mut i = idx;
+        // Skip whitespace
+        while i > 0
+            && self.value[..i]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_whitespace())
+        {
+            i = prev_char_boundary(&self.value, i);
+        }
+        // Skip word characters
+        while i > 0
+            && self.value[..i]
+                .chars()
+                .last()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            i = prev_char_boundary(&self.value, i);
+        }
+        self.value.drain(i..idx);
+        self.cursor = i;
+    }
+
+    /// Delete word forward (Alt+Delete)
+    pub fn delete_word_forward(&mut self) {
+        let idx = self.clamped_cursor();
+        if idx >= self.value.len() {
+            return;
+        }
+        let mut i = idx;
+        // Skip whitespace
+        while i < self.value.len()
+            && self.value[i..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace())
+        {
+            i = next_char_boundary(&self.value, i);
+        }
+        // Skip word characters
+        while i < self.value.len()
+            && self.value[i..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            i = next_char_boundary(&self.value, i);
+        }
+        self.value.drain(idx..i);
+    }
+
     pub fn handle_edit_key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
@@ -112,12 +225,48 @@ impl TextInput {
                     self.clear();
                     return true;
                 }
+                KeyCode::Char('w' | 'W') => {
+                    self.delete_word_backward();
+                    return true;
+                }
+                KeyCode::Left => {
+                    self.move_word_left();
+                    return true;
+                }
+                KeyCode::Right => {
+                    self.move_word_right();
+                    return true;
+                }
                 _ => return false,
             }
         }
 
         if key.modifiers.contains(KeyModifiers::ALT) {
-            return false;
+            // Alt+character: insert the character (for international input, e.g. macOS Option key)
+            if let KeyCode::Char(c) = key.code {
+                self.insert_char(c);
+                return true;
+            }
+            // Alt+Arrow keys: word navigation
+            match key.code {
+                KeyCode::Left => {
+                    self.move_word_left();
+                    return true;
+                }
+                KeyCode::Right => {
+                    self.move_word_right();
+                    return true;
+                }
+                KeyCode::Backspace => {
+                    self.delete_word_backward();
+                    return true;
+                }
+                KeyCode::Delete => {
+                    self.delete_word_forward();
+                    return true;
+                }
+                _ => return false,
+            }
         }
 
         match key.code {

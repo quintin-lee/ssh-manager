@@ -19,9 +19,9 @@ pub mod workspace;
 pub use crate::tui::app_loop::run_tui;
 pub use crate::tui::app_state::sanitize_base64_paste;
 pub use crate::tui::app_state::{
-    handle_list_key_event, ActiveAuthPrompt, AuthPromptReply, AuthPromptRequest, ConnectingInfo,
-    ListCommand, ListUiState, MouseAction, MouseInteractionState, StatusToast, TuiMutationState,
-    TuiPrompter,
+    handle_list_key_event, list_view_plain_shortcut, ActiveAuthPrompt, AuthPromptReply,
+    AuthPromptRequest, ConnectingInfo, ListCommand, ListPlainShortcut, ListUiState, MouseAction,
+    MouseInteractionState, StatusToast, TuiMutationState, TuiPrompter,
 };
 pub use crate::tui::app_ui::{
     collect_form_candidates, handle_command_palette_key, handle_export_io_key,

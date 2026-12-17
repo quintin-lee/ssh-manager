@@ -4,7 +4,7 @@ use crate::ssh::jump::ConnectedChain;
 use crate::t;
 use crate::tui::input::TextInput;
 use crate::tui::render::{AuthPromptKind, AuthPromptModalState, SIDEBAR_WIDTH_DEFAULT_PCT};
-use crate::tui::session::SplitPane;
+use crate::tui::session::{SessionManager, SplitPane, WorkspaceFocus};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::HashSet;
 use std::path::Path;
@@ -295,6 +295,33 @@ pub enum ListCommand {
     OpenHelp,
     OpenExport,
     OpenImport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListPlainShortcut {
+    FocusExistingTab,
+    OpenConfigMenu,
+}
+
+/// Resolve plain-character shortcuts that are only valid on the sidebar list view.
+/// Returns `None` when modifiers are held or when an input context (search box,
+/// compose bar, terminal) should receive the key instead.
+pub fn list_view_plain_shortcut(
+    key: KeyEvent,
+    list_state: &ListUiState,
+    session_mgr: &SessionManager,
+) -> Option<ListPlainShortcut> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
+    if list_state.searching || session_mgr.focus != WorkspaceFocus::Sidebar {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char('g' | 'G') => Some(ListPlainShortcut::FocusExistingTab),
+        KeyCode::Char(',') => Some(ListPlainShortcut::OpenConfigMenu),
+        _ => None,
+    }
 }
 
 pub fn handle_list_key_event(
