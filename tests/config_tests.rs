@@ -344,6 +344,7 @@ fn test_validate_config_rejects_control_chars_in_ssh_fields() {
         |n: &mut ssh_manager::config::model::Node| n.user = "root\r\nHost evil".into(),
         |n: &mut ssh_manager::config::model::Node| n.keypath = "~/.ssh/id\nHost evil".into(),
         |n: &mut ssh_manager::config::model::Node| n.jump = Some("bastion\nHost evil".into()),
+        |n: &mut ssh_manager::config::model::Node| n.tags = "prod\u{1b}[31m".into(),
     ] {
         let mut node = base();
         mutate(&mut node);

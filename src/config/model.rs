@@ -259,6 +259,7 @@ pub fn validate_config(cfg: &ConfigFile) -> Result<(), AppError> {
             ("host", node.host.as_str()),
             ("user", node.user.as_str()),
             ("keypath", node.keypath.as_str()),
+            ("tags", node.tags.as_str()),
         ] {
             if value.chars().any(char::is_control) {
                 return Err(AppError::ConfigValidation(
