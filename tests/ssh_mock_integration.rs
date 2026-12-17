@@ -2090,6 +2090,23 @@ async fn test_sftp_resume_and_incremental_sync_via_mock_ssh() {
     let dl_dest = local_dir.join("fetched.bin");
     let part_file = partial_download_path(&dl_dest);
     fs::write(&part_file, &full_bytes[..70000]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&part_file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let part_mode_during = Arc::new(Mutex::new(None));
+    let part_mode_during_cb = Arc::clone(&part_mode_during);
+    let part_file_cb = part_file.clone();
+    let mut capture_part_mode = |_, _| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&part_file_cb) {
+                *part_mode_during_cb.lock().unwrap() = Some(meta.permissions().mode() & 0o777);
+            }
+        }
+    };
     let resumed_dn = client
         .download_file_with_options(
             "/resume.bin",
@@ -2099,13 +2116,15 @@ async fn test_sftp_resume_and_incremental_sync_via_mock_ssh() {
                 skip_unchanged: false,
             },
             &active_cancel,
-            &mut noop,
+            &mut capture_part_mode,
         )
         .await
         .unwrap();
     assert_eq!(resumed_dn, (full_bytes.len() - 70000) as u64);
     assert_eq!(fs::read(&dl_dest).unwrap(), full_bytes);
     assert!(!part_file.exists());
+    #[cfg(unix)]
+    assert_eq!(*part_mode_during.lock().unwrap(), Some(0o600));
 
     // 3. Incremental sync: unchanged files are skipped, modified/new files are transferred
     let sync_src = tmp.path().join("sync_up");

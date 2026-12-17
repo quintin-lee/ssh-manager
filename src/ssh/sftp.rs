@@ -723,6 +723,11 @@ impl SftpClient {
                 open.custom_flags(libc::O_NOFOLLOW);
             }
             let mut f = open.open(&tmp_path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
             f.seek(SeekFrom::Start(resume_offset))?;
             f
         } else {
@@ -736,6 +741,7 @@ impl SftpClient {
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 open.custom_flags(libc::O_NOFOLLOW);
+                open.mode(0o600);
             }
             open.open(&tmp_path)?
         };
