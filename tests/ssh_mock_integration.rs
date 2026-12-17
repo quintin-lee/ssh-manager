@@ -265,6 +265,15 @@ impl server::Handler for MockServerHandler {
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         let cmd = String::from_utf8_lossy(data);
+        if let Some(rest) = cmd.strip_prefix("target=") {
+            if let Some((target, _)) = rest.split_once("; tmp=") {
+                self.exec_uploads
+                    .lock()
+                    .unwrap()
+                    .insert(channel, (target.to_string(), Vec::new()));
+                return Ok(());
+            }
+        }
         if let Some(target) = cmd.strip_prefix("cat > ") {
             self.exec_uploads
                 .lock()

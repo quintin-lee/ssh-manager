@@ -9,54 +9,11 @@ use crate::ssh::{
 };
 use crate::t;
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-
-struct SyncFileReader(fs::File);
-
-impl AsyncRead for SyncFileReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let mut scratch = vec![0u8; buf.remaining().min(16 * 1024)];
-        match self.0.read(&mut scratch) {
-            Ok(n) => {
-                buf.put_slice(&scratch[..n]);
-                Poll::Ready(Ok(()))
-            }
-            Err(e) => Poll::Ready(Err(e)),
-        }
-    }
-}
-
-struct SyncFileWriter(fs::File);
-
-impl AsyncWrite for SyncFileWriter {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Poll::Ready(self.0.write(buf))
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(self.0.flush())
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(self.0.flush())
-    }
-}
 
 /// Escape a POSIX shell argument safely using single quotes (`'` -> `'\''`).
 pub fn shell_single_quote(raw: &str) -> String {
@@ -171,6 +128,13 @@ pub async fn upload_path_to_node(
     })
 }
 
+fn exec_upload_fallback_command(remote_path: &str) -> String {
+    let quoted = shell_single_quote(remote_path);
+    format!(
+        "target={quoted}; tmp=\"$target.sshm-tmp.$$\"; trap 'rm -f \"$tmp\"' EXIT HUP INT TERM; if cat > \"$tmp\"; then sync \"$tmp\" 2>/dev/null || sync 2>/dev/null || true; mv -f \"$tmp\" \"$target\"; else rm -f \"$tmp\"; exit 1; fi"
+    )
+}
+
 async fn exec_upload_file_fallback(
     cfg: &ConfigFile,
     node: &Node,
@@ -189,17 +153,17 @@ async fn exec_upload_file_fallback(
     }
     let meta = fs::metadata(local_path)?;
     let total_bytes = meta.len();
-    let file = fs::File::open(local_path)?;
+    let file = tokio::fs::File::open(local_path).await?;
 
     let out_buf = Arc::new(Mutex::new(Vec::new()));
     let err_buf = Arc::new(Mutex::new(Vec::new()));
     let io = ExecIo::Piped {
-        stdin: Box::new(SyncFileReader(file)),
+        stdin: Box::new(file),
         stdout: Box::new(SharedBufferWriter(out_buf)),
         stderr: Box::new(SharedBufferWriter(Arc::clone(&err_buf))),
     };
 
-    let cmd = format!("cat > {}", shell_single_quote(remote_path));
+    let cmd = exec_upload_fallback_command(remote_path);
     let code =
         exec_node_command_with_options(cfg, node, known_hosts_path, prompter, &cmd, io, opts)
             .await?;
@@ -325,12 +289,19 @@ async fn exec_download_file_fallback(
     }
 
     let tmp_path = temp_download_path(local_path);
-    let tmp_file = fs::File::create(&tmp_path)?;
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let std_file = open.open(&tmp_path)?;
+    let tmp_file = tokio::fs::File::from_std(std_file);
 
     let err_buf = Arc::new(Mutex::new(Vec::new()));
     let io = ExecIo::Piped {
         stdin: Box::new(tokio::io::empty()),
-        stdout: Box::new(SyncFileWriter(tmp_file)),
+        stdout: Box::new(tmp_file),
         stderr: Box::new(SharedBufferWriter(Arc::clone(&err_buf))),
     };
 
@@ -339,9 +310,20 @@ async fn exec_download_file_fallback(
         exec_node_command_with_options(cfg, node, known_hosts_path, prompter, &cmd, io, opts).await;
     match res {
         Ok(0) => {
-            let meta = fs::metadata(&tmp_path)?;
-            let bytes = meta.len();
-            fs::rename(&tmp_path, local_path)?;
+            let bytes = match fs::File::open(&tmp_path) {
+                Ok(f) => {
+                    f.sync_all()?;
+                    f.metadata()?.len()
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(e.into());
+                }
+            };
+            if let Err(e) = fs::rename(&tmp_path, local_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e.into());
+            }
             Ok(bytes)
         }
         Ok(code) => {
