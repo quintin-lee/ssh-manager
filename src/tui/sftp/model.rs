@@ -436,9 +436,18 @@ impl SftpModalState {
             resume,
             summary: None,
         });
-        if self.jobs.len() > 20 {
-            let drain = self.jobs.len() - 20;
-            self.jobs.drain(0..drain);
+        while self.jobs.len() > 20 {
+            let Some(pos) = self.jobs.iter().position(|j| {
+                matches!(
+                    j.status,
+                    TransferJobStatus::Done
+                        | TransferJobStatus::Failed(_)
+                        | TransferJobStatus::Cancelled
+                )
+            }) else {
+                break;
+            };
+            self.jobs.remove(pos);
         }
         id
     }
@@ -514,9 +523,9 @@ impl SftpModalState {
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.send(SftpWorkerCmd::Close);
         }
-        if let Some(abort) = self.worker_abort.take() {
-            abort.abort();
-        }
+        // Let the worker observe cancel/Close and finish cleanup instead of
+        // aborting it mid-write. The abort handle is simply released.
+        self.worker_abort = None;
     }
 
     /// Drain pending background SFTP worker events and apply them to UI state.
@@ -667,6 +676,7 @@ impl SftpModalState {
                     }
                 }
                 SftpWorkerEvent::Error(error) => {
+                    self.connecting = false;
                     self.status_line = Some(error);
                 }
             }

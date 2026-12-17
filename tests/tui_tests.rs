@@ -4572,6 +4572,55 @@ fn test_command_palette_allows_typing_letters_qkpnj() {
 }
 
 #[test]
+fn test_sftp_connection_error_clears_connecting_and_job_pruning_keeps_active() {
+    init_i18n();
+    use ssh_manager::tui::sftp::TransferDirection;
+    let tmp = TempDir::new().unwrap();
+    let node = mk_node("sftp-err", "Default", "127.0.0.1", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    sftp.event_rx = Some(ev_rx);
+    assert!(sftp.connecting);
+    ev_tx
+        .send(SftpWorkerEvent::Error("connection refused".to_string()))
+        .unwrap();
+    let mut toast = None;
+    sftp.poll_events(&mut toast);
+    assert!(!sftp.connecting);
+    assert!(sftp
+        .status_line
+        .as_deref()
+        .is_some_and(|s| s.contains("connection refused")));
+
+    let first_id = sftp.allocate_job(TransferDirection::Upload, "active".to_string(), false);
+    sftp.jobs[0].status = TransferJobStatus::Running;
+    for i in 0..25 {
+        let id = sftp.allocate_job(TransferDirection::Upload, format!("done-{i}"), false);
+        if let Some(job) = sftp.jobs.iter_mut().find(|j| j.id == id) {
+            job.status = TransferJobStatus::Done;
+        }
+    }
+    assert!(sftp.jobs.len() <= 20);
+    assert!(sftp
+        .jobs
+        .iter()
+        .any(|j| j.id == first_id && matches!(j.status, TransferJobStatus::Running)));
+}
+
+#[test]
+fn test_sftp_shutdown_keeps_worker_abort_handle_graceful() {
+    init_i18n();
+    let tmp = TempDir::new().unwrap();
+    let node = mk_node("sftp-shutdown", "Default", "127.0.0.1", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    sftp.cmd_tx = Some(cmd_tx);
+    sftp.shutdown();
+    assert!(sftp.cancel_flag.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(matches!(cmd_rx.try_recv().unwrap(), SftpWorkerCmd::Close));
+}
+
+#[test]
 fn test_sftp_confirm_delete_local_removes_local_file() {
     init_i18n();
     let tmp = TempDir::new().unwrap();
