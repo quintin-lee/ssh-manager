@@ -256,6 +256,49 @@ fn join_lines_with_eol(lines: &[String], eol: &str, had_trailing_newline: bool) 
     out
 }
 
+/// Find the start of a YAML `#` comment, ignoring hashes inside quoted scalars.
+fn inline_comment_start(line: &str) -> Option<usize> {
+    let mut chars = line.char_indices().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev_whitespace = true;
+    while let Some((idx, ch)) = chars.next() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                if matches!(chars.peek(), Some((_, '\''))) {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' if prev_whitespace => return Some(idx),
+                _ => {}
+            }
+        }
+        prev_whitespace = ch.is_whitespace();
+    }
+    None
+}
+
+fn preserved_inline_comment(line: &str) -> String {
+    inline_comment_start(line)
+        .map(|pos| format!(" {}", &line[pos..]))
+        .unwrap_or_default()
+}
+
 /// Update or append a top-level scalar key while preserving unrelated lines/comments.
 pub fn set_top_level_scalar_preserving_comments(content: &str, key: &str, value: &str) -> String {
     let eol = detect_eol(content);
@@ -267,10 +310,7 @@ pub fn set_top_level_scalar_preserving_comments(content: &str, key: &str, value:
             let trimmed = line.trim_start();
             if let Some(rest) = trimmed.strip_prefix(key) {
                 if rest.starts_with(':') {
-                    let comment = line
-                        .find('#')
-                        .map(|pos| format!(" {}", &line[pos..]))
-                        .unwrap_or_default();
+                    let comment = preserved_inline_comment(line);
                     out.push(format!("{key}: {}{comment}", format_yaml_scalar(value)));
                     replaced = true;
                     continue;
@@ -306,10 +346,7 @@ pub fn append_node_preserving_comments(content: &str, node: &Node) -> String {
             out.extend(block_lines.iter().cloned());
         }
         if idx == hdr_idx && layout.header_has_inline_empty {
-            let comment = line
-                .find('#')
-                .map(|pos| format!(" {}", &line[pos..]))
-                .unwrap_or_default();
+            let comment = preserved_inline_comment(line);
             out.push(format!("nodes:{comment}"));
         } else {
             out.push((*line).to_string());
@@ -379,16 +416,21 @@ pub fn delete_node_preserving_comments(
     })?;
 
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
-    let mut prev_blank = false;
+    let mut after_removed = false;
     for (idx, &line) in raw_lines.iter().enumerate() {
         if idx >= span.start && idx < span.end {
+            after_removed = true;
             continue;
         }
         let is_blank = line.trim().is_empty();
-        if is_blank && prev_blank {
-            continue;
+        if after_removed {
+            if is_blank && out.last().is_some_and(|prev| prev.trim().is_empty()) {
+                continue;
+            }
+            if !is_blank {
+                after_removed = false;
+            }
         }
-        prev_blank = is_blank;
         out.push(line.to_string());
     }
 

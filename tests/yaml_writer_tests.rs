@@ -189,3 +189,59 @@ fn test_forwards_yaml_roundtrip_and_validation() {
     let bad_cfg = parse_config_str(bad).unwrap();
     assert!(validate_config(&bad_cfg).is_err());
 }
+
+#[test]
+fn test_inline_comment_parsing_ignores_hashes_inside_quotes() {
+    use ssh_manager::config::writer::set_top_level_scalar_preserving_comments;
+
+    for original in [
+        "lang: \"en # not-a-comment\" # real comment\nnodes:\n",
+        "lang: 'en # not-a-comment' # real comment\nnodes:\n",
+    ] {
+        let updated = set_top_level_scalar_preserving_comments(original, "lang", "zh-CN");
+        let parsed = parse_config_str(&updated).unwrap();
+        assert_eq!(parsed.lang.as_deref(), Some("zh-CN"));
+        assert!(updated.contains("# real comment"), "updated:\n{updated}");
+        assert!(!updated.contains("not-a-comment"), "updated:\n{updated}");
+    }
+
+    let header = "nodes: [] # keep # header\n";
+    let appended = append_node_preserving_comments(header, &sample_node("n1"));
+    assert!(
+        appended.contains("# keep # header"),
+        "appended:\n{appended}"
+    );
+    let parsed = parse_config_str(&appended).unwrap();
+    assert_eq!(parsed.nodes.len(), 1);
+}
+
+#[test]
+fn test_delete_node_preserves_blank_lines_outside_deleted_block() {
+    let original = "\
+# Header paragraph
+
+
+nodes:
+  - name: n1
+    host: 1.1.1.1
+  - name: n2
+    host: 2.2.2.2
+
+# Footer paragraph
+
+
+# End
+";
+    let updated = delete_node_preserving_comments(original, 2).unwrap();
+    assert!(
+        updated.contains("# Header paragraph\n\n\nnodes:"),
+        "unrelated blank lines changed:\n{updated}"
+    );
+    assert!(
+        updated.contains("# Footer paragraph\n\n\n# End"),
+        "unrelated blank lines changed:\n{updated}"
+    );
+    let parsed = parse_config_str(&updated).unwrap();
+    assert_eq!(parsed.nodes.len(), 1);
+    assert_eq!(parsed.nodes[0].name, "n1");
+}
