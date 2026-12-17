@@ -321,6 +321,7 @@
   "err.config_validation.node_missing_name": "第 {pos} 个节点缺少 name",
   "err.config_validation.node_missing_host": "节点 '{name}' 缺少 host",
   "err.config_validation.node_invalid_port": "节点 '{name}' 的端口无效: 0 (范围 1-65535)",
+  "err.config_validation.node_control_char": "节点 '{name}' 字段 '{field}' 包含控制字符",
   "err.config_invalid_filename": "无效配置文件名",
   "err.secret_empty_cmd": "空凭据命令",
   "err.secret_cmd_failed": "无法执行凭据命令 '{cmd}': {e}",

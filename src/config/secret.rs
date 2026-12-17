@@ -40,7 +40,11 @@ where
     F: Fn(&str) -> Option<String>,
     C: FnOnce(&str) -> Result<String, String>,
 {
-    if let Some(cmd_raw) = raw.strip_prefix("(cmd:").and_then(|s| s.strip_suffix(')')) {
+    let trimmed = raw.trim();
+    if let Some(cmd_raw) = trimmed
+        .strip_prefix("(cmd:")
+        .and_then(|s| s.strip_suffix(')'))
+    {
         let cmd = cmd_raw.trim();
         if cmd.is_empty() {
             return SecretResult::CommandFailed(t!("err.secret_empty_cmd").to_string());
@@ -51,10 +55,11 @@ where
         };
     }
 
-    let var_name = raw
+    let var_name = trimmed
         .strip_prefix("(env:")
         .and_then(|s| s.strip_suffix(')'))
-        .or_else(|| raw.strip_prefix("${").and_then(|s| s.strip_suffix('}')));
+        .or_else(|| trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')))
+        .map(str::trim);
 
     if let Some(name) = var_name.filter(|n| is_valid_env_name(n)) {
         match lookup(name) {

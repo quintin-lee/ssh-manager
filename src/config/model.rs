@@ -251,6 +251,42 @@ pub fn validate_config(cfg: &ConfigFile) -> Result<(), AppError> {
                 .to_string(),
             ));
         }
+        for (field, value) in [
+            ("name", node.name.as_str()),
+            ("group", node.group.as_str()),
+            ("host", node.host.as_str()),
+            ("user", node.user.as_str()),
+            ("keypath", node.keypath.as_str()),
+        ] {
+            if value.chars().any(char::is_control) {
+                return Err(AppError::ConfigValidation(
+                    t!(
+                        "err.config_validation.node_control_char",
+                        "name",
+                        &node.name,
+                        "field",
+                        field
+                    )
+                    .to_string(),
+                ));
+            }
+        }
+        if node
+            .jump
+            .as_deref()
+            .is_some_and(|j| j.chars().any(char::is_control))
+        {
+            return Err(AppError::ConfigValidation(
+                t!(
+                    "err.config_validation.node_control_char",
+                    "name",
+                    &node.name,
+                    "field",
+                    "jump"
+                )
+                .to_string(),
+            ));
+        }
         for rule in &node.forwards {
             crate::ssh::parse_tunnel_rule(rule)?;
         }

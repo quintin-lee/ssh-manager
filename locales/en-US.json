@@ -322,6 +322,7 @@
   "err.config_validation.node_missing_name": "Node {pos} missing name",
   "err.config_validation.node_missing_host": "Node '{name}' missing host",
   "err.config_validation.node_invalid_port": "Node '{name}' invalid port: 0 (range 1-65535)",
+  "err.config_validation.node_control_char": "Node '{name}' field '{field}' contains control characters",
   "err.config_invalid_filename": "Invalid config filename",
   "err.secret_empty_cmd": "Empty credential command",
   "err.secret_cmd_failed": "Failed to execute credential command '{cmd}': {e}",

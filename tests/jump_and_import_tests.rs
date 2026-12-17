@@ -355,3 +355,36 @@ fn test_forward_spec_parsing_ipv4_ipv6_and_errors() {
     assert_eq!(r_rule.to_config_string(), "R:127.0.0.1:9000:127.0.0.1:3000");
     assert!(parse_tunnel_rule("X:80:127.0.0.1:80").is_err());
 }
+
+#[test]
+fn test_export_ssh_config_sanitizes_control_characters() {
+    init_i18n();
+    let cfg = ConfigFile {
+        lang: None,
+        nodes: vec![Node {
+            name: "prod\nHost injected".to_string(),
+            group: "Grp\nHost injected2".to_string(),
+            host: "10.0.0.1\r\n  ProxyCommand evil".to_string(),
+            port: 22,
+            user: "alice\n  IdentityFile /tmp/evil".to_string(),
+            auth_type: AuthType::Key,
+            pass: String::new(),
+            keypath: "~/.ssh/id\nHost injected3".to_string(),
+            tags: String::new(),
+            jump: Some("bastion\nHost injected4".to_string()),
+            probe: None,
+            keepalive_secs: None,
+            forwards: Vec::new(),
+        }],
+    };
+    let exported = export_ssh_config_str(&cfg);
+    for line in exported.lines() {
+        let trimmed = line.trim_start();
+        assert!(
+            !trimmed.starts_with("Host injected")
+                && !trimmed.starts_with("ProxyCommand evil")
+                && !trimmed.starts_with("IdentityFile /tmp/evil"),
+            "unexpected injected line: {line:?}\n{exported}"
+        );
+    }
+}

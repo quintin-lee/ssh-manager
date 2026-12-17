@@ -257,6 +257,64 @@ fn test_resolve_password_cmd_and_secret_reference() {
 
     let empty_cmd = resolve_password_with("(cmd:   )", |_| None, run_secret_command);
     assert!(matches!(empty_cmd, SecretResult::CommandFailed(_)));
+
+    // Whitespace-padded secret references must resolve just like is_secret_reference reports.
+    let padded_env = resolve_password_with(
+        "  (env:MY_PASS)  ",
+        |name| (name == "MY_PASS").then(|| "resolved".to_string()),
+        |_| Err("unexpected".to_string()),
+    );
+    assert_eq!(padded_env, SecretResult::Resolved("resolved".to_string()));
+    let padded_var = resolve_password_with(
+        " ${MY_PASS}\n",
+        |name| (name == "MY_PASS").then(|| "resolved2".to_string()),
+        |_| Err("unexpected".to_string()),
+    );
+    assert_eq!(padded_var, SecretResult::Resolved("resolved2".to_string()));
+    // Literal secrets must preserve leading/trailing spaces.
+    let literal = resolve_password_with(
+        "  spaced pass  ",
+        |_| None,
+        |_| Err("unexpected".to_string()),
+    );
+    assert_eq!(
+        literal,
+        SecretResult::Resolved("  spaced pass  ".to_string())
+    );
+}
+
+#[test]
+fn test_validate_config_rejects_control_chars_in_ssh_fields() {
+    let base = || ssh_manager::config::model::Node {
+        name: "ok".to_string(),
+        group: "Default".to_string(),
+        host: "10.0.0.1".to_string(),
+        port: 22,
+        user: "root".to_string(),
+        auth_type: AuthType::Pass,
+        pass: String::new(),
+        keypath: String::new(),
+        tags: String::new(),
+        jump: None,
+        probe: None,
+        keepalive_secs: None,
+        forwards: Vec::new(),
+    };
+    for mutate in [
+        |n: &mut ssh_manager::config::model::Node| n.name = "a\nHost evil".into(),
+        |n: &mut ssh_manager::config::model::Node| n.host = "10.0.0.1\nHost evil".into(),
+        |n: &mut ssh_manager::config::model::Node| n.user = "root\r\nHost evil".into(),
+        |n: &mut ssh_manager::config::model::Node| n.keypath = "~/.ssh/id\nHost evil".into(),
+        |n: &mut ssh_manager::config::model::Node| n.jump = Some("bastion\nHost evil".into()),
+    ] {
+        let mut node = base();
+        mutate(&mut node);
+        let cfg = ConfigFile {
+            lang: None,
+            nodes: vec![node],
+        };
+        assert!(validate_config(&cfg).is_err());
+    }
 }
 
 #[test]

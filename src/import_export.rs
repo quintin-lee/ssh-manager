@@ -393,24 +393,46 @@ pub fn redact_config_passwords_str(cfg: &ConfigFile) -> String {
     out
 }
 
+fn sanitize_ssh_config_value(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 pub fn export_ssh_config_str(cfg: &ConfigFile) -> String {
     let mut out = t!("import.generated_header");
     for node in &cfg.nodes {
         out.push('\n');
-        out.push_str(&format!("Host {}\n", node.name));
-        out.push_str(&format!("    HostName {}\n", node.host));
+        out.push_str(&format!("Host {}\n", sanitize_ssh_config_value(&node.name)));
+        out.push_str(&format!(
+            "    HostName {}\n",
+            sanitize_ssh_config_value(&node.host)
+        ));
         out.push_str(&format!("    Port {}\n", node.port));
         if !node.user.is_empty() {
-            out.push_str(&format!("    User {}\n", node.user));
+            out.push_str(&format!(
+                "    User {}\n",
+                sanitize_ssh_config_value(&node.user)
+            ));
         }
         if node.auth_type == AuthType::Key && !node.keypath.is_empty() {
-            out.push_str(&format!("    IdentityFile {}\n", node.keypath));
+            out.push_str(&format!(
+                "    IdentityFile {}\n",
+                sanitize_ssh_config_value(&node.keypath)
+            ));
         }
         if let Some(jump) = node.jump.as_deref().filter(|s| !s.trim().is_empty()) {
-            out.push_str(&format!("    ProxyJump {}\n", jump.trim()));
+            out.push_str(&format!(
+                "    ProxyJump {}\n",
+                sanitize_ssh_config_value(jump.trim())
+            ));
         }
         if !node.group.is_empty() && node.group != "Default" {
-            out.push_str(&format!("    # Group: {}\n", node.group));
+            out.push_str(&format!(
+                "    # Group: {}\n",
+                sanitize_ssh_config_value(&node.group)
+            ));
         }
     }
     out
