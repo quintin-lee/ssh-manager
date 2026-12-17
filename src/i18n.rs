@@ -1,6 +1,12 @@
 use serde_json::Value;
-use std::path::PathBuf;
 use std::sync::RwLock;
+
+fn normalize_locale(locale: &str) -> &'static str {
+    match locale.trim() {
+        "zh-CN" | "zh" => "zh-CN",
+        _ => "en-US",
+    }
+}
 
 /// 全局 i18n 单例，存储已加载的语言包。
 /// 使用 RwLock 以支持运行时重新加载语言。
@@ -16,12 +22,13 @@ impl I18n {
     /// 初始化或重新加载全局 i18n，从 `locales/{locale}.json` 加载语言包。
     /// 搜索路径：当前工作目录下的 `locales/`，以及可执行文件同目录下的 `locales/`。
     pub fn init(locale: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let strings = Self::load_locale(locale)?;
+        let canonical = normalize_locale(locale);
+        let strings = Self::load_locale(canonical)?;
         let i18n = I18n {
-            locale: locale.to_string(),
+            locale: canonical.to_string(),
             strings,
         };
-        let mut guard = I18N.write().unwrap();
+        let mut guard = I18N.write().unwrap_or_else(|e| e.into_inner());
         *guard = Some(i18n);
         Ok(())
     }
@@ -29,7 +36,7 @@ impl I18n {
     /// 获取当前 locale。
     pub fn locale() -> String {
         I18N.read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|i| i.locale.clone())
             .unwrap_or_default()
@@ -37,7 +44,7 @@ impl I18n {
 
     /// 查找键并返回对应字符串，支持 `{key}` 格式的参数替换。
     pub fn t(key: &str, args: &[(String, String)]) -> String {
-        let guard = I18N.read().unwrap();
+        let guard = I18N.read().unwrap_or_else(|e| e.into_inner());
         let Some(i18n) = guard.as_ref() else {
             return key.to_string();
         };
@@ -61,37 +68,27 @@ impl I18n {
     }
 
     fn load_locale(locale: &str) -> Result<Value, Box<dyn std::error::Error>> {
-        // 1. 优先尝试外部文件（允许用户自定义覆盖）
-        let mut candidates: Vec<PathBuf> = vec![
-            PathBuf::from(format!("locales/{locale}.json")),
-            PathBuf::from(format!("./locales/{locale}.json")),
-        ];
-        // 可执行文件同目录
+        // Only load external locale files from the executable directory, never from
+        // the untrusted current working directory or path-like locale strings.
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                candidates.push(dir.join(format!("locales/{locale}.json")));
-            }
-        }
-
-        for path in &candidates {
-            if path.is_file() {
-                if let Ok(content) = std::fs::read_to_string(path) {
-                    if let Ok(v) = serde_json::from_str(&content) {
-                        return Ok(v);
+                let path = dir.join("locales").join(format!("{locale}.json"));
+                if path.is_file() {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        if let Ok(v) = serde_json::from_str(&content) {
+                            return Ok(v);
+                        }
                     }
                 }
             }
         }
 
-        // 2. 回退到编译时嵌入的语言包（打包安装后也能正常工作）
+        // Fallback to compile-time embedded locale packs.
         let embedded = match locale {
-            "zh-CN" | "zh" => Some(include_str!("../locales/zh-CN.json")),
-            _ => Some(include_str!("../locales/en-US.json")),
+            "zh-CN" => include_str!("../locales/zh-CN.json"),
+            _ => include_str!("../locales/en-US.json"),
         };
-        if let Some(content) = embedded {
-            return serde_json::from_str(content).map_err(Into::into);
-        }
-        Err(format!("locale not found for {locale}").into())
+        serde_json::from_str(embedded).map_err(Into::into)
     }
 }
 
