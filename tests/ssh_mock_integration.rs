@@ -981,6 +981,40 @@ async fn test_public_key_with_passphrase_succeeds() {
 }
 
 #[tokio::test]
+async fn test_invalid_key_file_does_not_prompt_for_passphrase() {
+    init_i18n();
+    let tmp = TempDir::new().unwrap();
+    let known = tmp.path().join("known_hosts");
+    let key_path = tmp.path().join("id_invalid");
+    fs::write(&key_path, "not a private key").unwrap();
+
+    let addr = spawn_mock_server(28, MockAuthMode::Password("pw".to_string()), false).await;
+    let mut node = make_node("srv-bad-key", addr, AuthType::Key, "");
+    node.keypath = key_path.to_str().unwrap().to_string();
+    let cfg = ConfigFile {
+        lang: None,
+        nodes: vec![node.clone()],
+    };
+    let prompter = ScriptedPrompter::new("");
+    let (io, _out) = piped_io(b"");
+    let err = connect_node_with_options(
+        &cfg,
+        &node,
+        &known,
+        &prompter,
+        io,
+        ConnectOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.exit_code(), 2);
+    assert!(
+        prompter.calls.lock().unwrap().is_empty(),
+        "invalid key file must not trigger passphrase prompt"
+    );
+}
+
+#[tokio::test]
 async fn test_keyboard_interactive_and_2fa_prompt_succeeds() {
     init_i18n();
     let tmp = TempDir::new().unwrap();

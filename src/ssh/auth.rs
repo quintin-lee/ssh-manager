@@ -244,7 +244,7 @@ async fn authenticate_key_file(
         (!passphrase_hint.is_empty()).then_some(passphrase_hint),
     ) {
         Ok(k) => k,
-        Err(russh_keys::Error::KeyIsEncrypted) | Err(_) if passphrase_hint.is_empty() => {
+        Err(russh_keys::Error::KeyIsEncrypted) if passphrase_hint.is_empty() => {
             let prompt = format!("Enter passphrase for key '{}': ", key_path.display());
             let entered = prompter.prompt_secret(&prompt)?;
             load_secret_key(key_path, Some(entered.as_str())).map_err(|e| {
