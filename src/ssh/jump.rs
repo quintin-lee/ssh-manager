@@ -333,7 +333,6 @@ where
                         &req.fingerprint,
                     );
                     let _ = req.reply.send(ans);
-                    timer.as_mut().reset(tokio::time::Instant::now() + connect_timeout);
                 }
             }
             _ = &mut timer => {

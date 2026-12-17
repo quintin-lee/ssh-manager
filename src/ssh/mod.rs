@@ -188,12 +188,30 @@ pub async fn run_node_with_forwards(
     let _tunnels = if forwards.locals.is_empty() && forwards.dynamics.is_empty() {
         Vec::new()
     } else {
-        start_forwards(
+        match start_forwards(
             Arc::clone(&target_handle),
             &forwards.locals,
             &forwards.dynamics,
         )
-        .await?
+        .await
+        {
+            Ok(tunnels) => tunnels,
+            Err(err) => {
+                for rg in &remote_guards {
+                    stop_remote_forward(
+                        &target_handle,
+                        &remote_registry,
+                        &rg.bind_addr,
+                        rg.bound_port,
+                    )
+                    .await;
+                }
+                let _ = target_handle
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+                return Err(err);
+            }
+        }
     };
 
     if matches!(mode, TunnelSessionMode::NoCommand) && (!forwards.is_empty()) {
@@ -347,7 +365,10 @@ impl AsyncWrite for SharedBufferWriter {
         _cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(buf);
         Poll::Ready(Ok(buf.len()))
     }
 
@@ -367,12 +388,12 @@ pub(crate) struct SerializedPrompter {
 
 impl InteractionPrompt for SerializedPrompter {
     fn prompt_secret(&self, prompt: &str) -> Result<String, AppError> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inner.prompt_secret(prompt)
     }
 
     fn prompt_text(&self, prompt: &str) -> Result<String, AppError> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inner.prompt_text(prompt)
     }
 
@@ -383,7 +404,7 @@ impl InteractionPrompt for SerializedPrompter {
         key_type: &str,
         fingerprint: &str,
     ) -> Result<bool, AppError> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inner
             .confirm_host_key(host, port, key_type, fingerprint)
     }
@@ -443,8 +464,12 @@ pub async fn exec_nodes_parallel(
             )
             .await;
 
-            let stdout = String::from_utf8_lossy(&out_buf.lock().unwrap()).into_owned();
-            let stderr = String::from_utf8_lossy(&err_buf.lock().unwrap()).into_owned();
+            let stdout =
+                String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(|e| e.into_inner()))
+                    .into_owned();
+            let stderr =
+                String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(|e| e.into_inner()))
+                    .into_owned();
             let outcome = match res {
                 Ok(code) => NodeExecOutcome {
                     name: node.name,

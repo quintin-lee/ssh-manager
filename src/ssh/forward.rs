@@ -22,13 +22,7 @@ pub fn lookup_remote_forward(
     port: u16,
 ) -> Option<(String, u16)> {
     let guard = registry.lock().ok()?;
-    if let Some(target) = guard.get(&(addr.to_string(), port)) {
-        return Some(target.clone());
-    }
-    guard
-        .iter()
-        .find(|((_, p), _)| *p == port)
-        .map(|(_, target)| target.clone())
+    guard.get(&(addr.to_string(), port)).cloned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,6 +372,10 @@ async fn read_socks5_target(tcp: &mut TcpStream) -> Option<(String, u16)> {
     if tcp.read_exact(&mut methods).await.is_err() {
         return None;
     }
+    if !methods.contains(&0x00) {
+        let _ = tcp.write_all(&[0x05, 0xFF]).await;
+        return None;
+    }
     if tcp.write_all(&[0x05, 0x00]).await.is_err() {
         return None;
     }
@@ -532,16 +530,22 @@ pub async fn start_remote_forward(
     };
 
     let bound_port = if spec.bind_port == 0 {
-        u16::try_from(returned).map_err(|_| {
-            AppError::Message(
-                t!(
-                    "ssh.forward.invalid_port",
-                    "returned",
-                    &returned.to_string()
-                )
-                .to_string(),
-            )
-        })?
+        match u16::try_from(returned) {
+            Ok(port) => port,
+            Err(_) => {
+                let _ = handle
+                    .cancel_tcpip_forward(spec.bind_addr.clone(), returned)
+                    .await;
+                return Err(AppError::Message(
+                    t!(
+                        "ssh.forward.invalid_port",
+                        "returned",
+                        &returned.to_string()
+                    )
+                    .to_string(),
+                ));
+            }
+        }
     } else {
         spec.bind_port
     };

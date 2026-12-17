@@ -204,9 +204,25 @@ async fn try_keyboard_interactive(
                         answers.push(prompter.prompt_secret(&p.prompt)?);
                     }
                 }
-                resp = handle
-                    .authenticate_keyboard_interactive_respond(answers)
-                    .await?;
+                resp = match tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    handle.authenticate_keyboard_interactive_respond(answers),
+                )
+                .await
+                {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(russh::Error::Disconnect | russh::Error::NoAuthMethod)) => {
+                        return Ok(false)
+                    }
+                    Ok(Err(e)) => return Err(e.into()),
+                    Err(_) => {
+                        return Err(AppError::Timeout(t!(
+                            "auth.interactive_timeout",
+                            "user",
+                            user
+                        )))
+                    }
+                };
             }
         }
     }

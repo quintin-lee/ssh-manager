@@ -70,38 +70,52 @@ impl client::Handler for SshClientHandler {
             return Ok(true);
         }
 
-        if let Some(tx) = &self.confirm_tx {
-            let (reply_tx, reply_rx) = oneshot::channel();
-            let req = HostKeyConfirmRequest {
-                host: self.host.clone(),
-                port: self.port,
-                key_type: server_public_key.algorithm().as_str().to_string(),
-                fingerprint: server_public_key.fingerprint(HashAlg::Sha256).to_string(),
-                reply: reply_tx,
-            };
-            if tx.send(req).await.is_ok() {
-                match reply_rx.await {
-                    Ok(Ok(true)) => {}
-                    Ok(Ok(false)) => {
-                        return Err(AppError::HostKeyMismatch(t!(
-                            "ssh.client.host_key_refused",
-                            "host",
-                            self.host.clone(),
-                            "port",
-                            self.port.to_string()
-                        )));
-                    }
-                    Ok(Err(e)) => return Err(e),
-                    Err(_) => {
-                        return Err(AppError::HostKeyMismatch(t!(
-                            "ssh.client.host_key_confirm_interrupted",
-                            "host",
-                            &self.host,
-                            "port",
-                            &self.port.to_string()
-                        )));
-                    }
-                }
+        let Some(tx) = &self.confirm_tx else {
+            return Err(AppError::HostKeyMismatch(t!(
+                "ssh.client.host_key_confirm_interrupted",
+                "host",
+                &self.host,
+                "port",
+                &self.port.to_string()
+            )));
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let req = HostKeyConfirmRequest {
+            host: self.host.clone(),
+            port: self.port,
+            key_type: server_public_key.algorithm().as_str().to_string(),
+            fingerprint: server_public_key.fingerprint(HashAlg::Sha256).to_string(),
+            reply: reply_tx,
+        };
+        if tx.send(req).await.is_err() {
+            return Err(AppError::HostKeyMismatch(t!(
+                "ssh.client.host_key_confirm_interrupted",
+                "host",
+                &self.host,
+                "port",
+                &self.port.to_string()
+            )));
+        }
+        match reply_rx.await {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
+                return Err(AppError::HostKeyMismatch(t!(
+                    "ssh.client.host_key_refused",
+                    "host",
+                    self.host.clone(),
+                    "port",
+                    self.port.to_string()
+                )));
+            }
+            Ok(Err(e)) => return Err(e),
+            Err(_) => {
+                return Err(AppError::HostKeyMismatch(t!(
+                    "ssh.client.host_key_confirm_interrupted",
+                    "host",
+                    &self.host,
+                    "port",
+                    &self.port.to_string()
+                )));
             }
         }
 
