@@ -265,7 +265,10 @@ impl server::Handler for MockServerHandler {
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         let cmd = String::from_utf8_lossy(data);
-        if let Some(rest) = cmd.strip_prefix("target=") {
+        // The exec upload script is prefixed with `umask 077;` — tolerate it so the
+        // recorded target matches what the later `cat <quoted>` download looks up.
+        let upload_cmd = cmd.strip_prefix("umask 077; ").unwrap_or(cmd.as_ref());
+        if let Some(rest) = upload_cmd.strip_prefix("target=") {
             if let Some((target, _)) = rest.split_once("; tmp=") {
                 self.exec_uploads
                     .lock()
