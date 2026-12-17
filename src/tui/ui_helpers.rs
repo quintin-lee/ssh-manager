@@ -183,10 +183,35 @@ pub(crate) fn copy_to_clipboard(text: &str) {
             .spawn()
         {
             if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
+                let payload = text.as_bytes().to_vec();
+                std::thread::spawn(move || {
+                    let _ = stdin.write_all(&payload);
+                });
             }
-            let _ = child.wait();
+            wait_child_with_timeout(&mut child, std::time::Duration::from_millis(300));
             break;
+        }
+    }
+}
+
+fn wait_child_with_timeout(child: &mut std::process::Child, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
         }
     }
 }
