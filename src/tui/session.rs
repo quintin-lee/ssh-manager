@@ -14,6 +14,7 @@ use russh::client as russh_client;
 use russh::client::Msg;
 use russh::{Channel, ChannelMsg};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, RwLock};
@@ -140,6 +141,7 @@ pub struct SessionManager {
     pub compose_input: TextInput,
     event_tx: mpsc::UnboundedSender<SessionEvent>,
     event_rx: mpsc::UnboundedReceiver<SessionEvent>,
+    pending_output_events: Arc<AtomicUsize>,
 }
 
 impl Default for SessionManager {
@@ -163,7 +165,12 @@ impl SessionManager {
             compose_input: TextInput::default(),
             event_tx,
             event_rx,
+            pending_output_events: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    pub fn pending_output_counter(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.pending_output_events)
     }
 
     pub fn has_tabs(&self) -> bool {
@@ -475,6 +482,11 @@ impl SessionManager {
             changed = true;
             match ev {
                 SessionEvent::Output { id, bytes } => {
+                    let _ = self.pending_output_events.try_update(
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                        |n| Some(n.saturating_sub(1)),
+                    );
                     if let Some((idx, tab)) =
                         self.tabs.iter_mut().enumerate().find(|(_, t)| t.id == id)
                     {
@@ -727,6 +739,7 @@ pub fn spawn_tab_channel_task(
     chain: ConnectedChain,
     mut channel: Channel<Msg>,
     event_tx: mpsc::UnboundedSender<SessionEvent>,
+    pending_output_events: Arc<AtomicUsize>,
 ) -> (mpsc::UnboundedSender<SessionCmd>, SftpReqTx, TunnelReqTx) {
     enum TunnelGuard {
         Local(TunnelHandle),
@@ -750,6 +763,27 @@ pub fn spawn_tab_channel_task(
     let _bastions = chain._bastion_handles;
 
     rt.spawn(async move {
+        const MAX_PENDING_OUTPUT_EVENTS: usize = 4096;
+        let send_output = |data: &[u8]| {
+            let current = pending_output_events.load(Ordering::Relaxed);
+            if current >= MAX_PENDING_OUTPUT_EVENTS {
+                return;
+            }
+            pending_output_events.fetch_add(1, Ordering::Relaxed);
+            if event_tx
+                .send(SessionEvent::Output {
+                    id: tab_id,
+                    bytes: data.to_vec(),
+                })
+                .is_err()
+            {
+                let _ = pending_output_events.try_update(
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                    |n| Some(n.saturating_sub(1)),
+                );
+            }
+        };
         let mut exit_code: i32 = 0;
         let mut active_tunnels: Vec<ActiveTunnel> = Vec::new();
         let mut next_tunnel_id: usize = 1;
@@ -872,16 +906,10 @@ pub fn spawn_tab_channel_task(
                 msg = channel.wait() => {
                     match msg {
                         Some(ChannelMsg::Data { data }) => {
-                            let _ = event_tx.send(SessionEvent::Output {
-                                id: tab_id,
-                                bytes: data.to_vec(),
-                            });
+                            send_output(&data);
                         }
                         Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let _ = event_tx.send(SessionEvent::Output {
-                                id: tab_id,
-                                bytes: data.to_vec(),
-                            });
+                            send_output(&data);
                         }
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
                             exit_code = exit_status as i32;

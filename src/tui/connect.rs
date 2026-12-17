@@ -107,6 +107,7 @@ pub(crate) fn attach_tab_from_established(
                 chain,
                 channel,
                 session_mgr.event_sender(),
+                session_mgr.pending_output_counter(),
             );
             if session_mgr.attach_established_tab(
                 tab_id,

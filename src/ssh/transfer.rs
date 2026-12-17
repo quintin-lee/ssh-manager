@@ -4,8 +4,8 @@ use crate::ssh::sftp::{
     temp_download_path, NodeTransferOutcome, SftpClient, TransferProgress, TransferSummary,
 };
 use crate::ssh::{
-    exec_node_command_with_options, ConnectOptions, ExecIo, InteractionPrompt, SerializedPrompter,
-    SharedBufferWriter,
+    captured_output_string, exec_node_command_with_options, ConnectOptions, ExecIo,
+    InteractionPrompt, SerializedPrompter, SharedBufferWriter,
 };
 use crate::t;
 use std::fs;
@@ -168,9 +168,7 @@ async fn exec_upload_file_fallback(
         exec_node_command_with_options(cfg, node, known_hosts_path, prompter, &cmd, io, opts)
             .await?;
     if code != 0 {
-        let stderr = String::from_utf8_lossy(&err_buf.lock().unwrap())
-            .trim()
-            .to_string();
+        let stderr = captured_output_string(&err_buf).trim().to_string();
         return Err(AppError::Message(if stderr.is_empty() {
             t!("transfer.remote_upload_failed", "code", code.to_string()).to_string()
         } else {
@@ -328,9 +326,7 @@ async fn exec_download_file_fallback(
         }
         Ok(code) => {
             let _ = fs::remove_file(&tmp_path);
-            let stderr = String::from_utf8_lossy(&err_buf.lock().unwrap())
-                .trim()
-                .to_string();
+            let stderr = captured_output_string(&err_buf).trim().to_string();
             Err(AppError::Message(if stderr.is_empty() {
                 t!("transfer.remote_download_failed", "code", code.to_string()).to_string()
             } else {

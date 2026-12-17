@@ -357,6 +357,8 @@ pub struct NodeExecOutcome {
     pub error: Option<String>,
 }
 
+pub(crate) const MAX_CAPTURED_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
 pub(crate) struct SharedBufferWriter(pub(crate) Arc<Mutex<Vec<u8>>>);
 
 impl AsyncWrite for SharedBufferWriter {
@@ -365,10 +367,10 @@ impl AsyncWrite for SharedBufferWriter {
         _cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend_from_slice(buf);
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let remaining = MAX_CAPTURED_OUTPUT_BYTES.saturating_sub(guard.len());
+        let take = remaining.min(buf.len());
+        guard.extend_from_slice(&buf[..take]);
         Poll::Ready(Ok(buf.len()))
     }
 
@@ -379,6 +381,15 @@ impl AsyncWrite for SharedBufferWriter {
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Poll::Ready(Ok(()))
     }
+}
+
+pub(crate) fn captured_output_string(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+    let guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+    let mut text = String::from_utf8_lossy(&guard).into_owned();
+    if guard.len() >= MAX_CAPTURED_OUTPUT_BYTES {
+        text.push_str("\n...[output truncated]");
+    }
+    text
 }
 
 pub(crate) struct SerializedPrompter {
@@ -464,12 +475,8 @@ pub async fn exec_nodes_parallel(
             )
             .await;
 
-            let stdout =
-                String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(|e| e.into_inner()))
-                    .into_owned();
-            let stderr =
-                String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(|e| e.into_inner()))
-                    .into_owned();
+            let stdout = captured_output_string(&out_buf);
+            let stderr = captured_output_string(&err_buf);
             let outcome = match res {
                 Ok(code) => NodeExecOutcome {
                     name: node.name,
@@ -502,4 +509,21 @@ pub async fn exec_nodes_parallel(
     }
     collected.sort_by_key(|(idx, _)| *idx);
     collected.into_iter().map(|(_, outcome)| outcome).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn shared_buffer_writer_caps_captured_output() {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let mut writer = SharedBufferWriter(Arc::clone(&buf));
+        let huge = vec![b'x'; MAX_CAPTURED_OUTPUT_BYTES + 1024 * 1024];
+        writer.write_all(&huge).await.unwrap();
+        assert_eq!(buf.lock().unwrap().len(), MAX_CAPTURED_OUTPUT_BYTES);
+        let captured = captured_output_string(&buf);
+        assert!(captured.ends_with("[output truncated]"));
+    }
 }
