@@ -316,8 +316,8 @@ pub fn backup_config(path: &Path) -> Result<(), AppError> {
         }
     }
 
-    fs::copy(path, &bak_path)?;
-    let _ = fs::set_permissions(&bak_path, fs::Permissions::from_mode(0o600));
+    let bytes = fs::read(path)?;
+    write_private_atomic(&bak_path, &bytes)?;
 
     let prefix = format!("{file_name}.bak.");
     let mut backups: Vec<(SystemTime, String, PathBuf)> = fs::read_dir(parent)?

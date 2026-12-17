@@ -387,3 +387,44 @@ nodes:
     let reparsed = parse_config_str(&format!("nodes:\n{rendered}\n")).unwrap();
     assert_eq!(reparsed.nodes[0].keepalive_secs, Some(15));
 }
+
+#[test]
+fn test_backup_does_not_follow_preexisting_symlink() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = tmp.path().join("config.yaml");
+    let content = b"nodes:\n  - name: safe\n    host: 10.0.0.1\n";
+    fs::write(&cfg, content).unwrap();
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let victim = tmp.path().join("victim.txt");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for ts in now..=now + 10 {
+        let bak = tmp.path().join(format!("config.yaml.bak.{ts}"));
+        std::os::unix::fs::symlink(&victim, &bak).unwrap();
+    }
+
+    backup_config(&cfg).unwrap();
+
+    assert!(!victim.exists(), "backup followed pre-existing symlink");
+    let regular_backups: Vec<PathBuf> = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            let name_ok = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.starts_with("config.yaml.bak."))
+                .unwrap_or(false);
+            name_ok && fs::symlink_metadata(p).unwrap().file_type().is_file()
+        })
+        .collect();
+    assert!(!regular_backups.is_empty());
+    for bak in regular_backups {
+        assert_eq!(fs::read(&bak).unwrap(), content);
+        let mode = fs::metadata(&bak).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
