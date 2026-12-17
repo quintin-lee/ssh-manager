@@ -470,6 +470,8 @@
   "tui.reconnecting_status": "--- 正在重连... ---",
   "tui.exit_code": "退出码 {code}",
   "tui.need_two_tabs": "至少打开 2 个会话标签页后才可分屏",
+  "tui.tunnel_op_timeout": "启动隧道超时",
+  "tui.channel_open_timeout": "打开 SSH 通道超时",
   "tui.tunnel_not_found": "未找到隧道 #{id}",
   "tui.theme_dark": "深色",
   "tui.theme_light": "亮色",

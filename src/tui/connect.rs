@@ -18,6 +18,19 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::fs;
 use std::io;
+use std::time::Duration;
+
+fn wait_oneshot<T>(
+    rt: &tokio::runtime::Runtime,
+    rx: tokio::sync::oneshot::Receiver<T>,
+) -> Option<T> {
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+    })
+}
 
 /// Reconnect an existing `SessionTab` in-place while preserving terminal scrollback.
 pub(crate) fn reconnect_tab_by_id(
@@ -89,11 +102,20 @@ pub(crate) fn attach_tab_from_established(
 
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
     let channel_res: Result<_, AppError> = rt.block_on(async {
-        let ch = chain.target_handle.channel_open_session().await?;
-        ch.request_pty(false, &term, cols as u32, rows as u32, 0, 0, &[])
-            .await?;
-        ch.request_shell(true).await?;
-        Ok(ch)
+        match tokio::time::timeout(Duration::from_secs(15), async {
+            let ch = chain.target_handle.channel_open_session().await?;
+            ch.request_pty(false, &term, cols as u32, rows as u32, 0, 0, &[])
+                .await?;
+            ch.request_shell(true).await?;
+            Ok(ch)
+        })
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err(AppError::Message(
+                t!("tui.channel_open_timeout").to_string(),
+            )),
+        }
     });
 
     let probe_key = (node.host.clone(), node.port);
@@ -121,20 +143,12 @@ pub(crate) fn attach_tab_from_established(
                 for raw_rule in &node.forwards {
                     match parse_tunnel_rule(raw_rule) {
                         Ok(rule) => {
-                            let (rtx, rrx) = tokio::sync::oneshot::channel();
+                            let (rtx, _rrx) = tokio::sync::oneshot::channel();
                             if tunnel_tx
                                 .send(TunnelReq::Start { rule, reply: rtx })
                                 .is_ok()
                             {
-                                match rt.block_on(rrx) {
-                                    Ok(Ok(_)) => started_cnt += 1,
-                                    Ok(Err(e)) => {
-                                        if first_warn.is_none() {
-                                            first_warn = Some(e.to_string());
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
+                                started_cnt += 1;
                             }
                         }
                         Err(e) => {
@@ -335,7 +349,7 @@ pub(crate) fn query_tab_tunnels(
 ) -> Vec<crate::tui::session::ActiveTunnelInfo> {
     let (rtx, rrx) = tokio::sync::oneshot::channel();
     if tx.send(TunnelReq::List { reply: rtx }).is_ok() {
-        if let Ok(list) = rt.block_on(rrx) {
+        if let Some(list) = wait_oneshot(rt, rrx) {
             return list;
         }
     }
@@ -422,8 +436,8 @@ pub fn handle_tunnels_key(
                                 })
                                 .is_ok()
                             {
-                                match rt.block_on(rrx) {
-                                    Ok(Ok(info)) => {
+                                match wait_oneshot(rt, rrx) {
+                                    Some(Ok(info)) => {
                                         *status_message = Some(t!(
                                             "tui.tunnel_started_pair",
                                             "src",
@@ -432,12 +446,15 @@ pub fn handle_tunnels_key(
                                             info.target_display.clone()
                                         ));
                                     }
-                                    Ok(Err(e)) => {
+                                    Some(Err(e)) => {
                                         state.error = Some(e.to_string());
                                         state.adding = Some(input);
                                         return;
                                     }
-                                    Err(_) => {}
+                                    None => {
+                                        state.error = Some(t!("tui.tunnel_op_timeout").to_string());
+                                        return;
+                                    }
                                 }
                             }
                             let active = query_tab_tunnels(rt, tx);
@@ -517,9 +534,13 @@ pub fn handle_tunnels_key(
                     })
                     .is_ok()
                 {
-                    let _ = rt.block_on(rrx);
+                    let _ = wait_oneshot(rt, rrx);
                 }
-                *status_message = Some(format!("Tunnel stopped: {}", row.listen_display));
+                *status_message = Some(t!(
+                    "ui.tunnel_stopped",
+                    "display",
+                    row.listen_display.clone()
+                ));
             } else {
                 let (rtx, rrx) = tokio::sync::oneshot::channel();
                 if tx
@@ -529,8 +550,8 @@ pub fn handle_tunnels_key(
                     })
                     .is_ok()
                 {
-                    match rt.block_on(rrx) {
-                        Ok(Ok(info)) => {
+                    match wait_oneshot(rt, rrx) {
+                        Some(Ok(info)) => {
                             *status_message = Some(t!(
                                 "tui.tunnel_started_pair",
                                 "src",
@@ -539,11 +560,14 @@ pub fn handle_tunnels_key(
                                 info.target_display.clone()
                             ));
                         }
-                        Ok(Err(e)) => {
+                        Some(Err(e)) => {
                             state.error = Some(e.to_string());
                             return;
                         }
-                        Err(_) => {}
+                        None => {
+                            state.error = Some(t!("tui.tunnel_op_timeout").to_string());
+                            return;
+                        }
                     }
                 }
             }
@@ -603,9 +627,9 @@ pub fn handle_tunnels_key(
                         tab.node.forwards = updated_node.forwards;
                     }
                     *status_message = Some(if row.in_config {
-                        format!("Tunnel saved to config: {}", row.listen_display)
+                        t!("ui.tunnel_saved", "display", row.listen_display.clone())
                     } else {
-                        format!("Tunnel removed from config: {}", row.listen_display)
+                        t!("ui.tunnel_removed", "display", row.listen_display.clone())
                     });
                 }
                 Err(e) => {
@@ -628,7 +652,7 @@ pub fn handle_tunnels_key(
                     })
                     .is_ok()
                 {
-                    let _ = rt.block_on(rrx);
+                    let _ = wait_oneshot(rt, rrx);
                 }
             }
             if row.in_config && !resolved.read_only {
@@ -663,7 +687,11 @@ pub fn handle_tunnels_key(
             } else {
                 state.cursor = 0;
             }
-            *status_message = Some(format!("Tunnel deleted: {}", row.listen_display));
+            *status_message = Some(t!(
+                "ui.tunnel_deleted",
+                "display",
+                row.listen_display.clone()
+            ));
         }
         _ => {}
     }

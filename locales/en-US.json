@@ -482,6 +482,8 @@
   "tui.reconnecting_status": "--- Reconnecting... ---",
   "tui.exit_code": "Exit code {code}",
   "tui.need_two_tabs": "Need at least 2 session tabs before split screen",
+  "tui.tunnel_op_timeout": "Tunnel start timed out",
+  "tui.channel_open_timeout": "Opening SSH channel timed out",
   "tui.tunnel_not_found": "Tunnel #{id} not found",
   "tui.theme_dark": "Dark",
   "tui.theme_light": "Light",

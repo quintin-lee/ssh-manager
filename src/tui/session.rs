@@ -16,6 +16,7 @@ use russh::{Channel, ChannelMsg};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, RwLock};
 
@@ -757,6 +758,12 @@ pub fn spawn_tab_channel_task(
     let (sftp_tx, mut sftp_rx) =
         mpsc::unbounded_channel::<oneshot::Sender<Result<SftpClient, AppError>>>();
     let (tunnel_tx, mut tunnel_rx) = mpsc::unbounded_channel::<TunnelReq>();
+    type StartResult = (
+        TunnelRule,
+        oneshot::Sender<Result<ActiveTunnelInfo, AppError>>,
+        Result<(String, String, TunnelGuard), AppError>,
+    );
+    let (start_done_tx, mut start_done_rx) = mpsc::unbounded_channel::<StartResult>();
 
     let handle_rw = Arc::new(RwLock::new(chain.target_handle));
     let remote_registry = chain.remote_forwards;
@@ -791,84 +798,99 @@ pub fn spawn_tab_channel_task(
         loop {
             tokio::select! {
                 Some(reply) = sftp_rx.recv() => {
-                    let guard = handle_rw.read().await;
-                    let res = SftpClient::from_handle(&guard).await;
-                    let _ = reply.send(res);
+                    let handle = Arc::clone(&handle_rw);
+                    tokio::spawn(async move {
+                        let guard = handle.read().await;
+                        let res = match tokio::time::timeout(
+                            Duration::from_secs(15),
+                            SftpClient::from_handle(&guard),
+                        )
+                        .await
+                        {
+                            Ok(res) => res,
+                            Err(_) => Err(AppError::Message(
+                                t!("tui.sftp_channel_interrupted").to_string(),
+                            )),
+                        };
+                        let _ = reply.send(res);
+                    });
                 }
                 Some(req) = tunnel_rx.recv() => {
                     match req {
                         TunnelReq::Start { rule, reply } => {
-                            let res = match &rule {
-                                TunnelRule::Local(spec) => {
-                                    start_single_local_forward_rw(Arc::clone(&handle_rw), spec)
+                            let handle = Arc::clone(&handle_rw);
+                            let registry = Arc::clone(&remote_registry);
+                            let rule_c = rule.clone();
+                            let done_tx = start_done_tx.clone();
+                            tokio::spawn(async move {
+                                let res = match &rule_c {
+                                    TunnelRule::Local(spec) => {
+                                        start_single_local_forward_rw(Arc::clone(&handle), spec)
+                                            .await
+                                            .map(|th| {
+                                                let listen = th.local_addr.to_string();
+                                                let (_, _, target) = rule_c.describe();
+                                                (listen, target, TunnelGuard::Local(th))
+                                            })
+                                    }
+                                    TunnelRule::Dynamic(spec) => {
+                                        start_single_dynamic_forward_rw(Arc::clone(&handle), spec)
+                                            .await
+                                            .map(|th| {
+                                                let listen = th.local_addr.to_string();
+                                                let (_, _, target) = rule_c.describe();
+                                                (listen, target, TunnelGuard::Local(th))
+                                            })
+                                    }
+                                    TunnelRule::Remote(spec) => {
+                                        let mut guard = handle.write().await;
+                                        match tokio::time::timeout(
+                                            Duration::from_secs(15),
+                                            start_remote_forward(&mut guard, &registry, spec),
+                                        )
                                         .await
-                                        .map(|th| {
-                                            let listen = th.local_addr.to_string();
-                                            let (_, _, target) = rule.describe();
-                                            (listen, target, TunnelGuard::Local(th))
-                                        })
-                                }
-                                TunnelRule::Dynamic(spec) => {
-                                    start_single_dynamic_forward_rw(Arc::clone(&handle_rw), spec)
-                                        .await
-                                        .map(|th| {
-                                            let listen = th.local_addr.to_string();
-                                            let (_, _, target) = rule.describe();
-                                            (listen, target, TunnelGuard::Local(th))
-                                        })
-                                }
-                                TunnelRule::Remote(spec) => {
-                                    let mut guard = handle_rw.write().await;
-                                    start_remote_forward(&mut guard, &remote_registry, spec)
-                                        .await
-                                        .map(|rg| {
-                                            let listen = format!("{}:{}", rg.bind_addr, rg.bound_port);
-                                            let (_, _, target) = rule.describe();
-                                            (listen, target, TunnelGuard::Remote(rg))
-                                        })
-                                }
-                            };
-                            match res {
-                                Ok((listen_display, target_display, guard)) => {
-                                    let id = next_tunnel_id;
-                                    next_tunnel_id += 1;
-                                    let info = ActiveTunnelInfo {
-                                        id,
-                                        rule: rule.clone(),
-                                        listen_display: listen_display.clone(),
-                                        target_display: target_display.clone(),
-                                    };
-                                    active_tunnels.push(ActiveTunnel {
-                                        id,
-                                        rule,
-                                        listen_display,
-                                        target_display,
-                                        guard,
-                                    });
-                                    let _ = reply.send(Ok(info));
-                                }
-                                Err(e) => {
-                                    let _ = reply.send(Err(e));
-                                }
-                            }
+                                        {
+                                            Ok(res) => res.map(|rg| {
+                                                let listen = format!(
+                                                    "{}:{}",
+                                                    rg.bind_addr, rg.bound_port
+                                                );
+                                                let (_, _, target) = rule_c.describe();
+                                                (listen, target, TunnelGuard::Remote(rg))
+                                            }),
+                                            Err(_) => Err(AppError::Message(
+                                                t!("tui.tunnel_op_timeout").to_string(),
+                                            )),
+                                        }
+                                    }
+                                };
+                                let _ = done_tx.send((rule_c, reply, res));
+                            });
                         }
                         TunnelReq::Stop { id, reply } => {
                             if let Some(pos) = active_tunnels.iter().position(|t| t.id == id) {
                                 let removed = active_tunnels.remove(pos);
                                 match removed.guard {
-                                    TunnelGuard::Local(th) => drop(th),
+                                    TunnelGuard::Local(th) => {
+                                        drop(th);
+                                        let _ = reply.send(Ok(()));
+                                    }
                                     TunnelGuard::Remote(rg) => {
-                                        let guard = handle_rw.read().await;
-                                        stop_remote_forward(
-                                            &guard,
-                                            &remote_registry,
-                                            &rg.bind_addr,
-                                            rg.bound_port,
-                                        )
-                                        .await;
+                                        let handle = Arc::clone(&handle_rw);
+                                        let registry = Arc::clone(&remote_registry);
+                                        tokio::spawn(async move {
+                                            let guard = handle.read().await;
+                                            stop_remote_forward(
+                                                &guard,
+                                                &registry,
+                                                &rg.bind_addr,
+                                                rg.bound_port,
+                                            )
+                                            .await;
+                                            let _ = reply.send(Ok(()));
+                                        });
                                     }
                                 }
-                                let _ = reply.send(Ok(()));
                             } else {
                                 let _ = reply.send(Err(AppError::Message(t!("tui.tunnel_not_found", "id", id.to_string()))));
                             }
@@ -884,6 +906,31 @@ pub fn spawn_tab_channel_task(
                                 })
                                 .collect();
                             let _ = reply.send(list);
+                        }
+                    }
+                }
+                Some((rule, reply, res)) = start_done_rx.recv() => {
+                    match res {
+                        Ok((listen_display, target_display, guard)) => {
+                            let id = next_tunnel_id;
+                            next_tunnel_id += 1;
+                            let info = ActiveTunnelInfo {
+                                id,
+                                rule: rule.clone(),
+                                listen_display: listen_display.clone(),
+                                target_display: target_display.clone(),
+                            };
+                            active_tunnels.push(ActiveTunnel {
+                                id,
+                                rule,
+                                listen_display,
+                                target_display,
+                                guard,
+                            });
+                            let _ = reply.send(Ok(info));
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
                         }
                     }
                 }
