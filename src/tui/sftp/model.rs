@@ -254,6 +254,14 @@ pub struct SftpLayoutRects {
     pub bottom: Rect,
 }
 
+/// 单个 SFTP 面板的过滤与隐藏文件状态。
+#[derive(Debug, Default)]
+pub struct SftpFilterState {
+    pub show_hidden: bool,
+    pub filter: TextInput,
+    pub searching: bool,
+}
+
 /// SFTP 双栏模态状态。
 #[derive(Debug)]
 pub struct SftpModalState {
@@ -280,9 +288,8 @@ pub struct SftpModalState {
     pub pending_local_focus: Option<String>,
     pub pending_remote_focus: Option<String>,
     pub last_mouse_click: Option<(SftpPane, usize, Instant)>,
-    pub show_hidden: bool,
-    pub filter: TextInput,
-    pub searching: bool,
+    pub local_filter_state: SftpFilterState,
+    pub remote_filter_state: SftpFilterState,
     pub prompt: Option<SftpPromptState>,
     pub progress: Option<TransferProgress>,
     pub jobs: Vec<TransferJob>,
@@ -329,9 +336,8 @@ impl SftpModalState {
             pending_local_focus: None,
             pending_remote_focus: None,
             last_mouse_click: None,
-            show_hidden: false,
-            filter: TextInput::default(),
-            searching: false,
+            local_filter_state: SftpFilterState::default(),
+            remote_filter_state: SftpFilterState::default(),
             prompt: None,
             progress: None,
             jobs: Vec::new(),
@@ -460,8 +466,8 @@ impl SftpModalState {
                     .retain(|n| self.local_entries.iter().any(|e| &e.name == n));
                 let len = crate::tui::sftp::dir::filtered_items(
                     &self.local_entries,
-                    self.show_hidden,
-                    self.filter.as_str(),
+                    self.local_filter_state.show_hidden,
+                    self.local_filter_state.filter.as_str(),
                 )
                 .len();
                 if len == 0 {
@@ -476,19 +482,27 @@ impl SftpModalState {
         }
     }
 
-    pub fn visible_entries(&self, pane: SftpPane) -> Vec<&FileItem> {
+    pub fn filter_state(&self, pane: SftpPane) -> &SftpFilterState {
         match pane {
-            SftpPane::Local => crate::tui::sftp::dir::filtered_items(
-                &self.local_entries,
-                self.show_hidden,
-                self.filter.as_str(),
-            ),
-            SftpPane::Remote => crate::tui::sftp::dir::filtered_items(
-                &self.remote_entries,
-                self.show_hidden,
-                self.filter.as_str(),
-            ),
+            SftpPane::Local => &self.local_filter_state,
+            SftpPane::Remote => &self.remote_filter_state,
         }
+    }
+
+    pub fn filter_state_mut(&mut self, pane: SftpPane) -> &mut SftpFilterState {
+        match pane {
+            SftpPane::Local => &mut self.local_filter_state,
+            SftpPane::Remote => &mut self.remote_filter_state,
+        }
+    }
+
+    pub fn visible_entries(&self, pane: SftpPane) -> Vec<&FileItem> {
+        let state = self.filter_state(pane);
+        let entries = match pane {
+            SftpPane::Local => &self.local_entries,
+            SftpPane::Remote => &self.remote_entries,
+        };
+        crate::tui::sftp::dir::filtered_items(entries, state.show_hidden, state.filter.as_str())
     }
 
     pub fn cursor_mut(&mut self, pane: SftpPane) -> &mut usize {

@@ -602,8 +602,8 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     if let Some(sftp) = sftp_state.as_mut() {
                         if let Some(prompt) = sftp.prompt.as_mut() {
                             prompt.input.insert_str(cleaned);
-                        } else if sftp.searching {
-                            sftp.filter.insert_str(cleaned);
+                        } else if sftp.filter_state(sftp.focus).searching {
+                            sftp.filter_state_mut(sftp.focus).filter.insert_str(cleaned);
                             sftp.local_cursor = 0;
                             sftp.remote_cursor = 0;
                         }

@@ -124,19 +124,20 @@ pub fn handle_sftp_key(
         }
     }
 
-    if state.searching {
-        let len = state.visible_entries(state.focus).len();
+    let focus = state.focus;
+    if state.filter_state(focus).searching {
+        let len = state.visible_entries(focus).len();
         match key.code {
             KeyCode::Esc => {
-                if !state.filter.is_empty() {
-                    state.filter.clear();
-                    *state.cursor_mut(state.focus) = 0;
+                if !state.filter_state(focus).filter.is_empty() {
+                    state.filter_state_mut(focus).filter.clear();
+                    *state.cursor_mut(focus) = 0;
                 } else {
-                    state.searching = false;
+                    state.filter_state_mut(focus).searching = false;
                 }
             }
             KeyCode::Enter => {
-                state.searching = false;
+                state.filter_state_mut(focus).searching = false;
             }
             KeyCode::Up if len > 0 => {
                 let c = state.cursor_mut(state.focus);
@@ -147,7 +148,7 @@ pub fn handle_sftp_key(
                 *c = (*c + 1) % len;
             }
             _ => {
-                if state.filter.handle_edit_key(key) {
+                if state.filter_state_mut(focus).filter.handle_edit_key(key) {
                     self_reset_cursors(state);
                 }
             }
@@ -155,7 +156,6 @@ pub fn handle_sftp_key(
         return;
     }
 
-    let focus = state.focus;
     let vis_len = state.visible_entries(focus).len();
     let current_item = state
         .visible_entries(focus)
@@ -168,8 +168,8 @@ pub fn handle_sftp_key(
 
     match key.code {
         KeyCode::Esc => {
-            if !state.filter.is_empty() {
-                state.filter.clear();
+            if !state.filter_state(focus).filter.is_empty() {
+                state.filter_state_mut(focus).filter.clear();
                 self_reset_cursors(state);
             } else if state.has_active_job() {
                 state.cancel_flag.store(true, Ordering::Relaxed);
@@ -180,8 +180,8 @@ pub fn handle_sftp_key(
             }
         }
         KeyCode::Char('q' | 'Q') => {
-            if !state.filter.is_empty() {
-                state.filter.clear();
+            if !state.filter_state(focus).filter.is_empty() {
+                state.filter_state_mut(focus).filter.clear();
                 self_reset_cursors(state);
             } else {
                 state.shutdown();
@@ -223,11 +223,11 @@ pub fn handle_sftp_key(
             *state.cursor_mut(focus) = vis_len - 1;
         }
         KeyCode::Char('.') => {
-            state.show_hidden = !state.show_hidden;
+            state.filter_state_mut(focus).show_hidden = !state.filter_state(focus).show_hidden;
             clamp_pane_cursors(state);
         }
         KeyCode::Char('/') => {
-            state.searching = true;
+            state.filter_state_mut(focus).searching = true;
         }
         KeyCode::Char(' ') => {
             if let Some(item) = current_item {
@@ -369,7 +369,7 @@ pub fn handle_sftp_key(
             open_goto_path_prompt(state, focus);
         }
         KeyCode::Char('z' | 'Z') => {
-            state.show_hidden = !state.show_hidden;
+            state.filter_state_mut(focus).show_hidden = !state.filter_state(focus).show_hidden;
             clamp_pane_cursors(state);
         }
         _ => {}

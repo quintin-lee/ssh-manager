@@ -3250,7 +3250,7 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
         &mut view,
         &mut status,
     );
-    assert!(sftp.show_hidden);
+    assert!(sftp.filter_state(SftpPane::Local).show_hidden);
     assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 3);
 
     // Filter with '/'
@@ -3291,7 +3291,7 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
         &mut view,
         &mut status,
     );
-    assert!(sftp.filter.is_empty());
+    assert!(sftp.filter_state(SftpPane::Local).filter.is_empty());
     assert_eq!(view, AppView::Sftp);
 
     // Render dual-pane SFTP modal
@@ -3362,6 +3362,115 @@ fn test_sftp_modal_local_navigation_filter_selection_and_rendering() {
 /// Platform-independent regression guard: macOS TMPDIR can be 59+ chars
 /// (/var/folders/xx/T/.tmpXXX), if header doesn't do width budgeting,
 /// "Reused session" tag will all be cropped. Simulating macOS long path on Linux.
+#[test]
+fn test_sftp_pane_filters_and_hidden_state_are_independent() {
+    init_i18n();
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("beta.txt"), b"hello").unwrap();
+    fs::write(tmp.path().join(".hidden_rc"), b"secret").unwrap();
+    let node = mk_node("pane-filter", "Prod", "10.0.0.9", "", None);
+    let mut sftp = SftpModalState::new_offline(&node, tmp.path().to_path_buf(), false);
+    sftp.connecting = false;
+    sftp.remote_cwd = "/srv".to_string();
+    sftp.remote_entries = vec![
+        ssh_manager::tui::sftp::FileItem {
+            name: ".hidden_remote".to_string(),
+            is_dir: false,
+            is_symlink: false,
+            size: 1,
+            permissions: 0o600,
+        },
+        ssh_manager::tui::sftp::FileItem {
+            name: "app.log".to_string(),
+            is_dir: false,
+            is_symlink: false,
+            size: 2,
+            permissions: 0o644,
+        },
+        ssh_manager::tui::sftp::FileItem {
+            name: "notes.txt".to_string(),
+            is_dir: false,
+            is_symlink: false,
+            size: 3,
+            permissions: 0o644,
+        },
+    ];
+
+    let mut view = AppView::Sftp;
+    let mut status = None;
+    assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 1);
+    assert_eq!(sftp.visible_entries(SftpPane::Remote).len(), 2);
+
+    // Toggling hidden files on Local must not affect Remote.
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 2);
+    assert_eq!(sftp.visible_entries(SftpPane::Remote).len(), 2);
+    assert!(sftp.filter_state(SftpPane::Local).show_hidden);
+    assert!(!sftp.filter_state(SftpPane::Remote).show_hidden);
+
+    // Filter on Remote must not filter Local.
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    assert_eq!(sftp.focus, SftpPane::Remote);
+    for code in [
+        KeyCode::Char('/'),
+        KeyCode::Char('l'),
+        KeyCode::Char('o'),
+        KeyCode::Char('g'),
+        KeyCode::Enter,
+    ] {
+        handle_sftp_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut sftp,
+            &mut view,
+            &mut status,
+        );
+    }
+    assert_eq!(sftp.visible_entries(SftpPane::Remote).len(), 1);
+    assert_eq!(sftp.visible_entries(SftpPane::Remote)[0].name, "app.log");
+    assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 2);
+    assert!(sftp.filter_state(SftpPane::Local).filter.is_empty());
+    assert_eq!(sftp.filter_state(SftpPane::Remote).filter.as_str(), "log");
+
+    // A separate Local filter keeps the Remote filter intact.
+    handle_sftp_key(
+        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        &mut sftp,
+        &mut view,
+        &mut status,
+    );
+    for code in [
+        KeyCode::Char('/'),
+        KeyCode::Char('b'),
+        KeyCode::Char('e'),
+        KeyCode::Char('t'),
+        KeyCode::Char('a'),
+        KeyCode::Enter,
+    ] {
+        handle_sftp_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut sftp,
+            &mut view,
+            &mut status,
+        );
+    }
+    assert_eq!(sftp.visible_entries(SftpPane::Local).len(), 1);
+    assert_eq!(sftp.visible_entries(SftpPane::Local)[0].name, "beta.txt");
+    assert_eq!(sftp.visible_entries(SftpPane::Remote).len(), 1);
+    assert_eq!(sftp.visible_entries(SftpPane::Remote)[0].name, "app.log");
+    assert_eq!(sftp.filter_state(SftpPane::Local).filter.as_str(), "beta");
+    assert_eq!(sftp.filter_state(SftpPane::Remote).filter.as_str(), "log");
+}
+
 #[test]
 fn test_sftp_header_keeps_status_and_reuse_tag_with_long_local_path() {
     init_i18n();
