@@ -258,6 +258,33 @@ fn test_history_deduplication_and_cap_20() {
 }
 
 #[test]
+fn test_history_escapes_pipe_and_newlines_and_loads_legacy() {
+    let tmp = TempDir::new().unwrap();
+    let hist = tmp.path().join("history");
+    record_connection(&hist, "prod|web\n1", "10.0.0.1\nHost evil", 42).unwrap();
+
+    let raw = fs::read_to_string(&hist).unwrap();
+    assert_eq!(raw.lines().count(), 1);
+    let recent = load_recent_connections(&hist, 5);
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].name, "prod|web\n1");
+    assert_eq!(recent[0].host, "10.0.0.1\nHost evil");
+    assert_eq!(recent[0].ts, 42);
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&hist).unwrap().permissions().mode() & 0o777
+    };
+    assert_eq!(mode, 0o600);
+
+    let legacy = tmp.path().join("legacy");
+    fs::write(&legacy, "old-node|10.1.1.1|100\n").unwrap();
+    let loaded = load_recent_connections(&legacy, 5);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].name, "old-node");
+    assert_eq!(loaded[0].ts, 100);
+}
+
+#[test]
 fn test_cli_remote_exec_args_and_help() {
     let parsed = CliArgs::try_parse_from(["sshm", "prod-web", "--", "ls", "-la", "/var/log"])
         .expect("parse command with flags after --");
