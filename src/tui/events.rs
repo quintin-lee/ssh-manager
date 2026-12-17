@@ -14,15 +14,28 @@ use ratatui::layout::Rect;
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthPromptOutcome {
+    Ignored,
+    Submitted,
+    Cancelled,
+}
+
+fn restore_auth_view(view: &mut AppView) {
+    if *view == AppView::AuthPrompt {
+        *view = AppView::List;
+    }
+}
+
 /// Handle key events for the in-TUI interactive authentication / TOFU prompt modal.
 pub fn handle_auth_prompt_key(
     key: KeyEvent,
     active_opt: &mut Option<crate::tui::app_state::ActiveAuthPrompt>,
     view: &mut AppView,
-) {
+) -> AuthPromptOutcome {
     let Some(active) = active_opt.as_mut() else {
-        *view = AppView::List;
-        return;
+        restore_auth_view(view);
+        return AuthPromptOutcome::Ignored;
     };
 
     match &active.modal.kind {
@@ -33,7 +46,8 @@ pub fn handle_auth_prompt_key(
                         .reply
                         .send(Ok(crate::tui::app_state::AuthPromptReply::Bool(true)));
                 }
-                *view = AppView::List;
+                restore_auth_view(view);
+                AuthPromptOutcome::Submitted
             }
             KeyCode::Char('n' | 'N') | KeyCode::Esc => {
                 if let Some(taken) = active_opt.take() {
@@ -41,9 +55,10 @@ pub fn handle_auth_prompt_key(
                         .reply
                         .send(Ok(crate::tui::app_state::AuthPromptReply::Bool(false)));
                 }
-                *view = AppView::List;
+                restore_auth_view(view);
+                AuthPromptOutcome::Cancelled
             }
-            _ => {}
+            _ => AuthPromptOutcome::Ignored,
         },
         AuthPromptKind::Secret { .. } | AuthPromptKind::Text { .. } => {
             let is_secret = matches!(active.modal.kind, AuthPromptKind::Secret { .. });
@@ -52,7 +67,7 @@ pub fn handle_auth_prompt_key(
                 && matches!(key.code, KeyCode::Char('t' | 'T'))
             {
                 active.modal.reveal_secret = !active.modal.reveal_secret;
-                return;
+                return AuthPromptOutcome::Ignored;
             }
             match key.code {
                 KeyCode::Enter => {
@@ -62,7 +77,8 @@ pub fn handle_auth_prompt_key(
                             .reply
                             .send(Ok(crate::tui::app_state::AuthPromptReply::Text(val)));
                     }
-                    *view = AppView::List;
+                    restore_auth_view(view);
+                    AuthPromptOutcome::Submitted
                 }
                 KeyCode::Esc => {
                     if let Some(taken) = active_opt.take() {
@@ -70,10 +86,12 @@ pub fn handle_auth_prompt_key(
                             .reply
                             .send(Err(AppError::Message(t!("tui.user_cancelled_auth"))));
                     }
-                    *view = AppView::List;
+                    restore_auth_view(view);
+                    AuthPromptOutcome::Cancelled
                 }
                 _ => {
                     active.modal.input.handle_edit_key(key);
+                    AuthPromptOutcome::Ignored
                 }
             }
         }

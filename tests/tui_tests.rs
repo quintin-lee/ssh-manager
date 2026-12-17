@@ -49,7 +49,7 @@ use ssh_manager::tui::{
     handle_workspace_global_key, handle_workspace_mouse_event, list_view_plain_shortcut,
     load_sidebar_width_pct, load_snippets_for_config, open_export_prompt, open_import_prompt,
     open_tunnels_modal, resolve_history_node, save_sidebar_width_pct, save_terminal_log_in_dir,
-    ActiveAuthPrompt, ListCommand, ListPlainShortcut, ListUiState, MouseAction,
+    ActiveAuthPrompt, AuthPromptOutcome, ListCommand, ListPlainShortcut, ListUiState, MouseAction,
     MouseInteractionState, StatusToast, TerminalCopyAction, TuiPrompter,
 };
 use std::collections::{HashMap, HashSet};
@@ -4569,6 +4569,55 @@ fn test_command_palette_allows_typing_letters_qkpnj() {
     }
     assert_eq!(view, AppView::CommandPalette);
     assert_eq!(state.input.as_str(), "proxykqnj");
+}
+
+#[test]
+fn test_auth_prompt_preserves_underlying_modal_view_and_reports_outcome() {
+    init_i18n();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let prompter = TuiPrompter { tx };
+    let worker = std::thread::spawn(move || prompter.prompt_secret("Password: "));
+    let req = rx.recv().unwrap();
+    let mut active = Some(ActiveAuthPrompt {
+        modal: AuthPromptModalState {
+            kind: req.kind,
+            input: TextInput::default(),
+            reveal_secret: false,
+        },
+        reply: req.reply,
+    });
+    let mut view = AppView::Tunnels;
+    let outcome = handle_auth_prompt_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut active,
+        &mut view,
+    );
+    assert_eq!(outcome, AuthPromptOutcome::Cancelled);
+    assert_eq!(view, AppView::Tunnels);
+    assert!(active.is_none());
+    assert!(worker.join().unwrap().is_err());
+
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let p2 = TuiPrompter { tx: tx2 };
+    let worker2 = std::thread::spawn(move || p2.confirm_host_key("h", 22, "k", "fp"));
+    let req2 = rx2.recv().unwrap();
+    let mut active2 = Some(ActiveAuthPrompt {
+        modal: AuthPromptModalState {
+            kind: req2.kind,
+            input: TextInput::default(),
+            reveal_secret: false,
+        },
+        reply: req2.reply,
+    });
+    let mut view2 = AppView::ConfigMenu;
+    let outcome2 = handle_auth_prompt_key(
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        &mut active2,
+        &mut view2,
+    );
+    assert_eq!(outcome2, AuthPromptOutcome::Submitted);
+    assert_eq!(view2, AppView::ConfigMenu);
+    assert!(worker2.join().unwrap().unwrap());
 }
 
 #[test]

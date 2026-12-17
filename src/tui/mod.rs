@@ -32,6 +32,7 @@ pub use crate::tui::app_ui::{
 pub use crate::tui::connect::{handle_tunnels_key, open_tunnels_modal};
 pub use crate::tui::events::{
     current_unix_ts, handle_auth_prompt_key, handle_workspace_mouse_event, resolve_history_node,
+    AuthPromptOutcome,
 };
 pub use crate::tui::ui_helpers::{
     load_sidebar_width_pct, save_sidebar_width_pct, save_terminal_log_in_dir,

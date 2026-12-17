@@ -340,7 +340,6 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
                     },
                     reply: req.reply,
                 });
-                view = AppView::AuthPrompt;
                 continue;
             }
         }
@@ -657,12 +656,17 @@ pub fn run_tui(resolved: ResolvedConfig) -> Result<i32, AppError> {
         let mut pending_cmd: Option<ListCommand> = None;
         match effective_view {
             AppView::AuthPrompt => {
-                handle_auth_prompt_key(key, &mut active_auth, &mut view);
+                let outcome = handle_auth_prompt_key(key, &mut active_auth, &mut view);
                 if active_auth.is_none() {
-                    if sftp_state.is_some() {
-                        view = AppView::Sftp;
+                    match outcome {
+                        crate::tui::events::AuthPromptOutcome::Submitted => {
+                            status_message = Some(t!("tui.ssh_auth_submitted").to_string());
+                        }
+                        crate::tui::events::AuthPromptOutcome::Cancelled => {
+                            status_message = Some(t!("tui.auth_input_cancelled").to_string());
+                        }
+                        crate::tui::events::AuthPromptOutcome::Ignored => {}
                     }
-                    status_message = Some(t!("tui.ssh_auth_submitted").to_string());
                 }
             }
             AppView::Connecting => {
