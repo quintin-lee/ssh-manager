@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-18
+
+### Added
+- Word editing in TUI input fields and regression tests for paste terminal handling and modal views
+
+### Changed
+- Restrict i18n locale loading to trusted paths
+
+### Fixed
+- Harden temp-file handling across SFTP downloads, fallback transfers, config backups and history writes: `0600` permissions, atomic writes, and no symlink following
+- Harden SSH host-key confirmation and tunnel handling
+- Enforce a single connect timeout across jump-host lookup and addresses; fall back to target probe when jump resolution fails
+- Only prompt for a passphrase when the key is actually encrypted
+- Validate/reject control characters in node tags and sanitize SSH config export
+- Preserve quoted hashes and unrelated blank lines in YAML edits; handle quoted hashes and global defaults on SSH config import
+- Bound captured SSH output, terminal event backlog, clipboard helper and authentication-prompt waits to avoid blocking the TUI
+- Isolate SFTP filter state between panes; preserve active jobs and failed edits
+- Make fallback transfers atomic and non-blocking
+- Preserve modal views and report auth-prompt outcomes; stop list shortcuts from swallowing input
+
 ## [1.3.1] - 2026-12-13
 
 ### Added
